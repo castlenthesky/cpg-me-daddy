@@ -151,35 +151,41 @@ function rootMissingError(root: string): Error & WatchError {
  * are listed), one `probe.digest` per admitted file (`undefined`: not listed), no `probe.stat`.
  * Against known state, which starts as a copy of `seed`: created for a new path, changed for a known
  * file with another revision, deleted for a known path not listed (a vanished directory once, its
- * known descendants not separately), nothing for the unchanged. No pairing; flushBatch order. Every
- * change's `observedAt` and `clock.firstEventAt` are `now()` as the walk starts; `clock.settledAt` is
- * `now()` after the listing and every digest. The archive's `'.'` directory change is not ported:
- * `list` returns entries strictly under the root.
+ * known descendants not separately), nothing for the unchanged. An UNSURE path (below) counts as known
+ * for the deletes and is never unchanged. No pairing; flushBatch order. Every change's `observedAt`
+ * and `clock.firstEventAt` are `now()` as the walk starts; `clock.settledAt` is `now()` after the
+ * listing and every digest. The archive's `'.'` directory change is not ported: `list` returns entries
+ * strictly under the root.
  *
  * Per live window, in one SerialQueue job (at most one in flight, INV-21), part a's rules hold:
  * - `clock.settledAt` is `now()` as the job starts; `clock.firstEventAt` is the smallest raw
  *   `observedAt`. Raw paths map through `toWorkspacePath(root, path)`; one that throws, and the root
  *   itself, is dropped (INV-4, INV-23). A raw moved is a deleted source plus a created path.
- * - A deleted is a `'directory'` when its path is a known directory, else a `'file'`. After `admit`,
- *   it is dropped when nothing is known at or under its path (decision 58).
+ * - A deleted is a `'directory'` when its path is a known or an unsure directory, else a `'file'`. After
+ *   `admit`, it is dropped when nothing is known or unsure at or under its path (decision 58).
  * - A created or changed is classified by `probe.stat` (`undefined`: dropped), admitted, and a file
  *   digested (`undefined`: dropped), at most once per file per window (INV-26).
  * - Every admitted directory `created` is followed by `probe.list(dir)`, whatever `directoryEvents`
  *   says (decision 56, INV-5). Its admitted entries enter coalesce as created after the window's raw
  *   events, with that directory event's `observedAt`.
  * - When `directoryEvents` is not `'all'`, a file created or changed adds a directory created, with
- *   its `observedAt`, for each unknown ancestor that `admit(path, 'directory')` accepts (decision 56).
+ *   its `observedAt`, for each unknown ancestor that `admit(path, 'directory')` accepts (decision 56);
+ *   and any created or changed adds one for each unsure ancestor, whatever `directoryEvents` says.
  * - Then coalesce, `flushBatch`, `pairFileRenames` and the kind rules (decision 49): a file is
  *   created when unknown, changed when known, dropped when its revision is the known one; a directory
- *   is created when unknown, dropped when known. An empty batch is not delivered and takes no seq.
+ *   is created when unknown, dropped when known. What would be dropped is a changed when its path is
+ *   unsure. An empty batch is not delivered and takes no seq.
  *
  * Confirmed delivery advances the seq by one and the known state, in batch order: a created or
  * changed file records its revision, a created directory is known, a deleted file is forgotten, a
  * deleted directory forgets its whole subtree, a moved moves the revision from `fromPath` to `path`.
  * When the retries of a live or rescan batch are exhausted, `onDegraded` gets every path in it
  * (`fromPath` included) and the last rejection; nothing advances and the seq is reused (INV-20,
- * INV-22). A probe or `admit` that throws reaches `onDegraded` too: with every workspace path the
- * window's raw events named, or with `[WORKSPACE_ROOT]` for a rescan.
+ * INV-22). The sink may hold any part of such a batch, so its paths are then UNSURE (loop 14 decision
+ * 660), `fromPath` included, and so is every path known under a directory it deleted: each until a
+ * confirmed batch names it, or deletes a directory above it. A probe or `admit` that throws reaches
+ * `onDegraded` too: with every workspace path the window's raw events named, or with
+ * `[WORKSPACE_ROOT]` for a rescan.
  *
  * Backend errors (decision 57, INV-25): each goes to `onError` unchanged (a throwing `onError` is
  * contained). A fatal one closes the session and nothing else. Otherwise `rescanRequired` enqueues
@@ -207,6 +213,8 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   const readNow = (): number => (options.now ?? Date.now)();
   const files = new Map<WorkspacePath, string>(options.seed?.files);
   const dirs = new Set<WorkspacePath>(options.seed?.directories);
+  /** The UNSURE paths, each with what the refused batch or the known state had it as. */
+  const unsure = new Map<WorkspacePath, EntryKind>();
   let nextSeq = 0;
   let closed = false;
   let rescanPending = false;
@@ -234,15 +242,38 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   }
 
   function isKnownPath(path: WorkspacePath): boolean {
-    if (files.has(path) || dirs.has(path)) return true;
+    if (files.has(path) || dirs.has(path) || unsure.has(path)) return true;
     const prefix = `${path}/`;
-    for (const key of files.keys()) {
-      if (key.startsWith(prefix)) return true;
-    }
-    for (const key of dirs) {
-      if (key.startsWith(prefix)) return true;
+    for (const known of [files, dirs, unsure]) {
+      for (const key of known.keys()) {
+        if (key.startsWith(prefix)) return true;
+      }
     }
     return false;
+  }
+
+  function unsureOf(wanted: EntryKind): WorkspacePath[] {
+    return [...unsure].flatMap(([path, entry]) => (entry === wanted ? [path] : []));
+  }
+
+  /** A refused batch's paths, and what is known under each directory it deleted. */
+  function doubt(changes: readonly NormalizedChange[]): void {
+    for (const { kind, entry, path, fromPath } of changes) {
+      unsure.set(path, entry);
+      if (fromPath !== undefined) unsure.set(fromPath, entry);
+      if (kind !== 'deleted' || entry !== 'directory') continue;
+      const prefix = `${path}/`;
+      for (const dir of dirs) if (dir.startsWith(prefix)) unsure.set(dir, 'directory');
+      for (const file of files.keys()) if (file.startsWith(prefix)) unsure.set(file, 'file');
+    }
+  }
+
+  /** A confirmed change's paths, and what was under a deleted one. */
+  function settle({ kind, path, fromPath }: NormalizedChange): void {
+    unsure.delete(path);
+    if (fromPath !== undefined) unsure.delete(fromPath);
+    if (kind !== 'deleted') return;
+    for (const key of unsure.keys()) if (key.startsWith(`${path}/`)) unsure.delete(key);
   }
 
   function admitListing(entries: readonly ListedEntry[]): ListedEntry[] {
@@ -278,26 +309,18 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
         survivors.set(payload.path, { ...payload, kind: 'deleted' });
         continue;
       }
-      if (payload.entry === 'directory') {
-        if (!dirs.has(payload.path)) {
-          survivors.set(payload.path, { ...payload, kind: 'created' });
-        }
-        continue;
-      }
-      const known = files.get(payload.path);
-      if (known !== undefined) {
-        if (known !== payload.revision_id) {
-          survivors.set(payload.path, { ...payload, kind: 'changed' });
-        }
-      } else {
-        survivors.set(payload.path, { ...payload, kind: 'created' });
-      }
+      const isDirectory = payload.entry === 'directory';
+      const isKnown = isDirectory ? dirs.has(payload.path) : files.has(payload.path);
+      const isSame = isKnown && (isDirectory || files.get(payload.path) === payload.revision_id);
+      if (isSame && !unsure.has(payload.path)) continue;
+      survivors.set(payload.path, { ...payload, kind: isKnown ? 'changed' : 'created' });
     }
     return flushBatch(survivors);
   }
 
   function advanceKnownState(changes: readonly NormalizedChange[]): void {
     for (const change of changes) {
+      settle(change);
       if (change.kind === 'moved') {
         if (change.fromPath !== undefined) {
           const revision = files.get(change.fromPath);
@@ -339,7 +362,7 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
     const settledAt = readNow();
     const pending = new Map<string, PendingChange>();
     const vanishedDirs = new Set<WorkspacePath>();
-    for (const dirPath of dirs) {
+    for (const dirPath of [...dirs, ...unsureOf('directory')]) {
       if (!listedDirs.has(dirPath)) vanishedDirs.add(dirPath);
     }
     const underVanishedDir = (path: WorkspacePath): boolean =>
@@ -350,19 +373,21 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
         pending.set(path, { kind: 'deleted', entry: 'directory', path, observedAt: t0 });
       }
     }
-    for (const path of files.keys()) {
+    for (const path of [...files.keys(), ...unsureOf('file')]) {
       if (!listedFiles.has(path) && !underVanishedDir(path)) {
         pending.set(path, { kind: 'deleted', entry: 'file', path, observedAt: t0 });
       }
     }
     for (const path of listedDirs) {
-      if (!dirs.has(path)) {
-        pending.set(path, { kind: 'created', entry: 'directory', path, observedAt: t0 });
+      const isKnown = dirs.has(path);
+      if (!isKnown || unsure.has(path)) {
+        const kind = isKnown ? 'changed' : 'created';
+        pending.set(path, { kind, entry: 'directory', path, observedAt: t0 });
       }
     }
     for (const [path, { revision_id, sizeBytes }] of listedFiles) {
       const known = files.get(path);
-      if (known !== revision_id) {
+      if (known !== revision_id || unsure.has(path)) {
         pending.set(path, {
           kind: known === undefined ? 'created' : 'changed',
           entry: 'file',
@@ -388,7 +413,8 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
 
     async function classify(event: MappedEvent): Promise<NormalizedChange | undefined> {
       if (event.kind === 'deleted') {
-        const entry: EntryKind = dirs.has(event.path) ? 'directory' : 'file';
+        const isDirectory = dirs.has(event.path) || unsure.get(event.path) === 'directory';
+        const entry: EntryKind = isDirectory ? 'directory' : 'file';
         if (isExcludedPath(event.path, entry, admit) || !isKnownPath(event.path)) return undefined;
         return { kind: 'deleted', entry, path: event.path, observedAt: event.observedAt };
       }
@@ -422,20 +448,19 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
       applyCoalesce(pending, change);
       if (change.entry === 'directory' && change.kind === 'created') {
         createdDirs.set(change.path, change.observedAt);
-      } else if (
-        synthesizeAncestors &&
-        change.entry === 'file' &&
-        (change.kind === 'created' || change.kind === 'changed')
-      ) {
-        for (const ancestor of properAncestors(change.path)) {
-          if (dirs.has(ancestor) || isExcludedPath(ancestor, 'directory', admit)) continue;
-          applyCoalesce(pending, {
-            kind: 'created',
-            entry: 'directory',
-            path: ancestor,
-            observedAt: change.observedAt,
-          });
-        }
+      }
+      if (change.kind === 'deleted') continue;
+      const isSynthesized = synthesizeAncestors && change.entry === 'file';
+      for (const ancestor of properAncestors(change.path)) {
+        const isUnknown = isSynthesized && !dirs.has(ancestor);
+        if (!isUnknown && !unsure.has(ancestor)) continue;
+        if (isExcludedPath(ancestor, 'directory', admit)) continue;
+        applyCoalesce(pending, {
+          kind: 'created',
+          entry: 'directory',
+          path: ancestor,
+          observedAt: change.observedAt,
+        });
       }
     }
 
@@ -494,6 +519,7 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
       await deliverBatch(cause, changes, clock);
     } catch (error) {
       if (!closed) {
+        doubt(changes);
         const affected = new Set<string>();
         for (const change of changes) {
           affected.add(change.path);

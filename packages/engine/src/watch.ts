@@ -61,7 +61,9 @@ import {
 import type { IndexRun, WatchDeps } from './watch-batch/deps';
 import { advanceHeld, buildDeltas, emitBatch, emitBatchWarnings } from './watch-batch/finish';
 import {
+  codeFilesAt,
   dropResolution,
+  heldAnswers,
   HeldCode,
   HeldPaths,
   holdResolution,
@@ -131,9 +133,10 @@ const noop = (): void => {};
  * `IndexRun.heldCode`; beside it sit a held file map of compact `HeldFile`s seeded from
  * `IndexRun.heldFiles` and held batches seeded from `IndexRun.resolved`. A batch with changes is
  * written through `deps.write`, each write awaited before the next:
- * 1. First, before any write: `plan = planCodeWrites(changes, heldCode, deps.languageOf,
- *    deps.codeTier.covers)` and the merge-filesystem op `toBatchOp(changes, deps.languageOf)` (so a
- *    file change with no `revision_id` throws before anything is written).
+ * 1. First, before any write: `plan = planCodeWrites(changes, held, deps.languageOf,
+ *    deps.codeTier.covers)`, `held` being `heldCode` and the ATTEMPTED code files (below), and the
+ *    merge-filesystem op `toBatchOp(changes, deps.languageOf)` (so a file change with no `revision_id`
+ *    throws before anything is written).
  * 2. One `{ kind: 'delete-file', file, seq: deps.nextWriteSeq() }` per `plan.deletes` entry, in order.
  * 3. The merge-filesystem op.
  * 4. Per `plan.replaces` entry, in order: the file's bytes, read once now (`probe.read(path)`); then
@@ -181,9 +184,9 @@ const noop = (): void => {};
  *    alone, is a CHANGED PROJECT FILE. Both maps go to the pass as `projects`: `{ now: the batch's,
  *    before: the held }`, and a drain step's pass has `{ now: the held }`.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, has a changed project
- *    file (BMO-258), or changed configuration: `files` = the held file map (`HeldFile`s) without the paths of this batch's
- *    delete-files, then each extracted `ExtractedFile` set over it by path; `outcome = await
- *    deps.resolvePass([...files.values()], heldBatches, new Set(the extracted files' paths), the
+ *    file (BMO-258), changed configuration, or finds ATTEMPTED rewrites (below): `files` = the held
+ *    file map (`HeldFile`s) without the paths of this batch's delete-files, then each extracted
+ *    `ExtractedFile` set over it by path; `outcome = await deps.resolvePass([...files.values()], heldBatches, new Set(the extracted files' paths), the
  *    batch's tsProject, cascade)`. U7.1.1 (controller decisions 237, 239): `cascade` is `{ index:
  *    the held reads, before }`, where `before` maps each of this batch's delete-file paths, then
  *    each extracted file's path, to the HeldFile the held file map holds for it (undefined when
@@ -242,9 +245,17 @@ const noop = (): void => {};
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
- * batches; the held configuration; the held reads). When every write has resolved and no stop has
- * begun, the held state advances (the held configuration texts and tsProject become the batch's
- * when it changed configuration):
+ * batches; the held configuration; the held reads). The held state then says what the store held before
+ * the batch, and the store may hold any part of the batch, or all of it with a reply lost (C-WATCH INV-22, loop 14 decision 660). So each write is noted as
+ * ATTEMPTED before it is made (`WatchState.attempted`), for the retry and for every batch after it:
+ * - the file of a delete-file or a replace-file but the cascade's, until a written batch writes that file:
+ *   step 1 takes it as held code, so deleting it sends its delete-file;
+ * - the file of a cascade rewrite, until a pass is held: a pass, the drain's too, is given neither its held
+ *   batch nor its failure, so it resolves the file whole and rewrites it (INV-27);
+ * - the files of a mark-stale with their ORIGINS, until a batch is written: they are then held as stale, so
+ *   the drain makes them ready, whether or not the mark had landed.
+ * When every write has resolved and no stop has begun, the held state advances (the held configuration
+ * texts and tsProject become the batch's when it changed configuration):
  * `heldCode` forgets each deleted file and holds each extracted file's written replace-file's
  * NodeElement ids (`ExtractedFile.nodes`; a dependent's ids are held already, its extraction
  * unchanged); the held file map forgets the deleted files' paths and sets `compactFile` of each
@@ -295,7 +306,8 @@ const noop = (): void => {};
  * sweep removed. Each delta takes the next graph seq; an undefined one takes none. The
  * batch's `graphSeq` is then its last delta's. `held` is a HeldPaths of the walk's files and
  * directories; the initial batch advances it with its changes. A batch whose event is not emitted
- * takes no graph seq.
+ * takes no graph seq. A deletion of paths `held` does not have (only a refused batch had written them) has
+ * no filesystem delta: no view was ever told of them (C-SINK INV-3).
  *
  * Stale files and the drain (U7.1.1 part 2, controller decisions 237 (c), 264). While the watch holds
  * any STALE file and no stop has begun, a DRAIN STEP is scheduled with a 0 ms timeout on
@@ -342,6 +354,13 @@ const noop = (): void => {};
  * whenever `interval > 0` and no stop has begun; when it fires, it calls `session.rescan()`. After
  * `createWatchSession` resolves (and only if no stop has begun), the countdown is armed once and
  * `req.rescan` is subscribed: each command clears any armed timer and calls `session.rescan()`.
+ *
+ * Recovery (loop 14 decision 660). After `onDegraded`, the first batch written that is not a rescan's owes one
+ * rescan, which is asked for, as a command does, once the drain has no file left: it finds what no event
+ * names again. Any rescan written meanwhile is that one. When it has ended, its batch written or nothing
+ * found: the warning `the store takes writes again: a rescan re-delivered <n> file(s)`, n its changes whose
+ * entry is a file. One that reaches `onDegraded` itself says nothing more, and the next batch written owes
+ * another.
  *
  * Warnings and errors (decision 63): `onDegraded(paths, error)` is a `warning` whose message names
  * every path; a non-fatal backend error is a `warning` whose message starts with its code. A
@@ -426,6 +445,12 @@ export async function runWatch(
   let batchWaiting = false;
   let batchRunning = false;
   let drainHalted = false;
+  /**
+   * After a save that was not written: 'lost' until a batch is written, then 'owed' a rescan until one is
+   * 'asked' for, and 'none' once it has ended and said what it delivered.
+   */
+  let recovery: 'none' | 'lost' | 'owed' | 'asked' = 'none';
+  let redelivered = 0;
   /** The held STALE files, each to its ORIGINS. */
   const staleOrigins = new Map<WorkspacePath, ReadonlySet<WorkspacePath>>();
   /** The held files that failed alone when last asked (loop 13 decision 562); each is stale too. */
@@ -469,6 +494,7 @@ export async function runWatch(
         } finally {
           if (drainRunning === running) drainRunning = undefined;
           scheduleDrain();
+          recover();
         }
       })();
       drainRunning = running;
@@ -480,15 +506,40 @@ export async function runWatch(
     countdown = undefined;
   }
 
-  function fire(): void {
-    countdown = undefined;
+  function rescan(): void {
+    disarm();
+    if (recovery === 'owed') recovery = 'asked';
     if (stop === undefined) session?.rescan();
+  }
+
+  /** Asks for the owed rescan once nothing is left to drain. */
+  function recover(): void {
+    if (recovery === 'owed' && !batchWaiting && drainable().length === 0) rescan();
+  }
+
+  /** A batch was written: the store takes writes again, and a rescan is owed unless this was one. */
+  function noteWritten({ cause, changes }: ChangeBatch): void {
+    if (recovery === 'none') return;
+    if (cause === 'rescan') {
+      recovery = 'asked';
+      redelivered = changes.filter(({ entry }) => entry === 'file').length;
+    } else if (recovery === 'lost') recovery = 'owed';
+  }
+
+  function onRescanDone(): void {
+    if (stop !== undefined) return;
+    if (recovery === 'asked') {
+      emitWarning(`the store takes writes again: a rescan re-delivered ${redelivered} file(s)`);
+      recovery = 'none';
+      redelivered = 0;
+    }
+    arm();
   }
 
   function arm(): void {
     disarm();
     if (stop !== undefined || interval <= 0) return;
-    countdown = { handle: timers.setTimeout(fire, interval) };
+    countdown = { handle: timers.setTimeout(rescan, interval) };
   }
 
   try {
@@ -587,6 +638,7 @@ export async function runWatch(
           heldPythonTargets: indexRun.pythonTargets,
           staleOrigins,
           failures,
+          attempted: { code: new Set(), rewrites: new Set(), marks: new Map() },
           reported: new Set<string>(indexRun.reportedFailures),
           graphSeq: 0,
         };
@@ -644,9 +696,10 @@ export async function runWatch(
             dropResolution(state);
             drainHalted = true;
           };
+          const { heldBatches, failed: heldFailures } = heldAnswers(state);
           const outcome = await deps.resolvePass(
             [...state.heldFiles.values()],
-            state.heldBatches,
+            heldBatches,
             new Set(),
             state.heldTsProject,
             { index: state.heldReads, before: new Map() },
@@ -654,7 +707,7 @@ export async function runWatch(
               ambient: state.heldAmbient,
               projects: { now: state.heldPyprojectTexts },
               stale,
-              failed: failures,
+              failed: heldFailures,
               tallies: state.heldTallies,
               budget: {
                 deadline: start + budgetMs,
@@ -776,10 +829,7 @@ export async function runWatch(
             );
           }
           for (const message of warnings) emit({ kind: 'warning', message });
-          if (mismatched.length > 0) {
-            disarm();
-            session?.rescan();
-          }
+          if (mismatched.length > 0) rescan();
         };
 
         const run: BatchRun = {
@@ -792,10 +842,7 @@ export async function runWatch(
           stopped: () => stop !== undefined,
           rewriteCascadeFile,
           emit,
-          rescan: () => {
-            disarm();
-            session?.rescan();
-          },
+          rescan,
         };
 
         /** One batch, as the doc comment's steps: each phase awaited before the next. */
@@ -808,7 +855,7 @@ export async function runWatch(
           if (hasChanges) {
             const plan = planCodeWrites(
               batch.changes,
-              state.heldCode,
+              codeFilesAt(state),
               deps.languageOf,
               (language) => deps.codeTier.covers(language),
             );
@@ -862,10 +909,12 @@ export async function runWatch(
               batchWaiting = false;
               drainHalted = false;
               await processBatch(batch);
+              noteWritten(batch);
             } finally {
               batchRunning = false;
               batchWaiting = false;
               scheduleDrain();
+              recover();
             }
           },
         };
@@ -885,7 +934,7 @@ export async function runWatch(
             ...(req.config.trailingMs !== undefined ? { trailingMs: req.config.trailingMs } : {}),
             ...(req.config.ceilingMs !== undefined ? { ceilingMs: req.config.ceilingMs } : {}),
             ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
-            onRescanDone: arm,
+            onRescanDone,
             onError(error) {
               if (stop !== undefined) return;
               if (error.fatal) {
@@ -896,6 +945,7 @@ export async function runWatch(
             },
             onDegraded(paths, error) {
               if (stop !== undefined) return;
+              recovery = 'lost';
               emitWarning(
                 `${paths.length} path(s) not written (${paths.join(', ')}): ${errorMessage(error)}`,
               );
@@ -907,11 +957,7 @@ export async function runWatch(
 
         if (session !== undefined && stop === undefined) {
           arm();
-          unsubscribe = req.rescan?.subscribe(() => {
-            if (stop !== undefined) return;
-            disarm();
-            session?.rescan();
-          });
+          unsubscribe = req.rescan?.subscribe(rescan);
         }
 
         if (session !== undefined) {

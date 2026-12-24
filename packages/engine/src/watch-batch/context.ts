@@ -5,7 +5,7 @@
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, type WorkspacePath } from '@cpg/model';
 import type { TsProjectConfig } from '@cpg/resolve';
-import type { WriteOp, WriteReceipt } from '@cpg/store';
+import type { WriteReceipt } from '@cpg/store';
 import type { ChangeBatch, NormalizedChange } from '@cpg/watch';
 import type { CodeTierFailure, ReplaceFileOp } from '../code-tier';
 import type { PackageScope } from '../package-imports';
@@ -86,7 +86,7 @@ export interface BatchContext {
   readonly cascadeWrite: WriteTotals;
   cascadeWrote: boolean;
   /** Each code op's receipt's swept ids (BMO-147; schema version 15), for that op's delta. */
-  readonly sweptBy: Map<WriteOp, SweptIds>;
+  readonly sweptBy: Map<ReplaceFileOp | DeleteFileOp, SweptIds>;
   /** The seq of the batch's last delete-file or replace-file. */
   lastCodeSeq: number | undefined;
 

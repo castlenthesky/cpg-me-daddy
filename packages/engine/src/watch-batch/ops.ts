@@ -221,7 +221,7 @@ export interface CodeWritePlan {
 /** Lists one batch's code-tier writes (decision 102). Pure: `held` is read, never changed. */
 export function planCodeWrites(
   changes: readonly NormalizedChange[],
-  held: HeldCode,
+  held: Pick<HeldCode, 'filesAt'>,
   languageOf: (path: string) => string | undefined,
   covers: (language: string | null) => boolean,
 ): CodeWritePlan {

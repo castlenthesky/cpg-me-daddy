@@ -25,6 +25,7 @@ import {
   type PhaseEnd,
   type ResolvedOutcome,
 } from './context';
+import { heldAnswers } from './held';
 import { parentOf, type CodeWritePlan, type DeleteFileOp } from './ops';
 
 /* oxlint-disable no-await-in-loop -- each write is awaited before the next (step order) */
@@ -44,6 +45,7 @@ export async function writeDeletes(
       file: entry.file,
       seq: writeSeq,
     };
+    run.state.attempted.code.add(entry.file);
     const delReceipt = await deps.write(delOp);
     recordCodeWrite(ctx, delOp, delReceipt, writeSeq);
     ctx.deletedFiles.push(entry.file);
@@ -78,6 +80,7 @@ async function writeCodeless(
   const writeSeq = deps.nextWriteSeq();
   const reason = errorReason(failure.code, failure.message);
   const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
+  run.state.attempted.code.add(path);
   const receipt = await deps.write(errOp);
   recordCodeWrite(ctx, errOp, receipt, writeSeq);
   ctx.replaceOps.set(entryChange, { op: errOp, ids: [] });
@@ -182,6 +185,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
   const { deps, state } = run;
   const { deletedFiles, codeless, extracted } = ctx;
   if (
+    state.attempted.rewrites.size === 0 &&
     deletedFiles.length === 0 &&
     codeless.length === 0 &&
     extracted.length === 0 &&
@@ -208,9 +212,10 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
   for (const entry of extracted) {
     before.set(entry.path, state.heldFiles.get(entry.path));
   }
+  const { heldBatches, failed } = heldAnswers(state);
   const outcome = await deps.resolvePass(
     [...files.values()],
-    state.heldBatches,
+    heldBatches,
     toResolve,
     ctx.batchTsProject,
     ctx.changedConfig || ctx.changedAmbient || state.readsIncomplete
@@ -219,7 +224,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
     {
       ambient: ctx.nextAmbient,
       projects: { now: ctx.nextPyprojectTexts, before: state.heldPyprojectTexts },
-      failed: state.failures,
+      failed,
       tallies: state.heldTallies,
       budget: {
         deadline: ctx.batch.clock.settledAt + run.budgetMs,
@@ -258,6 +263,7 @@ export async function writeExtracted(run: BatchRun, ctx: BatchContext): Promise<
     if (!attached) {
       ctx.noModuleWarnings.push(`code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`);
     }
+    run.state.attempted.code.add(entry.path);
     const repReceipt = await deps.write(repOp);
     recordCodeWrite(ctx, repOp, repReceipt, writeSeq);
     ctx.replaceOps.set(entry.change, {
@@ -315,6 +321,7 @@ async function markStale(
     file,
     stale_reason: reasons.get(file) ?? originIds(origins),
   }));
+  for (const [path, origins] of ctx.newStale) state.attempted.marks.set(path, origins);
   const receipt = await deps.write({ kind: 'mark-stale', seq: deps.nextWriteSeq(), files });
   ctx.cascadeWrote = true;
   addReceipt(ctx.cascadeWrite, receipt);
@@ -330,6 +337,7 @@ async function rewriteDependents(
   for (const path of outcome.cascade) {
     if (run.stopped()) return 'stopped';
     if (!dependentSet.has(path) && !run.state.staleOrigins.has(path)) continue;
+    run.state.attempted.rewrites.add(path);
     const result = await run.rewriteCascadeFile(
       path,
       outcome,

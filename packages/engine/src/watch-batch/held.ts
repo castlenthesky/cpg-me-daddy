@@ -2,7 +2,7 @@
 // the store. runWatch owns the one WatchState; each batch and each drain step reads and advances it.
 
 import type { FileAugmentation } from '@cpg/extract';
-import { makeNodeId, type WorkspacePath } from '@cpg/model';
+import { compareCodeUnits, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type { ApplyTally, ResolveBatch, TsProjectConfig } from '@cpg/resolve';
 import type { NormalizedChange } from '@cpg/watch';
 import type { ReadIndex } from '../cascade';
@@ -159,6 +159,20 @@ export interface HeldFailure {
 }
 
 /**
+ * REAL (loop 14 decision 660): the writes the attempts of a batch began and nothing has settled since. A
+ * write that was refused may still have landed (one sink of two, a reply lost), so each file is noted before
+ * its write. `runWatch`'s doc comment says what each is for and what settles it.
+ */
+export interface AttemptedWrites {
+  /** The files of the delete-files and replace-files, the cascade's apart. */
+  readonly code: Set<WorkspacePath>;
+  /** The files of the cascade's rewrites: the held batch of one says nothing of the store. */
+  readonly rewrites: Set<WorkspacePath>;
+  /** The files of the mark-stales, each to the ORIGINS it was to be held with. */
+  readonly marks: Map<WorkspacePath, ReadonlySet<WorkspacePath>>;
+}
+
+/**
  * The state `runWatch` holds across batches. A batch changes none of it until every write of the
  * batch has resolved (`advanceHeld`), so a rejected batch is retried from the same state.
  */
@@ -188,10 +202,40 @@ export interface WatchState {
   readonly staleOrigins: Map<WorkspacePath, ReadonlySet<WorkspacePath>>;
   /** Loop 13 decision 562: the held files that failed alone when last asked; each is stale too. */
   readonly failures: Map<WorkspacePath, HeldFailure>;
+  /** The one part a refused batch does change. */
+  readonly attempted: AttemptedWrites;
   /** The code-tier failure groups already said by this watch, the index's included. */
   readonly reported: Set<string>;
   /** The graph seq of the watch's last delta; 0 at ready. */
   graphSeq: number;
+}
+
+/** `planCodeWrites`'s held files: those whose code the store may hold, an unsettled attempt's included. */
+export function codeFilesAt({ heldCode, attempted }: WatchState): Pick<HeldCode, 'filesAt'> {
+  return {
+    filesAt: (path) => {
+      const files = new Set(heldCode.filesAt(path));
+      for (const file of attempted.code) {
+        if (file === path || file.startsWith(`${path}/`)) files.add(file);
+      }
+      return [...files].toSorted(compareCodeUnits);
+    },
+  };
+}
+
+/** What a pass is given of the held answers: none for a file an unsettled attempt rewrote (INV-27). */
+export function heldAnswers(
+  state: WatchState,
+): Pick<WatchState, 'heldBatches'> & { readonly failed: ReadonlyMap<WorkspacePath, HeldFailure> } {
+  const { heldBatches, failures, attempted } = state;
+  if (attempted.rewrites.size === 0) return { heldBatches, failed: failures };
+  const batches = new Map(heldBatches);
+  const failed = new Map(failures);
+  for (const path of attempted.rewrites) {
+    batches.delete(path);
+    failed.delete(path);
+  }
+  return { heldBatches: batches, failed };
 }
 
 /** After a pass that resolved: its batches, its reads and the files that failed alone are held. */
@@ -209,6 +253,7 @@ export function holdResolution(
   state.heldBatches = outcome.batches;
   state.heldTallies = outcome.tallies;
   state.readsIncomplete = outcome.reads === undefined;
+  state.attempted.rewrites.clear();
   const before = new Map(failures);
   failures.clear();
   for (const { path, message, isAsked } of outcome.failedFiles) {
@@ -224,4 +269,5 @@ export function dropResolution(state: WatchState): void {
   state.heldTallies = new Map();
   state.readsIncomplete = true;
   state.failures.clear();
+  state.attempted.rewrites.clear();
 }
