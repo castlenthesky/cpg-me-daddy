@@ -9,6 +9,7 @@ import type { ReadIndex } from '../cascade';
 import type { HeldFile } from '../held-files';
 import type { PythonTargets } from '../python-versions';
 import type { ResolvePassOutcome } from '../resolve-pass';
+import type { ViewFeed } from './views';
 
 /**
  * The FILE and DIRECTORY paths the watch's sinks hold (controller decision 81): the engine's own
@@ -24,6 +25,11 @@ export class HeldPaths {
     // REAL
     this.files = new Set(files);
     this.directories = new Set(directories);
+  }
+
+  /** Whether `path` is held, as a file or as a directory. */
+  has(path: WorkspacePath): boolean {
+    return this.files.has(path) || this.directories.has(path);
   }
 
   /**
@@ -202,8 +208,10 @@ export interface WatchState {
   readonly staleOrigins: Map<WorkspacePath, ReadonlySet<WorkspacePath>>;
   /** Loop 13 decision 562: the held files that failed alone when last asked; each is stale too. */
   readonly failures: Map<WorkspacePath, HeldFailure>;
-  /** The one part a refused batch does change. */
+  /** With `feed`, the one part a refused batch does change. */
   readonly attempted: AttemptedWrites;
+  /** What the hosts are still to be told; `held` and `heldCode` are what they were told. */
+  readonly feed: ViewFeed;
   /** The code-tier failure groups already said by this watch, the index's included. */
   readonly reported: Set<string>;
   /** The graph seq of the watch's last delta; 0 at ready. */

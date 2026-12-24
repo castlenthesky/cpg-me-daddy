@@ -101,17 +101,19 @@ export type WatchEvent =
        * A cascade event's alone (decision 264): the files it answers for, distinct, code-unit order.
        * After a batch, every path that batch extracted, deleted, failed (codeless) or changed as
        * configuration or as an ambient `.d.ts` (which has no FILE node); after a drain step, the union
-       * of the origins its rewritten files were stale for (none for a file a failed index left stale).
+       * of the origins its rewritten files were stale for (none for a file a failed index left stale);
+       * after a batch that was lost for good, the paths that batch named (loop 14 decision 662).
        * A cascade event's `changes` is `[]`.
        */
       readonly origins?: readonly WorkspacePath[];
       readonly changes: readonly NormalizedChange[];
       /**
-       * Every write of the batch, summed (controller decision 102): its delete-files, its
+       * Every write of the attempt that landed, summed (controller decision 102): its delete-files, its
        * merge-filesystem op and its replace-files, each the first sink's receipt (the built-in memory
        * store), as IndexReport counts them. Decision 264: a live or rescan batch's own writes; the
        * cascade writes (the dependents' and stale files' replace-files and the mark-stale) are its
-       * cascade event's.
+       * cascade event's. Loop 14 decision 662: the event of a batch or a drain step that was lost for good
+       * sums the writes its deltas tell of, each the receipt of the store they follow.
        */
       readonly write: {
         readonly nodesWritten: number;
@@ -120,11 +122,12 @@ export type WatchEvent =
       };
       readonly latencyMs: WatchLatency;
       /**
-       * One per entry of `changes`, in that order (controller decision 81), each followed by that
-       * change's code deltas (decision 102: one `producer: 'code'` delta per delete-file and
-       * replace-file it wrote), all built from the ops this batch wrote, never from a read of the
-       * store (C-EXT may_not). Each takes the next graph seq. Decision 264: a cascade event carries
-       * the code deltas of the replace-files it rewrote, in write order (path order).
+       * What the session's store took, in the order it took it, each write told once (loop 14 decision
+       * 662): one per entry of `changes`, in that order (controller decision 81), then one `producer:
+       * 'code'` delta per delete-file and replace-file (decision 102), whichever attempt of the batch wrote
+       * it; all built from the ops, never from a read of the store (C-EXT may_not). Decision 264: a cascade
+       * event carries those of the replace-files it rewrote. Each takes the next graph seq; one that skips a
+       * seq says that a host must read the store again (C-WATCH INV-35).
        */
       readonly deltas: readonly GraphDelta[];
       /** The graph seq after this batch: its last delta's (decision 82). */

@@ -262,9 +262,8 @@ export async function writeNpmManifests(run: BatchRun, ctx: BatchContext): Promi
       build,
     );
     run.state.attempted.code.add(path);
-    const manReceipt = await deps.write(manOp);
+    const manReceipt = await run.write(manOp, ctx.attempt);
     recordCodeWrite(ctx, manOp, manReceipt, writeSeq);
-    if (manReceipt.applied) ctx.manifestOps.push(manOp);
   }
   return 'done';
 }
@@ -295,9 +294,8 @@ export async function writePypiManifests(run: BatchRun, ctx: BatchContext): Prom
       build,
     );
     run.state.attempted.code.add(change.path);
-    const pyReceipt = await deps.write(pyOp);
+    const pyReceipt = await run.write(pyOp, ctx.attempt);
     recordCodeWrite(ctx, pyOp, pyReceipt, writeSeq);
-    if (pyReceipt.applied) ctx.manifestOps.push(pyOp);
   }
   return 'done';
 }

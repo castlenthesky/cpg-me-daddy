@@ -5,7 +5,7 @@
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, type WorkspacePath } from '@cpg/model';
 import type { TsProjectConfig } from '@cpg/resolve';
-import type { WriteReceipt } from '@cpg/store';
+import type { WriteOp, WriteReceipt } from '@cpg/store';
 import type { ChangeBatch, NormalizedChange } from '@cpg/watch';
 import type { CodeTierFailure, ReplaceFileOp } from '../code-tier';
 import type { PackageScope } from '../package-imports';
@@ -15,7 +15,8 @@ import type { LinkerWalk } from '../ts-project';
 import type { NodeWatchProbe } from '../watch-probe';
 import type { WatchDeps } from './deps';
 import type { WatchState } from './held';
-import type { DeleteFileOp, SweptIds } from './ops';
+import type { DeleteFileOp } from './ops';
+import type { Attempt } from './views';
 
 /** A WatchEvent before the emitter stamps its `seq` and `at`. */
 export type WatchEventBody = WatchEvent extends infer E
@@ -55,11 +56,14 @@ export interface BatchRun {
   readonly budgetMs: number;
   /** True once a stop has begun. */
   readonly stopped: () => boolean;
+  /** `notedWrite`: every write of a batch and of a drain step goes through it. */
+  readonly write: (op: WriteOp, attempt?: Attempt) => Promise<WriteReceipt>;
   /** One cascade rewrite: the slice check, then the written op. The drain step calls it too. */
   readonly rewriteCascadeFile: (
     path: WorkspacePath,
     outcome: ResolvedOutcome,
     scope: PackageScope,
+    attempt?: Attempt,
   ) => Promise<CascadeRewrite>;
   readonly emit: (body: WatchEventBody, at?: number) => void;
   /** Disarms the rescan countdown and rescans now, as a rescan command does. */
@@ -75,6 +79,8 @@ export interface WriteTotals {
 
 /** One batch's accumulators, in the order the phases fill them. */
 export interface BatchContext {
+  /** This attempt, for each of its writes. */
+  readonly attempt: Attempt;
   /** The batch with the graph's changes alone. */
   readonly batch: ChangeBatch;
   /** BMO-237 (decision 428): the changes of ambient `.d.ts` files, which no graph write sees. */
@@ -85,21 +91,18 @@ export interface BatchContext {
   /** The receipts of steps 7 and 7b. */
   readonly cascadeWrite: WriteTotals;
   cascadeWrote: boolean;
-  /** Each code op's receipt's swept ids (BMO-147; schema version 15), for that op's delta. */
-  readonly sweptBy: Map<ReplaceFileOp | DeleteFileOp, SweptIds>;
+  /** How many writes were untold when step 7 began: the batch event tells of them, its cascade event of the rest. */
+  untoldAtCascade: number;
+  /** The files of the batch's delete-files and replace-files, the cascade's apart. */
+  readonly written: Set<WorkspacePath>;
   /** The seq of the batch's last delete-file or replace-file. */
   lastCodeSeq: number | undefined;
 
-  /** The written delete-files, by the index of the change that deleted them. */
-  readonly deleteOps: Map<number, DeleteFileOp[]>;
   readonly deletedFiles: WorkspacePath[];
-  /** The written replace-files (extracted or error), by the index of their change. */
-  readonly replaceOps: Map<number, { readonly op: ReplaceFileOp; readonly ids: readonly string[] }>;
   /** Decisions 258, 259: the batch's covered files written as ERROR replace-files. */
   readonly codeless: WorkspacePath[];
   readonly failures: CodeTierFailure[];
   readonly extracted: {
-    readonly change: number;
     readonly path: WorkspacePath;
     readonly file: ExtractedFile;
   }[];
@@ -122,13 +125,9 @@ export interface BatchContext {
   changedAmbient: boolean;
   nextAmbient: ReadonlyMap<WorkspacePath, FileAugmentation>;
   nextManifests: ReadonlyMap<WorkspacePath, string>;
-  /** The manifest replace-files the store applied (schema version 15). */
-  readonly manifestOps: ReplaceFileOp[];
 
   resolveOutcome: ResolvePassOutcome | undefined;
   readonly resolveWarnings: string[];
-  /** The cascade rewrites (step 7) the store applied. */
-  readonly cascadeOps: ReplaceFileOp[];
   /** Every path step 7 wrote a rewrite for (applied or not). */
   readonly rewritten: WorkspacePath[];
   /** Decision 197: one warning per dependent its store slice could not rebuild. */
@@ -177,16 +176,16 @@ export function startBatch(
 ): BatchContext {
   const { graphChanges, sideChanges } = splitChanges(rawBatch.changes, isSidePath);
   return {
+    attempt: { delivered: rawBatch, changes: graphChanges },
     batch: { ...rawBatch, changes: graphChanges },
     sideChanges,
     write: { nodesWritten: 0, edgesWritten: 0, statementCount: 0 },
     cascadeWrite: { nodesWritten: 0, edgesWritten: 0, statementCount: 0 },
     cascadeWrote: false,
-    sweptBy: new Map(),
+    untoldAtCascade: 0,
+    written: new Set(),
     lastCodeSeq: undefined,
-    deleteOps: new Map(),
     deletedFiles: [],
-    replaceOps: new Map(),
     codeless: [],
     failures: [],
     extracted: [],
@@ -206,10 +205,8 @@ export function startBatch(
     changedAmbient: false,
     nextAmbient: state.heldAmbient,
     nextManifests: state.heldManifests,
-    manifestOps: [],
     resolveOutcome: undefined,
     resolveWarnings: [],
-    cascadeOps: [],
     rewritten: [],
     redeliver: [],
     newStale: new Map(),
@@ -239,7 +236,7 @@ export function recordCodeWrite(
   writeSeq: number,
 ): void {
   addReceipt(ctx.write, receipt);
-  ctx.sweptBy.set(op, receipt);
+  ctx.written.add(op.file);
   ctx.lastCodeSeq = writeSeq;
 }
 

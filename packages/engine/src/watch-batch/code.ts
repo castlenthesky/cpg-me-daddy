@@ -46,12 +46,9 @@ export async function writeDeletes(
       seq: writeSeq,
     };
     run.state.attempted.code.add(entry.file);
-    const delReceipt = await deps.write(delOp);
+    const delReceipt = await run.write(delOp, ctx.attempt);
     recordCodeWrite(ctx, delOp, delReceipt, writeSeq);
     ctx.deletedFiles.push(entry.file);
-    const list = ctx.deleteOps.get(entry.change);
-    if (list !== undefined) list.push(delOp);
-    else ctx.deleteOps.set(entry.change, [delOp]);
   }
 }
 
@@ -61,14 +58,13 @@ export async function writeFilesystem(
   ctx: BatchContext,
   fsOp: WriteOp,
 ): Promise<void> {
-  if (ctx.batch.changes.length > 0) addReceipt(ctx.write, await run.deps.write(fsOp));
+  if (ctx.batch.changes.length > 0) addReceipt(ctx.write, await run.write(fsOp, ctx.attempt));
 }
 
 /** Writes the failed file's error replace-file at once, recorded as an extracted write is. */
 async function writeCodeless(
   run: BatchRun,
   ctx: BatchContext,
-  entryChange: number,
   revisionId: string,
   failure: CodeTierFailure,
 ): Promise<void> {
@@ -81,9 +77,8 @@ async function writeCodeless(
   const reason = errorReason(failure.code, failure.message);
   const errOp = errorFileOp(path, revisionId, writeSeq, reason, build);
   run.state.attempted.code.add(path);
-  const receipt = await deps.write(errOp);
+  const receipt = await run.write(errOp, ctx.attempt);
   recordCodeWrite(ctx, errOp, receipt, writeSeq);
-  ctx.replaceOps.set(entryChange, { op: errOp, ids: [] });
   ctx.codeless.push(path);
 }
 
@@ -102,7 +97,7 @@ export async function extractFiles(
     try {
       bytes = await run.probe.read(change.path);
     } catch (error) {
-      await writeCodeless(run, ctx, entry.change, change.revision_id, {
+      await writeCodeless(run, ctx, change.revision_id, {
         path: change.path,
         language: entry.language,
         code: 'read-failed',
@@ -123,7 +118,7 @@ export async function extractFiles(
     );
     if (run.stopped()) return 'stopped';
     if (result.kind === 'failed') {
-      await writeCodeless(run, ctx, entry.change, change.revision_id, {
+      await writeCodeless(run, ctx, change.revision_id, {
         path: change.path,
         language: entry.language,
         code: result.code,
@@ -131,7 +126,7 @@ export async function extractFiles(
       });
       continue;
     }
-    ctx.extracted.push({ change: entry.change, path: change.path, file: result.file });
+    ctx.extracted.push({ path: change.path, file: result.file });
     if (entry.language === 'python') ctx.pythonBytes.set(change.path, bytes);
   }
   return 'done';
@@ -264,12 +259,8 @@ export async function writeExtracted(run: BatchRun, ctx: BatchContext): Promise<
       ctx.noModuleWarnings.push(`code tier: ${entry.path}: no MODULE, so no SOURCE_FILE edge`);
     }
     run.state.attempted.code.add(entry.path);
-    const repReceipt = await deps.write(repOp);
+    const repReceipt = await run.write(repOp, ctx.attempt);
     recordCodeWrite(ctx, repOp, repReceipt, writeSeq);
-    ctx.replaceOps.set(entry.change, {
-      op: repOp,
-      ids: entry.file.nodes.map((node) => node.id),
-    });
   }
   return 'done';
 }
@@ -322,7 +313,7 @@ async function markStale(
     stale_reason: reasons.get(file) ?? originIds(origins),
   }));
   for (const [path, origins] of ctx.newStale) state.attempted.marks.set(path, origins);
-  const receipt = await deps.write({ kind: 'mark-stale', seq: deps.nextWriteSeq(), files });
+  const receipt = await run.write({ kind: 'mark-stale', seq: deps.nextWriteSeq(), files });
   ctx.cascadeWrote = true;
   addReceipt(ctx.cascadeWrite, receipt);
 }
@@ -342,6 +333,7 @@ async function rewriteDependents(
       path,
       outcome,
       packageScopeOf(ctx.batchTsProject, ctx.nextPyprojectTexts),
+      ctx.attempt,
     );
     if (run.stopped()) return 'stopped';
     if (result.kind === 'skipped') continue;
@@ -351,12 +343,8 @@ async function rewriteDependents(
     }
     ctx.cascadeWrote = true;
     addReceipt(ctx.cascadeWrite, result.receipt);
-    ctx.sweptBy.set(result.op, result.receipt);
     ctx.lastCodeSeq = result.writeSeq;
     ctx.rewritten.push(path);
-    if (result.receipt.applied) {
-      ctx.cascadeOps.push(result.op);
-    }
   }
   return 'done';
 }
@@ -364,6 +352,7 @@ async function rewriteDependents(
 /** Steps 7 and 7b: the cascade's rewrites, then the mark-stale of what the budget or a failure left. */
 export async function writeCascade(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
   const outcome = ctx.resolveOutcome;
+  ctx.untoldAtCascade = run.state.feed.untold.length;
   if (outcome === undefined) return 'done';
   if (outcome.kind === 'resolved' && (await rewriteDependents(run, ctx, outcome)) === 'stopped') {
     return 'stopped';

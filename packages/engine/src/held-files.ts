@@ -379,7 +379,8 @@ export const isHeldFile = (file: PassFile): file is HeldFile => !('nodes' in fil
 export const extractionOf = (file: PassFile): ExtractedFile =>
   isHeldFile(file) ? lookupFile(file) : file;
 
-const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
+/** The resolution carrier: the node properties the resolve pass writes (controller decisions 148, 155). */
+export const RESOLUTION_CARRIER: readonly string[] = [
   'resolution_status',
   'resolution_reason',
   'target_module',
@@ -388,22 +389,29 @@ const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
   'base_resolution_reason',
   'base_target_symbol',
   'base_target_module',
+];
+const OMIT_SLICE_NODE_PROPERTIES: ReadonlySet<string> = new Set([
+  ...RESOLUTION_CARRIER,
   'file',
   'revision_id',
   'range',
   'name_range',
 ]);
 
-const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
+/** The edges a file's rows get from the resolve pass. The store compares them too (C-STORE INV-26). */
+export const RESOLVED_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
   'CALLS',
   'REFERENCES',
   'USES_TYPE',
   'IMPORTS',
   'INHERITS_FROM',
   'LOADS',
-  'SOURCE_FILE',
   // Schema version 15 (ND-17): attachPackageImports adds them again, from the rebuilt op.
   'IMPORTS_PACKAGE',
+]);
+const SKIP_SLICE_EDGE_TYPES: ReadonlySet<EdgeRow['type']> = new Set([
+  ...RESOLVED_EDGE_TYPES,
+  'SOURCE_FILE',
 ]);
 
 /**

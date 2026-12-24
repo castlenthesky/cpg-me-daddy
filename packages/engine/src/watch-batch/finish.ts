@@ -3,11 +3,11 @@
 
 import type { GraphDelta } from '@cpg/model';
 import type { ChangeBatch } from '@cpg/watch';
-import { failureWarnings, type ReplaceFileOp } from '../code-tier';
+import { failureWarnings } from '../code-tier';
 import { compactFile } from '../held-files';
 import { batchOrigins, type BatchContext, type BatchRun } from './context';
 import { dropResolution, holdResolution } from './held';
-import { toBatchDeltas, toCodeDelta, type DeleteFileOp } from './ops';
+import { tellViews } from './views';
 
 /** The batch event's deltas and the cascade event's, with the graph seq each event ends on. */
 export interface BatchDeltas {
@@ -16,44 +16,13 @@ export interface BatchDeltas {
   readonly cascadeDeltas: readonly GraphDelta[];
 }
 
-/**
- * The batch's deltas, change by change, then its manifests', then the cascade's. Built before
- * `advanceHeld`: each reads the ids `heldCode` held before the batch. Advances the graph seq and
- * `held`.
- */
+/** The deltas of every write no event has told of: the batch's, then its cascade's (step 7). */
 export function buildDeltas(run: BatchRun, ctx: BatchContext): BatchDeltas {
   const { deps, state } = run;
-  const deltas: GraphDelta[] = [];
-  const cascadeDeltas: GraphDelta[] = [];
-  const pushCodeDelta = (into: GraphDelta[], op: ReplaceFileOp | DeleteFileOp): void => {
-    const codeDelta = toCodeDelta(
-      op,
-      state.heldCode.idsOf(op.file),
-      state.graphSeq + 1,
-      ctx.sweptBy.get(op)?.removedSymbolIds,
-      ctx.sweptBy.get(op)?.removedPackageIds,
-    );
-    if (codeDelta !== undefined) {
-      into.push(codeDelta);
-      state.graphSeq = codeDelta.seq;
-    }
-  };
-
-  for (const [i, change] of ctx.batch.changes.entries()) {
-    const fsDeltas = toBatchDeltas([change], deps.languageOf, state.held, state.graphSeq + 1);
-    for (const delta of fsDeltas) {
-      // A deletion of what only a refused batch held: no view was ever told of it (C-SINK INV-3).
-      if (change.kind === 'deleted' && delta.removedNodeIds.length === 0) continue;
-      deltas.push(delta);
-      state.graphSeq = delta.seq;
-    }
-    for (const delOp of ctx.deleteOps.get(i) ?? []) pushCodeDelta(deltas, delOp);
-    const replaceForChange = ctx.replaceOps.get(i);
-    if (replaceForChange !== undefined) pushCodeDelta(deltas, replaceForChange.op);
-  }
-  for (const manOp of ctx.manifestOps) pushCodeDelta(deltas, manOp);
+  const writes = state.feed.untold.splice(0);
+  const deltas = tellViews(deps, state, writes.slice(0, ctx.untoldAtCascade));
   const ownGraphSeq = state.graphSeq;
-  for (const depOp of ctx.cascadeOps) pushCodeDelta(cascadeDeltas, depOp);
+  const cascadeDeltas = tellViews(deps, state, writes.slice(ctx.untoldAtCascade));
   return { deltas, ownGraphSeq, cascadeDeltas };
 }
 
@@ -85,23 +54,13 @@ function advanceResolution(run: BatchRun, ctx: BatchContext): void {
 /** Once every write of the batch has resolved: the held state becomes what the batch wrote. */
 export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
   const { state } = run;
-  const { heldCode, heldFiles, heldReads, staleOrigins, attempted } = state;
+  const { heldFiles, heldReads, staleOrigins, attempted } = state;
   // A mark-stale that was refused may have landed: the drain makes such a file ready again.
   for (const [path, origins] of attempted.marks) staleOrigins.set(path, origins);
   attempted.marks.clear();
   for (const file of [...ctx.deletedFiles, ...ctx.codeless]) {
-    heldCode.forget(file);
     heldFiles.delete(file);
     heldReads.forget(file);
-  }
-  for (const { op: repOp, ids } of ctx.replaceOps.values()) {
-    heldCode.hold(repOp.file, ids);
-  }
-  for (const manOp of ctx.manifestOps) {
-    heldCode.hold(
-      manOp.file,
-      manOp.nodes.filter((node) => node.label === 'MANIFEST').map((node) => node.key),
-    );
   }
   state.heldManifests = ctx.nextManifests;
   state.heldPyprojectTexts = ctx.nextPyprojectTexts;
@@ -116,7 +75,7 @@ export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
   ]) {
     staleOrigins.delete(file);
   }
-  for (const { file } of ctx.sweptBy.keys()) attempted.code.delete(file);
+  for (const file of ctx.written) attempted.code.delete(file);
   for (const [path, origins] of ctx.newStale) staleOrigins.set(path, origins);
   advanceConfiguration(run, ctx);
   advanceResolution(run, ctx);

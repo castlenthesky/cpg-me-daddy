@@ -103,8 +103,16 @@ export interface WatchDeps {
     onProgress: (progress: IndexProgress) => void,
     signal: AbortSignal,
   ) => Promise<IndexRun>;
-  /** `index()`'s write: every sink in order, one after another; resolves with the first's receipt. */
-  readonly write: (op: WriteOp) => Promise<WriteReceipt>;
+  /**
+   * `index()`'s write: every sink in order, one after another; resolves with the first's receipt.
+   * `onAnswer` has the receipt of the store the session's `inspect` reads (FalkorDB's in a session that
+   * writes to it, else the memory store's) as soon as that store answers, whatever a later sink then does;
+   * it is not called when that store throws (loop 14 decision 662).
+   */
+  readonly write: (
+    op: WriteOp,
+    onAnswer?: (receipt: WriteReceipt) => void,
+  ) => Promise<WriteReceipt>;
   /** The registry's language for a path, as the walk uses it. */
   readonly languageOf: (path: string) => string | undefined;
   readonly backend: WatchBackend;
