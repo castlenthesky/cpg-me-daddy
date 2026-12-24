@@ -11,8 +11,9 @@
  *   as written, by code unit. Every string but the empty one, at any depth of an object or an array, of
  *   `main`, `exports`, `module`, `browser`, `types`, `typings`, `bin`, `source`, `react-native` and
  *   `svelte`, at the top of the file and in `publishConfig`, which replaces them when pnpm publishes. A
- *   key is none (`"./sub"` is what a user writes, not a file). With no such string in either `main` or
- *   `exports`, `index.js` too: what Node loads then.
+ *   key is none (`"./sub"` is what a user writes, not a file), nor is `directories.bin`, a directory. With
+ *   no such string in `main` or `exports` at the top of the file, `index.js` too: what Node loads then in
+ *   the workspace, whatever `publishConfig` says.
  * - edges: SOURCE_FILE to the manifest's FILE; DECLARES_PACKAGE to `name`'s PACKAGE when the name
  *   makes a purl; one REQUIRES per (dependency list, name) whose spec is a string and whose name
  *   makes a purl, in the lists' order (dependencies, devDependencies, peerDependencies,
@@ -36,6 +37,36 @@ const DEPENDENCY_GROUPS = [
   'optionalDependencies',
 ] as const;
 
+/** The fields of a package.json that name files its package is entered by. */
+const ENTRY_FIELDS = [
+  'main',
+  'exports',
+  'module',
+  'browser',
+  'types',
+  'typings',
+  'bin',
+  'source',
+  'react-native',
+  'svelte',
+] as const;
+
+/** Every string in `value` but the empty one, at any depth. */
+function stringsIn(value: unknown): readonly string[] {
+  if (typeof value === 'string') return value === '' ? [] : [value];
+  return typeof value === 'object' && value !== null ? Object.values(value).flatMap(stringsIn) : [];
+}
+
+/** MANIFEST.entries of a package.json. */
+function entriesOf(json: Readonly<Record<string, unknown>>): readonly string[] {
+  const published = isRecord(json['publishConfig']) ? json['publishConfig'] : {};
+  const named = [json, published].flatMap((from) =>
+    ENTRY_FIELDS.flatMap((f) => stringsIn(from[f])),
+  );
+  const isNamed = stringsIn([json['main'], json['exports']]).length > 0;
+  return [...new Set(isNamed ? named : [...named, 'index.js'])].toSorted();
+}
+
 function dirOf(path: WorkspacePath): string {
   const slash = path.lastIndexOf('/');
   return slash < 0 ? '.' : path.slice(0, slash);
@@ -53,7 +84,7 @@ export function npmManifestOp(
   const id = makeNodeId({ form: 'scoped', path, kind: 'MANIFEST', scope: [MODULE_SCOPE] });
   const raw = text === undefined ? undefined : parseJsonc(text);
   const json = isRecord(raw) ? raw : undefined;
-  const manifest: Record<string, string | boolean> = {
+  const manifest: Record<string, string | boolean | readonly string[]> = {
     file: path,
     revision_id: revisionId,
     ecosystem: 'npm',
@@ -76,6 +107,7 @@ export function npmManifestOp(
     if (typeof name === 'string') manifest['name'] = name;
     if (typeof version === 'string') manifest['version'] = version;
     if (typeof json['private'] === 'boolean') manifest['private'] = json['private'];
+    manifest['entries'] = entriesOf(json);
     const declared = typeof name === 'string' ? npmPurl(name) : undefined;
     if (declared !== undefined && typeof name === 'string') {
       reach(declared, name);

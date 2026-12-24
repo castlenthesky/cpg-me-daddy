@@ -620,7 +620,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'Present, true, only on a TypeScript, TSX or JavaScript `export .. from` that exports a name of the other module or all of them (schema version 28, loop 14 decision 665): it hands the names on, and code of this file cannot use them. Absent on every import, on one whose name another statement of the file exports too, and on `export {} from`, which only loads the module.',
+        doc: 'Present, true, only on a TypeScript, TSX or JavaScript `export .. from` that exports a name of the other module or all of them (schema version 28, loop 14 decision 665): it hands the names on, and code of this file cannot use them. Absent on every import, on one whose name another statement of the file exports too, and on `export {} from`, which only loads the module. `export type * from` has no IMPORT at all: the grammar reports damage there.',
       },
       {
         name: 'is_dynamic',
@@ -1030,7 +1030,7 @@ export const NODE_LABELS = [
         type: 'string[]',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: "Where code outside the package enters it, as the manifest writes each, sorted by code unit (schema version 28, loop 14 decision 665). package.json: every string at any depth of main, exports, module, browser, types, typings, bin, source, react-native and svelte, its own and its publishConfig's, a pattern (`./dist/*.js`) as written; and `index.js` when neither main nor exports names a file, as Node reads such a package. pyproject.toml: every string of [project.scripts], [project.gui-scripts], [project.entry-points.*], [tool.poetry.scripts] and [tool.poetry.plugins.*], an object reference such as `pkg.cli:main`. Not checked: a path may name a file that only a build writes, or none. Absent when there is none, and on a manifest with status error.",
+        doc: "Where code outside the package enters it, as the manifest writes each, sorted by code unit (schema version 28, loop 14 decision 665). package.json: every string at any depth of main, exports, module, browser, types, typings, bin, source, react-native and svelte, its own and its publishConfig's, a pattern (`./dist/*.js`) as written; and `index.js` when neither its own main nor its own exports names a file, as Node reads such a package. pyproject.toml: the object reference (`pkg.cli:main`), without blanks around it, of each entry point in project.scripts, project.gui-scripts, project.entry-points, tool.poetry.scripts and tool.poetry.plugins. Not checked: a path may name a file that only a build writes, or none. Absent when there is none, and on a manifest with status error.",
       },
       {
         name: 'private',

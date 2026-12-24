@@ -8,10 +8,6 @@
  * - `[project.optional-dependencies]`: each `<extra> = [ ... ]` array, as `dependencies` is read.
  * - `[tool.uv.sources]`: each `<name> = { ... }` inline table on one line; `workspace = true` in it
  *   makes the name a workspace source, anything else a source of another kind.
- * - `entries` (loop 14 decision 665): every such string of `[project.scripts]`, `[project.gui-scripts]`,
- *   `[project.entry-points.<group>]`, `[tool.poetry.scripts]` and `[tool.poetry.plugins.<group>]`, an
- *   entry point's object reference (`pkg.cli:main`), trimmed, each once, by code unit; absent when there is
- *   none. One written as an inline table (`scripts = { p = "a:f" }`) is not read.
  * - Comments and blank lines anywhere; every other key and table is skipped (an array of strings
  *   whole, anything else line by line). A `dependencies` or extra array that never closes, or that
  *   holds anything but such strings, makes the whole text `unknown`.
@@ -21,7 +17,12 @@
  *
  * `pypiManifestOp(path, revision_id, text, seq, build)` is the replace-file, as npmManifestOp's but
  * with ecosystem `pypi` (no `private`): status `error` (only SOURCE_FILE) when the text is
- * undefined or unknown; `entries`, when there is one (schema version 28); `private_names`, when there is one, the words of the whole text that start with
+ * undefined or unknown; `entries`, when there is one (schema version 28, loop 14 decision 665): the object
+ * reference of each entry point (`pkg.cli:main`), trimmed, each once, by code unit: every string of the
+ * tables project.scripts, project.gui-scripts, project.entry-points.<group>, tool.poetry.scripts and
+ * tool.poetry.plugins.<group>, and the `reference` or `callable` of a script Poetry writes as a table,
+ * however TOML writes them (toml.ts; none from the few texts it does not read, such as one with a bare
+ * date); `private_names`, when there is one, the words of the whole text that start with
  * `_`, but `_` and dunders (loop 13 decision 625: a script or a tool's setting may name a function); DECLARES_PACKAGE to `name`'s purl when it makes one; one REQUIRES
  * `{ group, spec, link }` per requirement whose name makes a purl, in reading order (dependencies,
  * then each extra in file order), spec the string trimmed. link: `workspace` when the name
@@ -31,6 +32,7 @@
  */
 import { MODULE_SCOPE, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type { EdgeRow, NodeRow, WriteOp } from '@cpg/store';
+import { readToml, type TomlValue } from './toml';
 import { pypiPurl } from './util';
 
 export type PyprojectManifest =
@@ -118,8 +120,9 @@ function requirementsOf(group: string, values: readonly string[]): Requirement[]
   });
 }
 
-export function readPyprojectManifest(text: string): PyprojectManifest {
+export function readPyprojectManifest(source: string): PyprojectManifest {
   // REAL
+  const text = source.replaceAll('\r\n', '\n');
   let table = '';
   let name: string | undefined;
   let version: string | undefined;
@@ -199,6 +202,34 @@ function edge(
   return { type, fromLabel: 'MANIFEST', fromKey: manifestId, toLabel, toKey, properties };
 }
 
+/** The values of the table at `path` below `from`; none when there is no table there. */
+function valuesAt(from: TomlValue | undefined, path: readonly string[]): readonly TomlValue[] {
+  let at = from;
+  for (const key of path) at = at instanceof Map ? at.get(key) : undefined;
+  return at instanceof Map ? [...at.values()] : [];
+}
+
+/** MANIFEST.entries of a pyproject.toml. */
+function entriesOf(text: string): readonly string[] {
+  const toml = readToml(text);
+  const groups = [
+    ...valuesAt(toml, ['project', 'entry-points']),
+    ...valuesAt(toml, ['tool', 'poetry', 'plugins']),
+  ];
+  const points = [
+    ...valuesAt(toml, ['project', 'scripts']),
+    ...valuesAt(toml, ['project', 'gui-scripts']),
+    ...valuesAt(toml, ['tool', 'poetry', 'scripts']),
+    ...groups.flatMap((group) => valuesAt(group, [])),
+  ];
+  const references = points
+    .flatMap((point) =>
+      point instanceof Map ? [point.get('reference'), point.get('callable')] : [point],
+    )
+    .flatMap((point) => (typeof point === 'string' ? [point.trim()] : []));
+  return [...new Set(references)].filter((reference) => reference !== '').toSorted();
+}
+
 function privateNamesOf(text: string): readonly string[] {
   const words = new Set(text.match(/(?<!\p{ID_Continue})_\p{ID_Continue}+/gu));
   return [...words].filter((word) => !/^__.+__$/.test(word)).toSorted();
@@ -237,6 +268,8 @@ export function pypiManifestOp(
   if (project !== undefined) {
     if (project.name !== undefined) manifest['name'] = project.name;
     if (project.version !== undefined) manifest['version'] = project.version;
+    const entries = entriesOf(text ?? '');
+    if (entries.length > 0) manifest['entries'] = entries;
     const privateNames = privateNamesOf(text ?? '');
     if (privateNames.length > 0) manifest['private_names'] = privateNames;
     const declared = project.name === undefined ? undefined : pypiPurl(project.name);
