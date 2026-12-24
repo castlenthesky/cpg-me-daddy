@@ -15,7 +15,7 @@ import { dirname, join } from 'node:path';
 import { applyGraphDelta, type GraphPayload } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp } from '@cpg/store';
-import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
+import type { RawWatchEvent, TimerApi, WatchBackend, WatchError } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine } from './engine';
 import type { StoreTarget, WatchEvent } from './port';
@@ -71,27 +71,34 @@ async function freshIndex(root: string): Promise<GraphPayload> {
   return memory.readAll();
 }
 
-/** The session's four waits between attempts take no time here. */
+/**
+ * The session's four waits between attempts take no time here, and the drain's (0 ms) takes 20: a rescan that
+ * did not wait for the drain would end before it.
+ */
 const RETRY_WAITS = new Set([200, 400, 800, 1600]);
+const waitOf = (ms: number): number => (RETRY_WAITS.has(ms) ? 0 : ms === 0 ? 20 : ms);
 const handles = new Map<unknown, NodeJS.Timeout>();
 const timers: TimerApi = {
   setTimeout: (fn, ms) => {
-    const handle = setTimeout(fn, RETRY_WAITS.has(ms) ? 0 : ms);
+    const handle = setTimeout(fn, waitOf(ms));
     handles.set(handle, handle);
     return handle;
   },
   clearTimeout: (handle) => clearTimeout(handles.get(handle)),
 };
 
-async function until(cond: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
-  const deadline = Date.now() + ms;
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Longer than every wait of a test together. */
+const TEST_MS = 60_000;
+async function until(cond: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
   // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
   while (!(await cond())) {
-    if (Date.now() > deadline) return false;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
-    await new Promise((resolve) => setTimeout(resolve, 3));
+    await pause(3);
   }
-  return true;
 }
 
 type Tree = Readonly<Record<string, string>>;
@@ -104,8 +111,6 @@ interface Step {
   readonly events?: readonly Fired[];
   /** The writes the store does not take, or takes and does not say so. Absent: it takes every write. */
   readonly refuse?: Refusal;
-  /** The store takes the save at a retry: no warning comes. */
-  readonly isRetried?: boolean;
 }
 type Verdict = 'refuse' | 'lose the reply' | undefined;
 type Refusal = (op: WriteOp) => Verdict;
@@ -137,6 +142,7 @@ async function editDisk(root: string, edits: readonly Edit[]): Promise<void> {
 
 function fakeBackend() {
   let onEvents: ((events: readonly RawWatchEvent[]) => void) | undefined;
+  let onError: ((error: WatchError) => void) | undefined;
   const capabilities = {
     id: 'fake',
     directoryEvents: 'all',
@@ -148,12 +154,19 @@ function fakeBackend() {
   } as const;
   const backend: WatchBackend = {
     capabilities,
-    async subscribe(_root, events) {
+    async subscribe(_root, events, options) {
       onEvents = events;
+      onError = options?.onError;
       return { capabilities, close: async () => void (onEvents = undefined) };
     },
   };
-  return { backend, fire: (events: readonly RawWatchEvent[]) => onEvents?.(events) };
+  return {
+    backend,
+    fire: (events: readonly RawWatchEvent[]) => onEvents?.(events),
+    /** The backend lost events: the session rescans. */
+    overflow: () =>
+      onError?.({ code: 'overflow', message: 'full', fatal: false, rescanRequired: true }),
+  };
 }
 
 /** `memory` with the writes `refusing.now` names refused, or landed with their reply lost. */
@@ -161,6 +174,7 @@ function through(memory: MemoryStore, refusing: Refusing): MemoryStore {
   return {
     ...memory,
     async write(op) {
+      refusing.asked += 1;
       const verdict = refusing.now?.(op);
       if (verdict === 'refuse') throw new Error('refused');
       const receipt = await memory.write(op);
@@ -185,12 +199,17 @@ const hasStale = ({ nodes }: GraphPayload): boolean =>
 
 interface Refusing {
   now: Refusal | undefined;
+  /** The writes asked for, whatever became of them. */
+  asked: number;
 }
+const liveCount = (events: readonly WatchEvent[]): number =>
+  events.filter((e) => e.kind === 'batch' && e.cause === 'live').length;
+const isRescan = (e: WatchEvent): boolean => e.kind === 'batch' && e.cause === 'rescan';
 
 /** An engine over `store` (over a fake FalkorDB too when `falkor` is given), and a watch of `root`. */
 async function watching(root: string, store: MemoryStore, budget?: number, falkor?: MemoryStore) {
-  const { backend, fire } = fakeBackend();
-  const refusing: Refusing = { now: undefined };
+  const { backend, fire, overflow } = fakeBackend();
+  const refusing: Refusing = { now: undefined, asked: 0 };
   const refusable = falkor ?? store;
   const engine = createEngine(
     { version: '0', consumers: falkor === undefined ? HEADLESS : FALKOR },
@@ -220,12 +239,9 @@ async function watching(root: string, store: MemoryStore, budget?: number, falko
   const config = { root, trailingMs: 2, ceilingMs: 50, ...cascade };
   const done = engine.watch({ config, session }, (e) => events.push(e), controller.signal);
   running.push(done);
-  await until(() => events.some((e) => e.kind === 'ready'), 10_000);
+  await until(() => events.some((e) => e.kind === 'ready'), 'ready');
 
-  /** Makes one step; a refused one ends with the watch's warning. */
-  const take = async ({ edits, events: fired, refuse, isRetried }: Step): Promise<void> => {
-    const before = refusedCount(events);
-    refusing.now = refuse;
+  const make = async ({ edits, events: fired }: Step): Promise<void> => {
     await editDisk(root, edits);
     const raw =
       fired ?? edits.map(([path, to]): Fired => [to === null ? 'deleted' : 'changed', path]);
@@ -237,39 +253,56 @@ async function watching(root: string, store: MemoryStore, budget?: number, falko
         observedAt: Date.now(),
       })),
     );
-    if (refuse === undefined || isRetried === true) return;
-    if (!(await until(() => refusedCount(events) > before, 10_000))) {
-      throw new Error('the store refused nothing');
-    }
+  };
+  /** Makes one step; a refused one ends with the watch's warning. */
+  const take = async (step: Step): Promise<void> => {
+    const before = refusedCount(events);
+    refusing.now = step.refuse;
+    await make(step);
+    if (step.refuse === undefined) return;
+    await until(() => refusedCount(events) > before, 'the store to refuse a write');
     refusing.now = undefined;
   };
-  /** A watch that never says it recovered is given the time to be right all the same. */
+  /** The watch says it recovered, and the drain has left no file stale. */
   const settled = async (): Promise<void> => {
-    await until(() => recoveriesOf(events).length > 0, 1500);
-    await until(async () => !hasStale(await store.readAll()), 1500);
+    await until(() => recoveriesOf(events).length > 0, 'the watch to say it recovered');
+    await until(async () => !hasStale(await store.readAll()), 'the drain');
+  };
+  /** Two saves of a file nobody reads, each written: a rescan the first one brings has ended by the second. */
+  const saveTwice = async (): Promise<void> => {
+    for (const text of ['1\n', '2\n']) {
+      const before = liveCount(events);
+      /* oxlint-disable no-await-in-loop -- one save after the other */
+      await make(save('after.md', text));
+      await until(() => liveCount(events) > before, 'the save after');
+      /* oxlint-enable no-await-in-loop */
+    }
   };
   const stop = async (): Promise<void> => {
     controller.abort();
     await done;
   };
-  return { engine, session, events, take, settled, stop };
+  return { engine, session, events, refusing, overflow, take, settled, saveTwice, stop };
 }
 
 /** A row: the files the rescan after the recovery finds undelivered, the tree at first, the steps. */
 type Row = readonly [name: string, redelivered: number, tree: Tree, ...steps: Step[]];
 
-/** What is wrong at the end of a row: nothing, when the watch is right. */
-async function problemsOf(
-  [, redelivered, tree, ...steps]: Row,
-  budget?: number,
-): Promise<string[]> {
+/** What is wrong at the end of a row, and after two saves more: nothing, when the watch is right. */
+async function problemsOf([, redelivered, tree, ...steps]: Row, budget: number): Promise<string[]> {
   const root = await treeIn(tree);
   const memory = createMemoryStore();
-  const { engine, session, events, take, settled } = await watching(root, memory, budget);
+  const { engine, session, events, take, settled, saveTwice } = await watching(
+    root,
+    memory,
+    budget,
+  );
   let view = { ...(await memory.readAll()), seq: 0 };
   // oxlint-disable-next-line no-await-in-loop -- one step after the other
   for (const step of steps) await take(step);
   await settled();
+  const rescans = events.filter(isRescan).length;
+  await saveTwice();
 
   const store = await memory.readAll();
   const deltas: string[] = [];
@@ -283,6 +316,11 @@ async function problemsOf(
   }
   const { checks } = await engine.verify(session, { root }, null);
   const recoveries = recoveriesOf(events);
+  // A rescan that found nothing wrote nothing, so a drain after it was one it should have waited for.
+  const said = events.findIndex((e) => e.kind === 'warning' && RECOVERED.test(e.message));
+  const isEarly =
+    redelivered === 0 &&
+    events.slice(said).some((e) => e.kind === 'batch' && e.cause === 'cascade');
   return [
     ...between('the store', linesOf(store), linesOf(await freshIndex(root))),
     ...between('the view', seenOf(view), seenOf(store)),
@@ -291,6 +329,8 @@ async function problemsOf(
     ...(recoveries.length === 1 && recoveries[0] === redelivered
       ? []
       : [`said it re-delivered [${recoveries.join(', ')}], not once ${String(redelivered)}`]),
+    ...(isEarly ? ['the rescan did not wait for the drain'] : []),
+    ...(events.filter(isRescan).length > rescans ? ['a later save brought a rescan too'] : []),
   ];
 }
 
@@ -309,6 +349,20 @@ const the =
   (op) =>
     op.kind === 'replace-file' && op.file === file ? 'refuse' : undefined;
 const unanswered: Refusal = (op) => (op.kind === 'mark-stale' ? 'lose the reply' : undefined);
+const unansweredFor =
+  (file: string): Refusal =>
+  (op) =>
+    op.kind === 'replace-file' && op.file === file ? 'lose the reply' : undefined;
+/** The first attempt goes as `first` says; once that has refused it, the store takes no write at all. */
+const thenEvery = (first: Refusal): Refusal => {
+  let isGone = false;
+  return (op) => {
+    if (isGone) return 'refuse';
+    const verdict = first(op);
+    isGone = verdict !== undefined;
+    return verdict;
+  };
+};
 const save = (path: string, text: string): Step => ({ edits: [[path, text]] });
 const saveBoth = (...edits: readonly Edit[]): Step => ({ edits });
 const remove = (path: string): Step => ({ edits: [[path, null]] });
@@ -350,6 +404,11 @@ const LOGGING = 'export function f() {\n  console.log();\n}\n';
 const AMBIENT: Tree = { 'aug.d.ts': LOGS, 'r1.ts': LOGGING, 'r2.ts': LOGGING };
 const H = 'def h():\n    return 1\n';
 const README = save('README.md', 'y\n');
+/** The edits, and README.md, whose event is the only one. */
+const unseen = (...edits: readonly Edit[]): Step => ({
+  edits: [...edits, ['README.md', 'y\n']],
+  events: [['changed', 'README.md']],
+});
 
 const ROWS: readonly Row[] = [
   // The undo, or the save after, names every lost file: the rescan finds none.
@@ -357,6 +416,20 @@ const ROWS: readonly Row[] = [
   ['all its code refused, saved otherwise', 0, PY, lost(allCode, save('a.py', G)), save('a.py', H)],
   ['the first reader refused, undone', 0, PY, lost(the('b.py'), save('a.py', G)), save('a.py', F)],
   ['the second reader refused, undone', 0, PY, lost(the('c.py'), save('a.py', G)), save('a.py', F)],
+  [
+    'the first reader written with no reply, undone',
+    0,
+    PY,
+    lost(unansweredFor('b.py'), save('a.py', G)),
+    save('a.py', F),
+  ],
+  [
+    'the first attempt alone wrote a reader, undone',
+    0,
+    PY,
+    lost(thenEvery(the('c.py')), save('a.py', G)),
+    save('a.py', F),
+  ],
   [
     'a reader keeps the lost answers: saved with the answers it had, in another text',
     0,
@@ -390,7 +463,7 @@ const ROWS: readonly Row[] = [
     0,
     PY,
     lost(the('c.py'), save('a.py', G)),
-    lost(the('c.py'), save('a.py', H)),
+    lost(every, save('a.py', H)),
     save('a.py', F),
   ],
   [
@@ -401,6 +474,13 @@ const ROWS: readonly Row[] = [
     save('package.json', manifest('x')),
   ],
   ['created, all its code refused, deleted', 0, PY, lost(allCode, save('x.py', F)), remove('x.py')],
+  [
+    'created and written with no reply, deleted',
+    0,
+    PY,
+    lost(unansweredFor('x.py'), save('x.py', F)),
+    remove('x.py'),
+  ],
   [
     'created and written, its reader refused, deleted',
     0,
@@ -466,18 +546,26 @@ const ROWS: readonly Row[] = [
     README,
   ],
   [
-    'two files of one batch, undone with no event, another file saved',
-    2,
+    'two files of one batch, undone with no event, and a third changed with none',
+    3,
     WITH_README,
     lost(allCode, saveBoth(['a.py', G], ['b.py', 'b = 1\n'])),
-    {
-      edits: [
-        ['a.py', F],
-        ['b.py', USE],
-        ['README.md', 'y\n'],
-      ],
-      events: [['changed', 'README.md']],
-    },
+    unseen(['a.py', F], ['b.py', USE], ['c.py', 'c = 1\n']),
+  ],
+  // README.md's batch reads no code, and is not to settle what the refused one left.
+  [
+    'the second reader refused, undone with no event, another file saved',
+    1,
+    WITH_README,
+    lost(the('c.py'), save('a.py', G)),
+    unseen(['a.py', F]),
+  ],
+  [
+    'created and written, its reader refused, deleted with no event, another file saved',
+    1,
+    { ...WITH_README, 'y.py': 'from x import f\nf()\n' },
+    lost(the('y.py'), save('x.py', F)),
+    unseen(['x.py', null]),
   ],
   // n is delivered again as well, and is no file.
   [
@@ -487,13 +575,19 @@ const ROWS: readonly Row[] = [
     lost(every, makeDir('n', ['n/x.py', F])),
     README,
   ],
-  // p/a.py comes with its own event; p/__init__.py stays away, and a deletion is delivered again too.
+  // p/a.py comes with its own event; p/__init__.py is back too, and no event says so.
   [
-    'a directory deleted, a reader refused, one file of it restored',
+    'a directory deleted, a reader refused, restored with the event of one file',
     1,
     PACKAGE,
     lost(the('b.py'), removeDir('p')),
-    save('p/a.py', F),
+    {
+      edits: [
+        ['p/a.py', F],
+        ['p/__init__.py', ''],
+      ],
+      events: [['created', 'p/a.py']],
+    },
   ],
   // The first rescan is refused too, so it recovered nothing; the save after it brings the second.
   [
@@ -511,6 +605,20 @@ const ROWS_WITH_NO_BUDGET: readonly Row[] = [
   ['all its code refused, undone', 0, PY, lost(allCode, save('a.py', G)), save('a.py', F)],
   ['the marks land, no reply, undone', 0, PY, lost(unanswered, save('a.py', G)), save('a.py', F)],
   [
+    'the marks of the first attempt alone land, undone',
+    0,
+    PY,
+    lost(thenEvery(unanswered), save('a.py', G)),
+    save('a.py', F),
+  ],
+  [
+    'the marks land, no reply, undone with no event, another file saved',
+    1,
+    WITH_README,
+    lost(unanswered, save('a.py', G)),
+    unseen(['a.py', F]),
+  ],
+  [
     'the marks land, no reply, another file saved',
     1,
     WITH_README,
@@ -520,15 +628,20 @@ const ROWS_WITH_NO_BUDGET: readonly Row[] = [
 ];
 
 describe('after a save the store refused, the watch is a fresh index again (loop 14 decision 660)', () => {
-  it.each(ROWS.map((row) => ({ name: row[0], row })))('$name', async ({ row }) => {
-    await expect(problemsOf(row)).resolves.toEqual([]);
-  });
+  it.each(ROWS.map((row) => ({ name: row[0], row })))(
+    '$name',
+    async ({ row }) => {
+      await expect(problemsOf(row, 60_000)).resolves.toEqual([]);
+    },
+    TEST_MS,
+  );
 
   it.each(ROWS_WITH_NO_BUDGET.map((row) => ({ name: row[0], row })))(
     'no budget: $name',
     async ({ row }) => {
       await expect(problemsOf(row, 0)).resolves.toEqual([]);
     },
+    TEST_MS,
   );
 
   it("the undone file's FILE row is the one the store held before the save", async () => {
@@ -562,19 +675,48 @@ describe('after a save the store refused, the watch is a fresh index again (loop
     expect(between('FalkorDB', linesOf(await stores[1].readAll()), want)).toEqual([]);
   });
 
+  it('a store that still refuses is asked for nothing until a save, after a rescan it refused too', async () => {
+    const root = await treeIn(WITH_README);
+    const { events, refusing, take, settled } = await watching(root, createMemoryStore());
+    /** The writes asked for in 100 ms with no save, the store refusing a.py all the while. */
+    const askedIdle = async (): Promise<number> => {
+      refusing.now = the('a.py');
+      const before = refusing.asked;
+      await pause(100);
+      return refusing.asked - before;
+    };
+    await take(lost(allCode, save('a.py', G)));
+    expect(await askedIdle()).toBe(0);
+    // README.md is written, and the rescan it brings is refused.
+    await take(lost(the('a.py'), README));
+    expect(await askedIdle()).toBe(0);
+    expect(recoveriesOf(events)).toEqual([]);
+    await take(save('README.md', 'z\n'));
+    await settled();
+    expect(recoveriesOf(events)).toEqual([1]);
+  });
+
   it('a save the store takes at a retry was not lost: nothing is said, and no rescan runs', async () => {
     const root = await treeIn(PY);
-    const { events, take } = await watching(root, createMemoryStore());
-    let writes = 0;
-    const once: Refusal = () => ((writes += 1) === 1 ? 'refuse' : undefined);
+    const { events, refusing, saveTwice } = await watching(root, createMemoryStore());
     // b.py changes on the disk and no event says so: only a rescan would find it.
     await editDisk(root, [['b.py', 'b = 1\n']]);
-    await take({ ...save('a.py', G), refuse: once, isRetried: true });
-    await until(() => events.some((e) => e.kind === 'batch'), 10_000);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(writes).toBeGreaterThan(1);
+    let refused = 0;
+    refusing.now = () => ((refused += 1) === 1 ? 'refuse' : undefined);
+    await saveTwice();
+    expect(refused).toBeGreaterThan(1);
     expect(messagesOf(events)).toEqual([]);
-    expect(events.flatMap((e) => (e.kind === 'batch' ? [e.cause] : []))).not.toContain('rescan');
+    expect(events.filter(isRescan)).toEqual([]);
+  });
+
+  it('a rescan the backend asked for, with no save refused, is no recovery', async () => {
+    const root = await treeIn(PY);
+    const { events, overflow, saveTwice } = await watching(root, createMemoryStore());
+    await editDisk(root, [['b.py', 'b = 1\n']]);
+    overflow();
+    await until(() => events.some(isRescan), 'the rescan');
+    await saveTwice();
+    expect(messagesOf(events)).toEqual(['overflow: full']);
   });
 });
 

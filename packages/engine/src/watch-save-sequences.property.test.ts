@@ -165,10 +165,22 @@ const timers: TimerApi = {
 async function watching(root: string, cascadeBudgetMs: number) {
   const backend = fakeBackend();
   const memory = createMemoryStore();
-  const store = { refuseNext: false, landing: Infinity, refused: 0, markedStale: 0, rebuilt: 0 };
+  const store = {
+    refuseNext: false,
+    landing: Infinity,
+    refused: 0,
+    markedStale: 0,
+    rebuilt: 0,
+    /** Whether an attempt of the lost save at hand wrote a file it does not name. */
+    wroteReader: false,
+  };
+  /** The events there were when a save was last lost: the watch is to say after them that it recovered. */
+  let lostAt: number | undefined;
   /** The files of the saves before the one at hand, and that one's. */
   const earlier = new Set<string>();
   let current: ReadonlySet<string> = new Set();
+  /** The files of the save the store is to lose, while it does. */
+  let losing: ReadonlySet<string> | undefined;
   /** The code writes of the attempt at hand: each attempt of a lost save begins with its filesystem op. */
   let landed = 0;
   const refusing: MemoryStore = {
@@ -183,6 +195,7 @@ async function watching(root: string, cascadeBudgetMs: number) {
         store.refused += 1;
         throw new Error('the store is away');
       }
+      if (op.kind === 'replace-file' && losing?.has(op.file) === false) store.wroteReader = true;
       if (op.kind === 'mark-stale') store.markedStale += 1;
       if (op.kind === 'replace-file' && earlier.has(op.file) && !current.has(op.file)) {
         store.rebuilt += 1;
@@ -233,6 +246,8 @@ async function watching(root: string, cascadeBudgetMs: number) {
    */
   const lose = async (files: readonly Saved[], landing: number): Promise<boolean> => {
     const before = events.length;
+    losing = new Set(files.map(({ path }) => path));
+    store.wroteReader = false;
     const isLost = (): boolean =>
       events
         .slice(before)
@@ -241,12 +256,15 @@ async function watching(root: string, cascadeBudgetMs: number) {
     await deliver(files);
     await until(() => isLost() || events.slice(before).some(isOwnBatch), 'the lost batch');
     store.landing = Infinity;
+    losing = undefined;
+    if (isLost()) lostAt = events.length;
     return isLost();
   };
   /**
    * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
-   * asked for may deliver it before its event does), then for the drain to leave no file stale; undefined
-   * when it halts.
+   * asked for may deliver it before its event does), then for the drain to leave no file stale and, after a
+   * lost save, for the watch to say that it recovered, so that no rescan meets the next save; undefined when
+   * the drain halts.
    */
   const save = async (files: readonly Saved[]): Promise<Picture | undefined> => {
     const before = events.length;
@@ -259,6 +277,15 @@ async function watching(root: string, cascadeBudgetMs: number) {
       return own.length > 0 && files.every(({ path }) => path === AMBIENT || paths.has(wp(path)));
     }, 'the batch');
     await until(async () => isHalted(before) || (await isSettled()), 'the drain');
+    const hasRecovered = (): boolean =>
+      events
+        .slice(lostAt)
+        .some((e) => e.kind === 'warning' && e.message.startsWith('the store takes writes again'));
+    if (lostAt !== undefined) {
+      await until(() => isHalted(before) || hasRecovered(), 'the recovery');
+      if (hasRecovered()) lostAt = undefined;
+      await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
+    }
     if (isHalted(before)) return undefined;
     const graph = await memory.readAll();
     return { graph, lines: linesOf(graph), counts: await countsOf(engine, session, root) };
@@ -509,6 +536,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         lost: 0,
         partlyLost: 0,
         undone: 0,
+        readerWritten: 0,
         markedStale: 0,
         rebuilt: 0,
         movedByProject: 0,
@@ -565,6 +593,7 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
           }
           const was = texts;
           const undone = new Set<string>();
+          let isLost = false;
           if (draw(3) === 0) {
             // First, one file is saved otherwise and the store refuses that save, after 0 to 3 code writes;
             // then it is saved as it was, or with one more blank line. So no answer of its readers changes
@@ -577,19 +606,22 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
               const text = render(path, changed);
               if (text !== was.get(path)) {
                 const landing = draw(4);
-                if (await w.lose([{ path, text, kind: 'changed' }], landing)) {
-                  seen.lost += 1;
-                  if (landing > 0) seen.partlyLost += 1;
-                }
+                isLost = await w.lose([{ path, text, kind: 'changed' }], landing);
+                if (isLost) seen.lost += 1;
+                if (isLost && landing > 0) seen.partlyLost += 1;
                 saved.add(path);
                 if (draw(2) === 0) {
                   undone.add(path);
-                  seen.undone += 1;
                 } else tree.set(path, { ...source, pad: source.pad + 1 });
               }
             }
           }
           texts = textsOf();
+          // Saved exactly as it was after a save that was lost; and one of whose readers that save wrote.
+          if (isLost && [...undone].some((path) => texts.get(path) === was.get(path))) {
+            seen.undone += 1;
+            if (w.store.wroteReader) seen.readerWritten += 1;
+          }
           // A file with the very text it had, or one that came and went, is no change: no event.
           const files = [...saved]
             .toSorted((x, y) => Number(y === AMBIENT) - Number(x === AMBIENT))
@@ -662,7 +694,9 @@ describe('the graph after a sequence of saves equals a fresh index (loop 13 deci
         filesTakenAgain: [edits.seen.again, 500],
         unusedAppeared: [seen.unusedElsewhere.appeared, 3],
         unusedGone: [seen.unusedElsewhere.gone, 3],
-        ...(budget === 0 ? { markedStale: [seen.markedStale, 5], halted: [seen.halted, 1] } : {}),
+        ...(budget === 0
+          ? { markedStale: [seen.markedStale, 5], halted: [seen.halted, 1] }
+          : { readerWritten: [seen.readerWritten, 5] }),
       };
       for (const [step, count] of Object.entries(seen.steps)) counts[step] = [count, 5];
       for (const [type, count] of Object.entries(seen.changedElsewhere)) counts[type] = [count, 3];

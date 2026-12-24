@@ -1890,14 +1890,15 @@ describe('createWatchSession: the paths of a refused batch are unsure (INV-22, l
     expect(await windowThenRescan(h, ['changed', 'a.ts'])).toEqual([undo]);
   });
 
-  it('an unsure path stays so when its next batch is refused too', async () => {
+  it('an unsure path stays so when a batch of another file is refused too', async () => {
     const h = await start({}, { disk: { 'a.ts': 'a1', 'b.ts': 'b1' } });
     h.disk.write('a.ts', 'a2');
     await refuseWindow(h, ['changed', 'a.ts']);
     h.degraded.splice(0);
     h.disk.write('a.ts', 'a1');
     h.disk.write('b.ts', 'b2');
-    await refuseWindow(h, ['changed', 'a.ts'], ['changed', 'b.ts']);
+    // The second batch does not name a.ts.
+    await refuseWindow(h, ['changed', 'b.ts']);
     h.disk.write('b.ts', 'b1');
     h.session.rescan();
     await h.wait(0);
@@ -1958,6 +1959,20 @@ describe('createWatchSession: the paths of a refused batch are unsure (INV-22, l
     ]);
   });
 
+  it('a move that was refused and then confirmed settles both its paths', async () => {
+    const h = await start({}, { disk: { 'old.ts': 'm' } });
+    h.disk.rm('old.ts');
+    h.disk.write('new.ts', 'm');
+    const events = [
+      ['deleted', 'old.ts'],
+      ['created', 'new.ts'],
+    ] as const;
+    await refuseWindow(h, ...events);
+    expect(await windowThenRescan(h, ...events)).toEqual([
+      live(1, [moved('old.ts', 'new.ts', 'm', 3100)], 3100, 3200),
+    ]);
+  });
+
   it('a directory whose creation was refused: its deletion is a directory, and settles its files', async () => {
     const h = await start();
     h.disk.mkdir('lib');
@@ -1987,9 +2002,11 @@ describe('createWatchSession: the paths of a refused batch are unsure (INV-22, l
     await refuseWindow(h, ['deleted', 'p']);
     h.disk.mkdir('p');
     h.disk.write('p/a.ts', 'A');
-    // The event names p/a.ts alone. p is known, so it is a changed; p/q and its file are gone.
+    h.disk.mkdir('p/q');
+    h.disk.write('p/q/b.ts', 'B');
+    // All is back as it was, and all is known, so each is a changed. The event names p/a.ts alone.
     const back = [dir('changed', 'p', 3100), file('changed', 'p/a.ts', 'A', 3100)];
-    const left = [gone('directory', 'p/q', 3200)];
+    const left = [dir('changed', 'p/q', 3200), file('changed', 'p/q/b.ts', 'B', 3200)];
     expect(await windowThenRescan(h, ['created', 'p/a.ts'])).toEqual([
       live(1, back, 3100, 3200),
       rescan(2, left, 3200, 3200),
