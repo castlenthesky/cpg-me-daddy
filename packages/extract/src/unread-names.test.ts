@@ -361,7 +361,16 @@ describe('METHOD.name_unread: exported functions of TypeScript and JavaScript', 
     ['no name: a function', 'export default function () {}', ['default=true']],
     ['no name: an async generator', 'export default async function* () {}', ['default=true']],
     ['no name: an arrow', 'export default () => 1;', ['default=true']],
-    ['no name: an arrow in parentheses', 'export default (() => 1);', ['default=true']],
+    [
+      'no name: an arrow, beside a switch with a default',
+      'export default () => 1;\nexport function g(x: number) { switch (x) { default: return 1; } }',
+      ['default=true', 'g=true'],
+    ],
+    [
+      'no name: a function, beside the default of another module',
+      "export default function () {}\nexport { default as q } from './b';",
+      ['default=true'],
+    ],
   ])('marks one that no code names, exported by %s', async (_what, source, want) => {
     expect(await methodsOf(`${source}\n`, 'a.ts')).toEqual(want);
   });
@@ -377,6 +386,11 @@ describe('METHOD.name_unread: exported functions of TypeScript and JavaScript', 
     ['a default of an exported function', 'export function g(x = f) {}'],
     ['module.exports', 'module.exports = f;'],
     ['a member of exports', 'exports.g = f;'],
+    ['a decorator', '@f\nexport class C {}'],
+    // Compiled to CommonJS, an exported f is a property of `exports`, and a test's stub is put there.
+    ['a call through exports', 'exports.f();'],
+    ['a call through module.exports', 'module.exports.f();'],
+    ['a name in brackets on exports', "exports['f']();"],
     ['a type', 'export type T = ReturnType<typeof f>;'],
     ['typeof in a JSDoc type', '/** @type {typeof f} */\nexport let x;'],
   ])('%s reads the name, though the function is exported', async (_what, use) => {
@@ -385,6 +399,24 @@ describe('METHOD.name_unread: exported functions of TypeScript and JavaScript', 
       const got = await methodsOf(`${exporting}\n${use}\n`, 'a.ts');
       expect([exporting, got[0]]).toEqual([exporting, 'f']);
     }
+  });
+
+  // ECMA-262 16.2.3: each exports the value of an expression that reads f. The extractor says `exported` of
+  // none of them, so a mark would make unused-function report f.
+  it.each([
+    ['parentheses', 'export default (f);'],
+    ['a type assertion', 'export default f as X;'],
+    ['satisfies', 'export default f satisfies X;'],
+    ['a non-null assertion', 'export default f!;'],
+    ['an object', 'export = { f };'],
+    ['an alias', 'export import g = f;'],
+  ])('an export of the name in %s reads it', async (_what, use) => {
+    expect(await methodsOf(`function f() {}\n${use}\n`, 'a.ts')).toEqual(['f']);
+  });
+
+  it("another object's f is not that of exports", async () => {
+    const source = 'export function f() {}\nmyexports.f();\nexports.o.f();\n';
+    expect(await methodsOf(source, 'a.ts')).toEqual(['f=true']);
   });
 
   it('a call inside the function itself reads it', async () => {
@@ -468,11 +500,43 @@ describe('METHOD.name_unread: Python', () => {
     expect(got[0]).toBe(want);
   });
 
+  // PEP 562: the interpreter calls them.
+  it.each(['__getattr__', '__dir__'])('never marks %s of the module', async (name) => {
+    expect(await methodsOf(`def ${name}(*a):\n    pass\n`, 'a.py')).toEqual([name]);
+  });
+
+  // 1: with its own module as an object, a file reads its functions by names it works out.
+  it.each([
+    'getattr(sys.modules[__name__], "do_" + cmd)()',
+    'here = sys.modules.get(__name__)',
+    'here = modules[__name__]',
+    'here = modules.get( __name__ )',
+    'here = importlib.import_module(__name__)',
+    'here = __import__(__name__)',
+    'here = sys.modules[cls.__module__]',
+  ])('marks no public function in a file with %s, and others as ever', async (line) => {
+    const functions = 'def do_start():\n    def inner():\n        pass\ndef _f():\n    pass\n';
+    const got = await methodsOf(`${functions}${line}\n`, 'a.py');
+    expect(got).toEqual(['do_start', 'inner=true', '_f=true']);
+  });
+
+  it.each(['getattr(o, "do_" + cmd)()', 'importlib.import_module("m")', 'modules = [__name__]'])(
+    'marks them as ever with %s',
+    async (line) => {
+      expect(await methodsOf(`def do_start():\n    pass\n${line}\n`, 'a.py')).toEqual([
+        'do_start=true',
+      ]);
+    },
+  );
+
   it('never marks a public method, a static one or one of a class under an if', async () => {
     const source =
       'class C:\n    @staticmethod\n    def s():\n        pass\n    @classmethod\n    def c(cls):\n        pass\n' +
       'if x:\n    class D:\n        def m(self):\n            pass\n';
     expect(await methodsOf(source, 'a.py')).toEqual(['s', 'c', 'm']);
+    const under =
+      'class C:\n    if x:\n        def m(self):\n            pass\n        @staticmethod\n        def s():\n            pass\n';
+    expect(await methodsOf(under, 'a.py')).toEqual(['m', 's']);
   });
 
   it.each([

@@ -348,9 +348,9 @@ describe('npmManifestOp: entries (schema version 28, loop 14 decision 665)', () 
       ['dist/a.js', 'src/a.ts'],
     ],
     [
-      'publishConfig alone',
+      'publishConfig alone, and the index.js that Node, which does not read it, loads in the workspace',
       { publishConfig: { exports: { '.': './dist/a.js' }, bin: './cli.js' } },
-      ['./cli.js', './dist/a.js'],
+      ['./cli.js', './dist/a.js', 'index.js'],
     ],
     ['one file named twice, once', { main: './a.js', exports: { '.': './a.js' } }, ['./a.js']],
     ['by code unit', { exports: ['./b.js', './a.js', './B.js'] }, ['./B.js', './a.js', './b.js']],
@@ -376,6 +376,7 @@ describe('npmManifestOp: entries (schema version 28, loop 14 decision 665)', () 
       scripts: { build: 'node ./c.js' },
       imports: { '#d': './d.js' },
       sideEffects: ['./e.js'],
+      // npm links each file of it as a command; a directory is no file, and this is not read.
       directories: { bin: './f' },
       name: './g.js',
     };

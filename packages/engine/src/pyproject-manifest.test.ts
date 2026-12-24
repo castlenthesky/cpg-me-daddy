@@ -135,6 +135,13 @@ const linkOf = (text: string): unknown[] =>
     .map((e) => [e.toKey, e.properties['link']]);
 
 describe('readPyprojectManifest, round two', () => {
+  // Loop 14 decision 665, the test review: git on Windows writes these line ends, and the header was lost.
+  it('CRLF line ends change nothing', () => {
+    expect(readPyprojectManifest(ACME.replaceAll('\n', '\r\n'))).toEqual(
+      readPyprojectManifest(ACME),
+    );
+  });
+
   it('a bad extra array makes the text unknown, as a bad dependencies array does', () => {
     expect(project('[project.optional-dependencies]\ntest = ["a", 3]\n')).toEqual({
       kind: 'unknown',
@@ -489,6 +496,30 @@ describe('pypiManifestOp: entries (schema version 28, loop 14 decision 665)', ()
     expect(entries('[tool.poetry.scripts]\nq = "q:main"\n')).toEqual(['q:main']);
   });
 
+  // 5 and 6: TOML 1.0 has more than one way to write a table, and a newline may be CRLF.
+  it.each([
+    [
+      'dotted keys',
+      '[project]\nscripts.p = "a:main"\nentry-points.x.y = "b:c"\n',
+      ['a:main', 'b:c'],
+    ],
+    ['a quoted header', '["project"."scripts"]\np = "a:main"\n', ['a:main']],
+    ['a header with blanks', '[ project . scripts ]\np = "a:main"\n', ['a:main']],
+    [
+      'an inline table',
+      '[project]\nscripts = { p = "a:main", q = "a:other" }\n',
+      ['a:main', 'a:other'],
+    ],
+    ['CRLF line ends', '[project.scripts]\r\np = "a:main"\r\n', ['a:main']],
+    [
+      "Poetry's table for one script, new and old",
+      '[tool.poetry.scripts]\nq = { reference = "q:main", type = "console" }\nr = { callable = "r:main", extras = ["x"] }\n',
+      ['q:main', 'r:main'],
+    ],
+  ])('reads them written with %s', (_what, text, want) => {
+    expect(entries(text)).toEqual(want);
+  });
+
   it.each([
     ['no such table', '[project]\nname = "p"\n'],
     ['an empty one', '[project.scripts]\n[tool.x]\ny = "a:b"\n'],
@@ -499,7 +530,8 @@ describe('pypiManifestOp: entries (schema version 28, loop 14 decision 665)', ()
       'a table whose name goes on',
       '[project.scripts-x]\np = "a:b"\n[x.project.scripts]\nq = "c:d"\n',
     ],
-    ['an inline table, which is not read', '[project]\nscripts = { p = "a:main" }\n'],
+    ['a table where a group of entry points stands', '[project.entry-points]\nx = "a:main"\n'],
+    ['a text toml.ts does not read', '[project.scripts]\np = "a:main"\n[x]\nday = 2026-12-24\n'],
     ['a text that is unknown', '[project]\ndependencies = [\n[project.scripts]\np = "a:main"\n'],
     ['no text', undefined],
   ])('absent with %s', (_what, text) => {
