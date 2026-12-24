@@ -1984,6 +1984,17 @@ describe('createWatchSession: the paths of a refused batch are unsure (INV-22, l
     ]);
   });
 
+  it('the same with no event: a rescan delivers the deletion of the directory, once', async () => {
+    const h = await start();
+    h.disk.mkdir('lib');
+    h.disk.write('lib/a.ts', 'A');
+    await refuseWindow(h, ['created', 'lib']);
+    h.disk.rm('lib');
+    h.session.rescan();
+    await h.wait(0);
+    expect(h.sink.delivered).toEqual([rescan(1, [gone('directory', 'lib', 3100)], 3100, 3100)]);
+  });
+
   it('a file saved in a directory whose creation was refused brings the directory', async () => {
     const h = await start();
     h.disk.mkdir('lib');

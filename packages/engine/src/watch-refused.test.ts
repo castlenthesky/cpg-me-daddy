@@ -709,14 +709,27 @@ describe('after a save the store refused, the watch is a fresh index again (loop
     expect(events.filter(isRescan)).toEqual([]);
   });
 
-  it('a rescan the backend asked for, with no save refused, is no recovery', async () => {
+  it('a rescan the backend asked for is no recovery, before a refused save or after one', async () => {
     const root = await treeIn(PY);
-    const { events, overflow, saveTwice } = await watching(root, createMemoryStore());
-    await editDisk(root, [['b.py', 'b = 1\n']]);
-    overflow();
-    await until(() => events.some(isRescan), 'the rescan');
-    await saveTwice();
+    const { events, overflow, take, settled, saveTwice } = await watching(
+      root,
+      createMemoryStore(),
+    );
+    /** b.py changes with no event, the backend asks for a rescan, and it ends. */
+    const rescanned = async (text: string): Promise<void> => {
+      const before = events.filter(isRescan).length;
+      await editDisk(root, [['b.py', text]]);
+      overflow();
+      await until(() => events.filter(isRescan).length > before, 'the rescan');
+      await saveTwice();
+    };
+    await rescanned('b = 1\n');
     expect(messagesOf(events)).toEqual(['overflow: full']);
+    await take(lost(allCode, save('a.py', G)));
+    await take(save('a.py', F));
+    await settled();
+    await rescanned('b = 2\n');
+    expect(recoveriesOf(events)).toEqual([0]);
   });
 });
 
