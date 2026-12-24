@@ -29,6 +29,9 @@ const NAMES_A_REPOSITORY = [
   'GIT_PREFIX',
 ];
 
+/** Asks git about the workspace at `root`. Never rejects. */
+export type AskGit = (root: string) => Promise<TrackedIgnored>;
+
 const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Whether `root` or a directory above it has a `.git`: a directory, or a worktree's file. */
@@ -46,6 +49,9 @@ async function isInRepository(root: string): Promise<boolean> {
 /**
  * The files under `root` that git tracks and a .gitignore ignores, by one
  * `git ls-files -z -ci --exclude-per-directory=.gitignore`. Never rejects.
+ * - `env` is the environment git runs in. The engine reads none itself: each host passes its own
+ *   (EngineDeps.trackedIgnored). Without one git inherits this process's as it is, so the rules below for
+ *   GIT_DIR, locks and git's language do not hold.
  * - The repository is the one `root` lies in, whatever GIT_DIR and the like say (a git hook sets them). One
  *   inside `root` (a submodule, a clone) is not asked about its own files.
  * - No repository: no paths, and no failure.
@@ -57,12 +63,12 @@ async function isInRepository(root: string): Promise<boolean> {
 // REAL
 export function trackedIgnored(
   root: string,
-  env: Readonly<Record<string, string | undefined>> = process.env,
+  env?: Readonly<Record<string, string | undefined>>,
   timeoutMs: number = GIT_TIMEOUT_MS,
 ): Promise<TrackedIgnored> {
   const args = ['--no-pager', '-c', 'core.fsmonitor=false', '-C', root];
   args.push('ls-files', '-z', '-ci', '--exclude-per-directory=.gitignore');
-  const gitEnv = {
+  const gitEnv = env && {
     ...Object.fromEntries(
       Object.entries(env).filter(([name]) => !NAMES_A_REPOSITORY.includes(name)),
     ),

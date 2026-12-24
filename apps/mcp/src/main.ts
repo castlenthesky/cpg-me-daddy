@@ -15,6 +15,7 @@ import type {
   locateBasedpyright,
   locateCpython,
   nodeProcessHost,
+  trackedIgnored,
 } from '@cpg/engine';
 import type { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { parseArgs, USAGE } from './args';
@@ -113,6 +114,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     bundledBasedpyright: typeof bundledBasedpyright;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
+    trackedIgnored: typeof trackedIgnored;
   } = load('@cpg/engine');
   const stdio: { serveStdio: typeof serveStdio } = load('@modelcontextprotocol/server/stdio');
   const graph: { attachGraph: typeof attachGraph } = load('./graph-source.js');
@@ -133,6 +135,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
           engine.nodeProcessHost(),
           { cwd: tmpdir() },
         ),
+        trackedIgnored: (root) => engine.trackedIgnored(root, process.env),
       }),
     log: (line) => {
       process.stderr.write(`cpg-mcp: ${line}\n`);

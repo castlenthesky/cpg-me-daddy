@@ -2,7 +2,7 @@ export { DEFAULT_EXCLUDES, DEFAULT_INCLUDES, DEFAULT_MAX_FILE_SIZE_BYTES } from 
 export { createGitignoreRules, GITIGNORE_FILE_NAME } from './walker/gitignore';
 export type { GitignoreRules } from './walker/gitignore';
 export { trackedIgnored } from './walker/tracked';
-export type { TrackedIgnored } from './walker/tracked';
+export type { AskGit, TrackedIgnored } from './walker/tracked';
 export { compileMatcher } from './walker/glob';
 export type { PathMatcher } from './walker/glob';
 export { walkWorkspace } from './walker/walker';

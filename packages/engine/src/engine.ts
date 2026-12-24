@@ -90,6 +90,7 @@ import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from '.
 import { PassWorkspace } from './resolve-stages/workspace';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { runWatch, type IndexRun } from './watch';
+import { trackedIgnored, type AskGit } from './walker/tracked';
 
 export interface EngineConfig {
   /** identity.version: the front door's manifest version, never a literal (C-CLI I-13). */
@@ -212,6 +213,12 @@ export interface EngineDeps {
    */
   readonly locatePython?: LocatePython;
   /**
+   * Loop 14 decision 670: which ignored files git tracks, asked once by each index (and so at the start
+   * of a watch) and each verify. The engine reads no environment: every host that builds an engine passes
+   * `trackedIgnored` over its own. Default: `trackedIgnored` with none, so git inherits this process's.
+   */
+  readonly trackedIgnored?: AskGit;
+  /**
    * The backend `watch` subscribes with. Default: @parcel/watcher (`createParcelWatchBackend`), on
    * `now`, with node's `realpath` so macOS real paths map back onto the root.
    */
@@ -288,6 +295,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   /** The open write session's FalkorDB sink: one at a time per engine. */
   let falkorWrite: FalkorSession | undefined;
   const readNow = (): number => (deps.now ?? Date.now)();
+  const askGit: AskGit = deps.trackedIgnored ?? trackedIgnored;
 
   async function readFalkor<T>(falkor: FalkorSession, run: () => Promise<T>): Promise<T> {
     const start = readNow();
@@ -472,6 +480,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     memory,
     languageOf,
     codeTier,
+    askGit,
     locatePython: deps.locatePython,
     createValidator,
     createLinks,
@@ -813,7 +822,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
       const falkor = falkorSessions.get(session);
       const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
-      return verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild);
+      return verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild, askGit);
     },
 
     async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {

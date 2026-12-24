@@ -57,7 +57,10 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   const include = compileMatcher(scope.include);
   const exclude = compileMatcher(scope.exclude);
 
-  async function visit(relDir: WorkspacePath, gitignore: GitignoreRules): Promise<WorkspacePath[]> {
+  async function visit(
+    relDir: WorkspacePath,
+    rules: Promise<GitignoreRules>,
+  ): Promise<WorkspacePath[]> {
     let entries: readonly (readonly [string, number])[];
     try {
       entries = await fs.readDirectory(relDir);
@@ -65,6 +68,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
       if (relDir === WORKSPACE_ROOT) throw thrown;
       return [];
     }
+    const gitignore = await rules;
 
     if (entries.some(([name, type]) => name === GITIGNORE_FILE_NAME && type === FILE_TYPE)) {
       const file =
@@ -85,7 +89,7 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
         if (!isWorkspacePath(relPath)) return [];
         if (type === DIRECTORY_TYPE) {
           if (exclude.test(relPath, true) || gitignore.ignores(relPath, true)) return [];
-          return visit(relPath, gitignore);
+          return visit(relPath, rules);
         }
         if (type !== FILE_TYPE) return [];
         if (exclude.test(relPath, false) || !include.test(relPath, false)) return [];
@@ -101,9 +105,13 @@ export function workspaceProbe(fs: WorkspaceFileSystem, scope: AdmissionScope): 
   }
 
   return {
-    // Fresh rules each time: the .gitignore files, and what git tracks, as they are now.
-    listFiles: async () =>
-      visit(WORKSPACE_ROOT, createGitignoreRules((await trackedIgnored(scope.root)).paths)),
+    // Fresh rules each time: the .gitignore files, and what git tracks, as they are now. The root is
+    // listed while git answers.
+    listFiles: () =>
+      visit(
+        WORKSPACE_ROOT,
+        trackedIgnored(scope.root, process.env).then(({ paths }) => createGitignoreRules(paths)),
+      ),
     async digest(filePath) {
       try {
         const bytes = await fs.readFile(filePath);

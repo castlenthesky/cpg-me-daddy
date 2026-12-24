@@ -14,6 +14,7 @@ import type { RefKind } from '@cpg/resolve';
 import type { FileState, StaleNode } from '@cpg/store';
 import type { CheckResult, CheckState, VerifyCheckId, VerifyConfig, VerifyReport } from './port';
 import type { ResolveSummary } from './resolve-pass';
+import { trackedIgnored, type AskGit } from './walker/tracked';
 import { walkWorkspace, type UnreadablePath } from './walker/walker';
 
 const NON_RESOLVED_STATUSES: ReadonlySet<string> = new Set(
@@ -798,21 +799,25 @@ export async function verifyStore(
   languageOf: (path: string) => string | undefined,
   record: ResolveRecord | undefined,
   extractBuild?: () => Promise<string>,
+  askGit: AskGit = trackedIgnored,
 ): Promise<VerifyReport> {
   // REAL
   const start = performance.now();
   const asOfSeq = await source.asOfSeq();
 
   const [walkResult, fileStates, keyLists, staleNodes, payload] = await Promise.all([
-    walkWorkspace({
-      root: config.root,
-      languageOf,
-      ...(config.include !== undefined ? { include: config.include } : {}),
-      ...(config.exclude !== undefined ? { exclude: config.exclude } : {}),
-      ...(config.maxFileSizeBytes !== undefined
-        ? { maxFileSizeBytes: config.maxFileSizeBytes }
-        : {}),
-    }),
+    askGit(config.root).then((tracked) =>
+      walkWorkspace({
+        root: config.root,
+        languageOf,
+        trackedIgnored: tracked,
+        ...(config.include !== undefined ? { include: config.include } : {}),
+        ...(config.exclude !== undefined ? { exclude: config.exclude } : {}),
+        ...(config.maxFileSizeBytes !== undefined
+          ? { maxFileSizeBytes: config.maxFileSizeBytes }
+          : {}),
+      }),
+    ),
     source.fileStates(),
     Promise.all(NODE_LABELS.map((spec) => source.nodeKeys(spec.label))),
     source.staleNodes(),

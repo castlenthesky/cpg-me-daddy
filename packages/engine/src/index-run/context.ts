@@ -14,6 +14,7 @@ import type { EngineSession, IndexProgress, IndexRequest, StoreTarget } from '..
 import type { LocatePython, PythonValidator } from '../python-validity';
 import type { ResolvePassOutcome, ResolverOptions } from '../resolve-pass';
 import type { CheckerRecord } from '../verify';
+import type { AskGit } from '../walker/tracked';
 import type { WalkedFile } from '../walker/walker';
 
 /** One index run's TypeScript checker: its link, or why there is none. */
@@ -33,6 +34,7 @@ export interface IndexDeps {
   /** The registry's language for a path. */
   readonly languageOf: (path: string) => string | undefined;
   readonly codeTier: CodeTier;
+  readonly askGit: AskGit;
   /** EngineDeps.locatePython: absent, no file is judged. */
   readonly locatePython: LocatePython | undefined;
   /** The caller disposes the validator. */
