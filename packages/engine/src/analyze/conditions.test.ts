@@ -417,6 +417,23 @@ export function f(x: any) {
   }
   work(); // 2 2
 }`,
+  'a break in a try is no reason to count a handler that goes on as the try does': `
+export function f(xs: any) {
+  for (const x of xs) { // 0 0
+    try { // 1 0
+      if (x.a) { // 1 0
+        return x; // 2 0
+      }
+      if (x.b) { // 2 1
+        break; // 3 1
+      }
+    } catch (e) { // 1 0
+      log(e); // 2 0
+    }
+    wait(); // 3 2
+  }
+  work(); // 3 3
+}`,
   'nor does a throw in the body lead there without it': `
 export function f(x: any) {
   try { // 0 0
@@ -717,6 +734,38 @@ def f(x):
     except ValueError:  # 2 2
         two()  # 3 2
     three()  # 0 0`,
+  'a raise in a with leaves it: the with is no way on': `
+def f(x):
+    try:  # 0 0
+        with x.open() as out:  # 0 0
+            if x.bad:  # 0 0
+                raise KeyError()  # 1 0
+            one(out)  # 1 1
+        two()  # 1 1
+    except KeyError:  # 1 1
+        three()  # 2 1
+    four()  # 0 0`,
+  'also in a try with only a finally': `
+def f(x):
+    try:  # 0 0
+        with x.open() as out:  # 0 0
+            if x.bad:  # 0 0
+                raise KeyError()  # 1 0
+            one(out)  # 1 1
+        two()  # 1 1
+    finally:  # 0 0
+        three()  # 0 0`,
+  'what an inner handler does not catch is a raise nobody wrote': `
+def f(x):
+    try:  # 0 0
+        try:  # 0 0
+            one(x)  # 0 0
+        except KeyError:  # 0 0
+            two()  # 1 0
+        three()  # 0 0
+    except ValueError:  # 0 0
+        four()  # 1 0
+    five()  # 0 0`,
   'an import is a line': `
 def f(x):
     if not x:  # 0 0
