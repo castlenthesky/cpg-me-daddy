@@ -128,11 +128,25 @@ const consoleCall = ({ nodes }: GraphPayload): unknown =>
 describe('a file that git tracks and a .gitignore matches', () => {
   it('is in the index, the ambient walk, the watch, verify and the probe alike', async () => {
     const root = await workspace();
-    const backend = fakeBackend();
-    const engine = createEngine(
-      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
-      { watchBackend: backend },
+    const config = {
+      version: '0',
+      consumers: { inspect: false, store: 'memory', vscode: false },
+    } as const;
+
+    // An index alone, and its ambient walk: a watch would look at the .d.ts again by itself.
+    const alone = createEngine(config);
+    const once = await alone.connect(TARGET, { readOnly: false });
+    await alone.index(
+      { config: { root }, session: once, resumeFrom: null },
+      () => {},
+      new AbortController().signal,
     );
+    const indexed = await alone.inspect(once, { root });
+    expect(filesOf(indexed)).toEqual(EXPECTED);
+    expect(consoleCall(indexed)).toBe('receiver-unknown');
+
+    const backend = fakeBackend();
+    const engine = createEngine(config, { watchBackend: backend });
     const session = await engine.connect(TARGET, { readOnly: false });
     const graph = (): Promise<GraphPayload> => engine.inspect(session, { root });
     const verified = async (): Promise<unknown> =>
@@ -158,7 +172,7 @@ describe('a file that git tracks and a .gitignore matches', () => {
     );
     await until(() => events.some(({ kind }) => kind === 'ready'), 'ready');
 
-    // The index the watch starts with, and its ambient walk.
+    // What the watch starts with, verify and the probe.
     expect(filesOf(await graph())).toEqual(EXPECTED);
     expect(consoleCall(await graph())).toBe('receiver-unknown');
     expect(await verified()).toMatchObject({ state: 'pass', observed: 6, expected: 6 });

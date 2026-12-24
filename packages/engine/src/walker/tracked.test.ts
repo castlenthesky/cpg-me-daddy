@@ -83,6 +83,17 @@ describe('trackedIgnored: what git tracks though a .gitignore matches it', () =>
     expect(await trackedIgnored(root, cleanEnv())).toEqual({ paths: [] });
   });
 
+  it('knows "no repository" under a user\'s own language: git is asked in English', async () => {
+    const root = await plainTree({ 'a.ts': '' });
+    const english = 'fatal: not a git repository (or any of the parent directories): .git';
+    const german = 'fatal: Kein Git-Repository (oder irgendein Elternverzeichnis): .git';
+    const speaking = await pathWithGit(
+      `if [ "$LC_ALL" = C ]; then echo '${english}' >&2; else echo '${german}' >&2; fi; exit 128`,
+    );
+    const env = { ...cleanEnv(), PATH: speaking, LC_ALL: 'de_DE.UTF-8', LANG: 'de_DE.UTF-8' };
+    expect(await trackedIgnored(root, env)).toEqual({ paths: [] });
+  });
+
   it("asks the root's own repository, whatever a git hook's environment names", async () => {
     const root = await gitTree({ '.gitignore': '*.log\n', 'mine.log': '' }, ['mine.log']);
     const other = await gitTree({ '.gitignore': '*.log\n', 'other.log': '' }, ['other.log']);
@@ -166,6 +177,8 @@ describe('trackedIgnored: a repository runs nothing and git writes nothing', () 
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatch(/^locks=0 /);
     expect(calls[0]).toContain('--no-pager');
+    // Without a value the setting is on, which starts git's own monitor on macOS and Windows.
+    expect(calls[0]).toContain(' -c core.fsmonitor=false ');
     expect(calls[0]).toMatch(/ ls-files -z -ci --exclude-per-directory=\.gitignore$/);
   });
 });
