@@ -623,6 +623,28 @@ def f(xs):
         use(x)  # 1 0
     else:
         tidy()  # 0 0`,
+  'a handler that goes on is no condition, nor of a line in a loop or an if after it': `
+def f(x):
+    if x.size:  # 0 0
+        try:  # 1 0
+            if int(x.size) > 9:  # 1 0
+                return  # 2 0
+        except ValueError:  # 1 0
+            log(x)  # 2 0
+    one()  # 2 2
+    for y in x.ys:  # 2 2
+        two(y)  # 3 2
+        if y.a:  # 3 2
+            three()  # 4 2`,
+  'a handler that can leave is one of a line in a loop after it': `
+def f(x):
+    try:  # 0 0
+        one(x)  # 0 0
+    except ValueError:  # 0 0
+        if x.a:  # 1 0
+            return  # 2 0
+    for y in x.ys:  # 2 2
+        two(y)  # 3 2`,
   'an import is a line': `
 def f(x):
     if not x:  # 0 0
