@@ -3,7 +3,13 @@
 
 import type { ExtractedFile } from '@cpg/extract';
 import { join } from 'node:path';
-import { tySearch, TY_VERSION, type PythonImports, type Resolver } from '@cpg/resolve';
+import {
+  tySearch,
+  TY_VERSION,
+  type PythonFiles,
+  type PythonImports,
+  type Resolver,
+} from '@cpg/resolve';
 import { CHECKER_PER_FILE_MS, CHECKER_PER_SITE_MS } from '../checker';
 import { fillAdapter } from '../fill-adapter';
 import {
@@ -36,6 +42,10 @@ const pythonImports = (files: readonly ExtractedFile[]): PythonImports =>
     ),
   );
 
+/** The Python files of the pass, as ty's link reads them. */
+const pythonFiles = (files: readonly ExtractedFile[]): PythonFiles =>
+  new Map(files.flatMap((file) => (/\.pyi?$/.test(file.path) ? [[file.path, file] as const] : [])));
+
 /** `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). */
 function withTy(
   deps: IndexDeps,
@@ -67,6 +77,7 @@ function withTy(
       budget: budgetOf(ctx),
       outsideExternal: true,
       search: { extraPaths: extraPaths.map((path) => join(root, path)), misread },
+      files: pythonFiles(files),
       onWarning: (message) => ctx.warnings.push(message),
     });
     return [...base(options), fillAdapter(link)];

@@ -8,10 +8,16 @@ import type {
   Resolution,
   ResolutionTarget,
 } from './contract';
-import { keptLocations, missOf, type PlaceContext, type PlaceSources } from './lsp/link';
+import {
+  keptLocations,
+  missOf,
+  parseLocations,
+  type PlaceContext,
+  type PlaceSources,
+} from './lsp/link';
 import { isModuleTarget } from './python-path';
 import { ambiguous, oneTarget, unresolved } from './resolution';
-import type { SuperAsk } from './ty-bases';
+import { isSuperCall, type SuperAsk } from './ty-bases';
 import type { Misread } from './ty-search';
 import { answerOfUse } from './uses';
 
@@ -55,12 +61,48 @@ function callablesIn(member: string): readonly Callable[] | undefined {
 }
 
 /** The members of the type a hover prints; none when it prints none. */
-function typesOf(hover: unknown): readonly string[] {
+export function typesOf(hover: unknown): readonly string[] {
   const contents = isRecord(hover) ? hover['contents'] : undefined;
   const value = isRecord(contents) ? contents['value'] : undefined;
   if (typeof value !== 'string') return [];
   const type = value.split('\n---')[0]?.trim() ?? '';
   return /^(?:def|bound method) /.test(type) ? [type] : membersOf(type);
+}
+
+/**
+ * Whether ty knows the thing at a hover in part only: `Unknown | (def go())`, one of several things it may
+ * be, or `(def go()) & Unknown`, which a base ty knows nothing of may hide. What a function returns is not
+ * looked at.
+ */
+const isKnownInPart = (types: readonly string[]): boolean =>
+  (types.length > 1 && types.some((type) => type === 'Unknown' || type === 'Any')) ||
+  types
+    .map((type) => /^\((.*)\)$/s.exec(type)?.[1] ?? type)
+    .some((type) => /& (?:Unknown|Any)$/.test(type) && !/^(?:def|bound method) /.test(type));
+
+/**
+ * The types that take in what stands beside them: `Unknown | Unknown` prints as `Unknown`, and `Unknown |
+ * object` as `object`. A member of one of these says nothing of what it is read of.
+ */
+const COVERING: ReadonlySet<string> = new Set(['Unknown', 'Any', 'object']);
+
+/** Where the name stands that the site's member is read of: `part` of `self.part.go`; undefined for none. */
+function receiverOf(
+  { computedReceiver, position }: RefSite,
+  text: string | undefined,
+): DefinitionSite['position'] | undefined {
+  if (computedReceiver === true || text === undefined) return undefined;
+  const lines = text.split('\n').slice(0, position.row + 1);
+  lines.push((lines.pop() ?? '').slice(0, position.column));
+  // The dot, or the name, may stand on a line above.
+  for (let row = lines.length - 1, after = ''; row >= 0; row -= 1) {
+    const line = `${lines[row] ?? ''}${after}`;
+    const name = /([\p{ID_Continue}]+)\s*\.\s*$/u.exec(line);
+    if (name !== null) return { row, column: name.index };
+    if (!/^\s*\.?\s*$/.test(line)) return undefined;
+    after = ` ${line.trim()}`;
+  }
+  return undefined;
 }
 
 /**
@@ -158,6 +200,36 @@ async function ofName(
   return own;
 }
 
+/**
+ * `kept` without the def that the site decorates: in `y = property(f)` and then `@y.setter def y`, the
+ * decorator reads the first `y`, and ty names both.
+ */
+function beforeDecorated(
+  { filePath, kind, nameParts, position }: RefSite,
+  kept: readonly DefinitionSite[],
+  ctx: PlaceContext,
+  definitions: DefinitionLookup,
+): readonly DefinitionSite[] {
+  if (kind !== 'reference' || nameParts.length !== 1) return kept;
+  const [name] = nameParts;
+  const decorated = new Set(
+    (definitions.pythonClasses?.(filePath)?.classes ?? []).flatMap(({ members }) =>
+      members.flatMap(({ decorators = [], fqn, name: own }) =>
+        own === name && decorators.some(({ parts = [] }) => parts.length > 1 && parts[0] === name)
+          ? [fqn]
+          : [],
+      ),
+    ),
+  );
+  if (decorated.size === 0) return kept;
+  return kept.filter(
+    (at) =>
+      at.filePath !== filePath ||
+      at.position.row < position.row ||
+      !decorated.has(ctx.symbolAt(filePath, at.position.row, at.position.column)),
+  );
+}
+
 /** The answer of an ok definition result of ty's. */
 export async function placeTy(
   ref: RefSite,
@@ -167,7 +239,8 @@ export async function placeTy(
 ): Promise<Resolution> {
   const placed = await keptLocations(ref, result, ctx);
   if (placed.kept === undefined) return placed.answer;
-  const { definers, isVariable } = definersAt(placed.kept, ctx);
+  const kept = beforeDecorated(ref, placed.kept, ctx, sources.definitions);
+  const { definers, isVariable } = definersAt(kept, ctx);
   if (definers.some(({ target }) => isModuleTarget(target)))
     return ref.kind === 'import'
       ? unresolved(ref, ctx.resolvedBy, 'module-binding')
@@ -190,6 +263,108 @@ export async function placeTy(
     oneTarget({ ...answer, definition: first.definition }),
     sources.definitions,
   );
+}
+
+/** The names of what an answer's locations define; undefined for a location that defines nothing. */
+async function namesAt(ref: RefSite, result: unknown, ctx: PlaceContext) {
+  const { kept = [] } = await keptLocations(ref, result, ctx);
+  const { definers, isVariable } = definersAt(kept, ctx);
+  return [...definers.map(nameOf), ...(isVariable ? [undefined] : [])];
+}
+
+/**
+ * Whether ty answers a `super().m()` with things of the workspace that are all named something else: the
+ * wrapper that a decorator puts in m's place, or what a field m was given. The answer is m, as it is for
+ * every other call (`ofName`; decisions 684, 597 and 708), and ty names m on the copy of the class.
+ */
+export async function isBehindSuper(
+  ref: RefSite,
+  result: unknown,
+  ctx: PlaceContext,
+  { text }: PlaceSources,
+): Promise<boolean> {
+  if (ref.kind !== 'call' || ref.computedReceiver !== true || text === undefined) return false;
+  const names = await namesAt(ref, result, ctx);
+  return names.length > 0 && !names.includes(ref.nameParts[0]) && isSuperCall(ref, text);
+}
+
+/**
+ * An `__init__` as a dataclass generates it, by its fields: `(x: int) -> None`. A def prints as one, `bound
+ * method K.__init__(…)`, and one under a decorator with no types as `(...) -> Unknown`.
+ */
+const GENERATED = /^\((?!\.\.\.\)).*\) -> None$/s;
+
+/**
+ * The answer of a `super().m()` that ty names nothing for, from the copy of its class (`withSupers`): what
+ * `m` is there, when it is the same thing on the copy and on an object of it, a function, and the copy's
+ * bases are the class's own. ty prints `& Unknown` on a member that a base it knows nothing of may hide, and
+ * `Unknown` alone when it cannot tell: neither is an answer. Nor is an `__init__` that a class on the way
+ * generates: ty names the written one above it for that. `isBehind`: ty named what stands behind m
+ * (`isBehindSuper`), so the copy has to name m, a def or a field, and is read as every call is.
+ */
+export async function placeSuper(
+  ref: RefSite,
+  { bases, names }: SuperAsk,
+  ctx: PlaceContext,
+  sources: PlaceSources,
+  isBehind = false,
+): Promise<Resolution> {
+  const lost = unresolved(ref, ctx.resolvedBy, 'provider-error');
+  const hover = await sources.ask('textDocument/hover', names[1]);
+  if (hover === undefined) return lost;
+  const types = typesOf(hover);
+  if (types.join('') === '' || types.join() === 'Unknown' || isKnownInPart(types))
+    return missOf(ref, ctx);
+  if (ref.nameParts[0] === '__init__' && types.every((type) => GENERATED.test(type)))
+    return missOf(ref, ctx);
+  const pairs = await Promise.all(
+    [names, ...bases].map((pair) =>
+      Promise.all(pair.map((position) => sources.ask('textDocument/definition', position))),
+    ),
+  );
+  if (pairs.flat().includes(undefined)) return lost;
+  const areSame = pairs.every((pair) => {
+    const [one, other] = pair.map((result) => JSON.stringify(parseLocations(result)));
+    return one !== '[]' && one === other;
+  });
+  if (!areSame) return missOf(ref, ctx);
+  const answer = await placeTy(ref, pairs[0]?.[0], ctx, sources);
+  if (answer.status === 'external') return answer;
+  const targets = [answer.target, ...(answer.candidates ?? [])];
+  const isMeant = isBehind
+    ? (await namesAt(ref, pairs[0]?.[0], ctx)).includes(ref.nameParts[0])
+    : targets.every((target) => target?.fqn.endsWith('().') === true);
+  return isMeant ? answer : missOf(ref, ctx);
+}
+
+/**
+ * `answer`, of the second look, when ty knows all of what the site's member is (loop 15 decision 715: strict
+ * for a link that ty, shown the whole class, does not give). One known in part is no answer: in `self.x =
+ * given`, then `self.x = Value()`, `self.x.go()` may be any `go`. So is one ty gives no type for; that it did
+ * not answer is said. A type that would cover such a doubt (COVERING) is looked behind: at the name the
+ * member is read of, and with none there (`f().go`) nothing is known.
+ */
+export async function placeKnown(
+  ref: RefSite,
+  answer: Resolution,
+  ctx: PlaceContext,
+  { ask, text }: PlaceSources,
+): Promise<Resolution> {
+  if (answer.status === 'unresolved') return answer;
+  const lost = unresolved(ref, ctx.resolvedBy, 'provider-error');
+  const hover = await ask('textDocument/hover');
+  if (hover === undefined) return lost;
+  const types = typesOf(hover);
+  if (types.join('') === '' || isKnownInPart(types)) return missOf(ref, ctx);
+  if (!types.some((type) => COVERING.has(type))) return answer;
+  const receiver = receiverOf(ref, text);
+  if (receiver === undefined) return missOf(ref, ctx);
+  const behind = await ask('textDocument/hover', receiver);
+  if (behind === undefined) return lost;
+  const owner = typesOf(behind);
+  const isKnown =
+    owner.join('') !== '' && !owner.some((type) => COVERING.has(type)) && !isKnownInPart(owner);
+  return isKnown ? answer : missOf(ref, ctx);
 }
 
 /**
@@ -229,24 +404,4 @@ export async function placeBlanked(
   if (!isBranch) return answer;
   const types = typesOf(await sources.ask('textDocument/hover'));
   return types.length > 1 && types.includes('Unknown') ? missOf(ref, ctx) : answer;
-}
-
-/** SEAT. The answer of a `super().m()` that ty names nothing for, from the copy of its class (`withSupers`). */
-export async function placeSuper(
-  ref: RefSite,
-  _ask: SuperAsk,
-  ctx: PlaceContext,
-  _sources: PlaceSources,
-): Promise<Resolution> {
-  return missOf(ref, ctx);
-}
-
-/** SEAT. `answer`, of the second look, when ty knows all of what the site's member is: never yet. */
-export async function placeKnown(
-  ref: RefSite,
-  _answer: Resolution,
-  ctx: PlaceContext,
-  _sources: PlaceSources,
-): Promise<Resolution> {
-  return missOf(ref, ctx);
 }

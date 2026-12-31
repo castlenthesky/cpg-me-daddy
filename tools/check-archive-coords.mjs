@@ -69,12 +69,12 @@ export function archiveRows(text) {
   return [...text.matchAll(row)].map(([, commit, branch, from]) => ({ commit, branch, from }));
 }
 
-/** Fetches every row that has a `from` into its ref; what failed, one line each. */
+/** Fetches every row that has a `from` into its `branch`, a full ref name; what failed, one line each. */
 export function fetchArchive(rows, cwd = ROOT) {
   return rows
     .filter(({ from }) => from !== undefined)
     .flatMap(({ commit, branch, from }) => {
-      const r = git(['fetch', '--no-tags', 'origin', `+${from}:refs/remotes/${branch}`], cwd);
+      const r = git(['fetch', '--no-tags', 'origin', `+${from}:${branch}`], cwd);
       return r.status === 0 ? [] : [`${commit} from ${from}: ${r.stderr.trim()}`];
     });
 }

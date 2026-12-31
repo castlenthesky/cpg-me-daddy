@@ -124,8 +124,8 @@ export interface RefSite {
    * function declaration or a `const` function) that the nearest enclosing binding of that name
    * declares, by ECMA-262's scope rules (the extractor's `local-functions.ts`). ts-path rule 4 answers
    * it. Python (BMO-257, controller decision 491): the SYMBOL fqn of the one def that binds the name in
-   * the scope that decides it, by the language reference's 4.2 (the extractor's
-   * `python-local-functions.ts`). python-path's `boundLocally` rule answers it.
+   * the scope that decides it (last, where imports bind it first), by the language reference's 4.2 (the
+   * extractor's `python-local-functions.ts`). python-path's `boundLocally` rule answers it.
    */
   readonly localFunction?: string;
   /**

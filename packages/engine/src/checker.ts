@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BasedpyrightResolver, TsCheckerResolver, TyResolver } from '@cpg/resolve';
-import type { ProcessHost, Resolver, TySearch } from '@cpg/resolve';
+import type { ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
@@ -44,6 +44,8 @@ export interface CheckerLinkOptions {
 export interface TyLinkOptions extends CheckerLinkOptions {
   /** Where ty searches, and what it is not shown (loop 15 decisions 678 and 686). */
   readonly search: TySearch;
+  /** The pass's Python files, whose classes ty is asked about first (loop 15 decision 715). */
+  readonly files?: PythonFiles;
   /** Adds a warning to the index's report. */
   readonly onWarning: (message: string) => void;
 }
@@ -179,6 +181,7 @@ export function createTy(options: TyLinkOptions): Resolver {
     realpath: (p) => realpath(p),
     budget: options.budget,
     search: options.search,
+    ...(options.files !== undefined ? { files: options.files } : {}),
     onWarning: options.onWarning,
     ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });

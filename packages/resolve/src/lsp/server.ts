@@ -191,6 +191,11 @@ export class LanguageServer {
     if (l && !l.ended && l.opened.delete(uri))
       l.connection?.notify('textDocument/didClose', { textDocument: { uri } });
   }
+  /** The text the server was last given for the document. */
+  textOf(uri: string): string | undefined {
+    return this.docs.get(uri)?.text;
+  }
+
   hasDocument(uri: string): boolean {
     return this.docs.has(uri);
   }

@@ -320,6 +320,12 @@ function isBoundLocally(frames: readonly ScopeFrame[], name: string, site: strin
   return false;
 }
 
+/** Whether the site's own scope imports `name`: what it calls is that import, never a def of the file. */
+function isImportedAt(frames: readonly ScopeFrame[], name: string, site: string): boolean {
+  const frame = frames.findLast((f) => bindsName(f, name) || f.declaredGlobal?.has(name) === true);
+  return frame?.imported.has(name) === true && frame.owner === site;
+}
+
 /**
  * A ref site's `scope` (controller decisions 129, 133): the TYPE_DECL id when the region's lexical
  * container is a TYPE_DECL (unless detached inside the `body` field of a class-level `descend:
@@ -771,11 +777,15 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     }
   }
 
-  function callsTarget(info: CallInfo): {
+  function callsTarget(
+    info: CallInfo,
+    region: Region,
+  ): {
     readonly edge?: { readonly fqn: string; readonly status: 'resolved' | 'external' };
     readonly carrier?: RefSite['builtin'];
   } {
     if (info.receiverText !== undefined) return {};
+    if (isImportedAt(region.frames, info.calleeName, siteScope(region))) return {};
     const local = targets.get(info.calleeName);
     if (local !== undefined) return { edge: { fqn: local, status: 'resolved' } };
     const { builtin } = info;
@@ -929,7 +939,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
     const { boundLocally, computedReceiver, nameParts, thisClass } = readSite(node, info, region);
     const { edge: target, carrier } =
-      boundLocally || adapter.writesCallEdges === false ? {} : callsTarget(info);
+      boundLocally || adapter.writesCallEdges === false ? {} : callsTarget(info, region);
     if (target !== undefined) {
       builder.addEdge({
         type: 'CALLS',

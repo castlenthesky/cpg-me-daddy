@@ -84,8 +84,23 @@ export interface PlaceContext {
 /** What a link's own `place` may read beside the context. */
 export interface PlaceSources {
   readonly definitions: DefinitionLookup;
-  /** The result of another request at the site; undefined when the server gave none. */
-  readonly ask: (method: 'textDocument/hover' | 'textDocument/typeDefinition') => Promise<unknown>;
+  /**
+   * The result of another request, at the site or at another place of its file; undefined when the server
+   * gave none.
+   */
+  readonly ask: (
+    method: 'textDocument/hover' | 'textDocument/typeDefinition' | 'textDocument/definition',
+    position?: DefinitionSite['position'],
+  ) => Promise<unknown>;
+  /** The text of the site's file, as the server was given it. */
+  readonly text?: string | undefined;
+}
+
+/** A question a link asks for itself, about no site (`LspCheckerLink.askAll`). */
+export interface OwnQuestion {
+  readonly filePath: WorkspacePath;
+  readonly position: DefinitionSite['position'];
+  readonly method: 'textDocument/hover' | 'textDocument/definition';
 }
 
 interface Session {
@@ -96,6 +111,10 @@ interface Session {
   readonly server: LanguageServer;
 }
 
+const placeIn = (uri: string, { row, column }: DefinitionSite['position']) => ({
+  textDocument: { uri },
+  position: { line: row, character: column },
+});
 const trimRoot = (r: string) => r.replace(/\/+$/, '');
 export const absPath = (r: string, f: WorkspacePath) => `${trimRoot(r)}/${f}`;
 const fileUri = (r: string, f: WorkspacePath) => pathToFileURL(absPath(r, f)).href;
@@ -108,7 +127,7 @@ function toWs(root: string, abs: string): WorkspacePath | undefined {
   }
 }
 
-function parseLocations(result: unknown) {
+export function parseLocations(result: unknown) {
   if (result === null) return [];
   const out: { uri: string; position: { row: number; column: number } }[] = [];
   for (const item of Array.isArray(result) ? result : [result]) {
@@ -357,19 +376,64 @@ export abstract class LspCheckerLink implements Resolver {
       return undefined;
     const uri = `${pathToFileURL(trimRoot(s.rootPath) || '/').href}/cpg-asks-this-of-no-file.py`;
     s.server.setDocument(uri, text);
-    const at = { textDocument: { uri }, position: { line: 0, character: 0 } };
-    const out = await new Promise<RpcOutcome | undefined>((resolve) => {
+    const out = await this.within(
+      s,
+      'textDocument/definition',
+      placeIn(uri, { row: 0, column: 0 }),
+    );
+    s.server.removeDocument(uri);
+    return out?.ok === true ? out.result : undefined;
+  }
+
+  /** The server's reply to one request, or undefined when it gives none within a site's budget. */
+  private within(s: Session, method: string, at: unknown): Promise<RpcOutcome | undefined> {
+    return new Promise((resolve) => {
       const timer = setTimeout(
         () => resolve(undefined),
         (this.options.budget ?? DEFAULT_BUDGET).perSiteMs,
       );
-      void s.server.request('textDocument/definition', at).then((reply) => {
+      void s.server.request(method, at).then((reply) => {
         clearTimeout(timer);
         resolve(reply);
       });
     });
-    s.server.removeDocument(uri);
-    return out?.ok === true ? out.result : undefined;
+  }
+
+  /**
+   * The server's result for each of `questions`, about documents it was given, in their order; undefined
+   * for one it did not answer. As many are in flight as sites are, each within a site's budget, and as many
+   * timeouts in a row silence a link that `stopsWhenSilent`.
+   */
+  protected async askAll(questions: readonly OwnQuestion[]): Promise<readonly unknown[]> {
+    const s = this.session;
+    if (!s) throw new Error('workspace-not-open');
+    const results: unknown[] = questions.map(() => undefined);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < questions.length && !this.silent) {
+        const i = next++;
+        const question = questions[i];
+        if (question === undefined) return;
+        await s.server.ready((this.options.budget ?? DEFAULT_BUDGET).warmupMs);
+        const at = placeIn(fileUri(s.rootPath, question.filePath), question.position);
+        const reply = await this.within(s, question.method, at);
+        if (reply === undefined) this.timedOut();
+        else if (reply.ok || reply.code !== 'closed') this.timeoutsInARow = 0;
+        if (reply?.ok === true) results[i] = reply.result ?? null;
+      }
+    };
+    await Promise.all(Array.from({ length: this.concurrency }, worker));
+    return results;
+  }
+
+  private timedOut(): void {
+    this.timeoutsInARow += 1;
+    this.silent ||= this.stopsWhenSilent && this.timeoutsInARow >= this.concurrency;
+  }
+
+  /** The workspace path of a location the server gave; undefined outside the workspace. */
+  protected async pathOf(uri: string): Promise<WorkspacePath | undefined> {
+    return this.session === undefined ? undefined : canonicalPath(uri, this.session);
   }
 
   private ask(s: Session, uri: string, ref: RefSite, warmupMs: number, ms: number) {
@@ -378,8 +442,7 @@ export abstract class LspCheckerLink implements Resolver {
     return new Promise<Resolution>((resolve) => {
       const t = setTimeout(() => {
         expired = true;
-        this.timeoutsInARow += 1;
-        this.silent ||= this.stopsWhenSilent && this.timeoutsInARow >= this.concurrency;
+        this.timedOut();
         resolve(fail('timeout'));
       }, ms);
       void (async () => {
@@ -387,11 +450,7 @@ export abstract class LspCheckerLink implements Resolver {
         if (expired) return;
         const method =
           ref.kind === 'receiver-type' ? 'textDocument/typeDefinition' : 'textDocument/definition';
-        const at = {
-          textDocument: { uri },
-          position: { line: ref.position.row, character: ref.position.column },
-        };
-        const out = await s.server.request(method, at);
+        const out = await s.server.request(method, placeIn(uri, ref.position));
         if (out.ok || out.code !== 'closed') this.timeoutsInARow = 0;
         if (expired) return;
         const answer = out.ok
@@ -412,8 +471,9 @@ export abstract class LspCheckerLink implements Resolver {
                 },
                 {
                   definitions: s.workspace.definitions,
-                  ask: async (other) => {
-                    const reply = await s.server.request(other, at);
+                  text: s.server.textOf(uri),
+                  ask: async (other, position = ref.position) => {
+                    const reply = await s.server.request(other, placeIn(uri, position));
                     return reply.ok ? reply.result : undefined;
                   },
                 },

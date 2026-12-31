@@ -18,8 +18,8 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
-import type { ModulesBeside } from './python-scripts';
 import { PythonReceiverRule } from './python-receivers';
+import type { ModulesBeside } from './python-scripts';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
 import { ambiguous, unresolved } from './resolution';
 import { answerOfUse, asCall } from './uses';
@@ -69,7 +69,7 @@ export function isModuleTarget(target: Resolution['target']): boolean {
   );
 }
 
-function dirOf(filePath: string): string {
+export function dirOf(filePath: string): string {
   const slash = filePath.lastIndexOf('/');
   return slash === -1 ? '' : filePath.slice(0, slash);
 }
@@ -126,7 +126,7 @@ function firstIndexed(
   return undefined;
 }
 
-function findUnder(
+export function findUnder(
   dir: string,
   module: string,
   definitions: IndexedFiles,
@@ -150,6 +150,13 @@ interface FoundModule {
   readonly parts: readonly string[];
 }
 
+/** The module `parts` whose file is `file`: found under the folder that many names above it. */
+function besideAt(file: WorkspacePath, parts: readonly string[]): FoundModule {
+  const segments = file.split('/');
+  const own = parts.length + (isPackageInit(file) ? 1 : 0);
+  return { file, dir: segments.slice(0, segments.length - own).join('/'), parts };
+}
+
 export interface PythonPathOptions {
   /**
    * Extra roots for absolute imports, searched after the built-in ones. The composition root reads
@@ -164,7 +171,7 @@ export interface PythonPathOptions {
    * engine reads them from each project's packaging configuration; this resolver reads nothing.
    */
   readonly projectPackages?: ReadonlyMap<string, readonly WorkspacePath[]>;
-  /** SEAT. The modules that scripts read beside themselves (`modulesBesideScripts`): not searched yet. */
+  /** BESIDE A SCRIPT (loop 15 item 3): what `modulesBesideScripts` gives for the workspace's files. */
   readonly besideScripts?: ModulesBeside;
 }
 
@@ -225,6 +232,16 @@ const bindingOf = (r: RefSite): LookupImportBinding | undefined =>
  *   module nothing is found;
  * - else it is a namespace package or nothing (PEP 420): the next segment is searched in the directory
  *   of that name in every directory of both lists; after the last segment, nothing is found.
+ *
+ * BESIDE A SCRIPT (loop 15 item 3): an absolute module that none of the above finds is what
+ * `options.besideScripts` gives for the importing file, when it gives something: python-scripts.ts.
+ *
+ * IN A FOLDER RUN BY NAME (loop 15 item 3): last, an absolute module of two parts or more, H.x, whose
+ * first part H is the name of a folder the importing file lies in, at any height. That folder is what H
+ * names when it holds a `__main__` module (`python -m H` runs it, from the folder above) and holds the
+ * module x. Never when H is a public module of the standard library or one the searches above find, nor
+ * when two such folders hold H.x. H alone is not searched for: `from H import N` in a folder named as a
+ * library it wraps means the library. `from H import x` with x a module of the folder is `H.x`.
  * An absolute `from P import N` (N not `*`) whose P is not found at all is answered by module `P.N` when
  * that is found IN THE PROJECTS: P, or a package in it, is a namespace package.
  *
@@ -365,12 +382,14 @@ export class PythonPathResolver implements Resolver {
 
   private readonly sourceRoots: readonly WorkspacePath[];
   private readonly projectPackages: ReadonlyMap<string, readonly WorkspacePath[]>;
+  private readonly besideScripts: ModulesBeside;
   private definitions: DefinitionLookup | undefined;
   private rootName: string | undefined;
 
   constructor(options: PythonPathOptions = {}) {
     this.sourceRoots = [...(options.sourceRoots ?? [])];
     this.projectPackages = options.projectPackages ?? new Map();
+    this.besideScripts = options.besideScripts ?? new Map();
   }
 
   /** FIND alone, over a set of files: the file a module named in `filePath` is, for the workspace at `rootPath`. */
@@ -728,11 +747,8 @@ export class PythonPathResolver implements Resolver {
       }
     }
     if (binding.relativeDepth === 0 && imported !== undefined) {
-      const found = this.inProjects(
-        fromFile,
-        [...binding.module.split('.'), imported],
-        definitions,
-      );
+      const parts = [...binding.module.split('.'), imported];
+      const found = this.inNamespace(fromFile, parts, definitions);
       if (found !== undefined) return this.moduleAnswer(ref, found.file);
     }
     return unresolved(ref, this.id, 'module-not-found');
@@ -1192,7 +1208,9 @@ export class PythonPathResolver implements Resolver {
     };
     const [first, ...rest] = parts;
     const top = first === undefined ? undefined : this.ownPackage(filePath, first, definitions);
-    if (top === undefined) return underRoots() ?? this.inProjects(filePath, parts, definitions);
+    if (top === undefined) {
+      return underRoots() ?? this.inNamespace(filePath, parts, definitions);
+    }
     const inOwnPackage = (): FoundModule | undefined => {
       const file =
         rest.length === 0
@@ -1262,6 +1280,47 @@ export class PythonPathResolver implements Resolver {
     return undefined;
   }
 
+  /** The searches that also find module `P.N` when P has no file: IN THE PROJECTS, then loop 15 item 3's two. */
+  private inNamespace(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    definitions: IndexedFiles,
+  ): FoundModule | undefined {
+    const beside = this.besideScripts.get(filePath)?.get(parts.join('.'));
+    return (
+      this.inProjects(filePath, parts, definitions) ??
+      (beside === undefined ? undefined : besideAt(beside, parts)) ??
+      this.inRunFolder(filePath, parts, definitions)
+    );
+  }
+
+  /** IN A FOLDER RUN BY NAME (loop 15 item 3): the class doc states the rule. */
+  private inRunFolder(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    definitions: IndexedFiles,
+  ): FoundModule | undefined {
+    const [first = ''] = parts;
+    const folders = dirOf(filePath).split('/');
+    if (parts.length < 2 || !folders.includes(first) || STDLIB_MODULE_NAMES.has(first)) {
+      return undefined;
+    }
+    const { searchRoots, ownDirectory } = this.absoluteDirs(filePath, definitions);
+    const isElsewhere =
+      this.projectPackages.has(first) ||
+      [...searchRoots, ...ownDirectory].some((dir) => findUnder(dir, first, definitions));
+    if (isElsewhere) return undefined;
+    const found = folders.flatMap((folder, i) => {
+      const dir = folders.slice(0, i).join('/');
+      if (folder !== first || findUnder(dir, `${first}.__main__`, definitions) === undefined) {
+        return [];
+      }
+      const file = findUnder(dir, parts.join('.'), definitions);
+      return file === undefined ? [] : [{ file, dir, parts }];
+    });
+    return found.length === 1 ? found[0] : undefined;
+  }
+
   /** Whether module file M binds name N (decision 303 Q1, as resolve's hop-0 scan reads it). */
   private mBinds(m: WorkspacePath, name: string, definitions: DefinitionLookup): boolean {
     if (definitions.symbolNamed(m, name) !== undefined) return true;
@@ -1287,7 +1346,7 @@ export class PythonPathResolver implements Resolver {
     const direct = this.findModuleFrom(filePath, q.module, q.relativeDepth, definitions);
     const submodule =
       direct === undefined && q.relativeDepth === 0 && q.imported !== undefined
-        ? this.inProjects(filePath, [...q.module.split('.'), q.imported], definitions)
+        ? this.inNamespace(filePath, [...q.module.split('.'), q.imported], definitions)
         : undefined;
     const found = direct ?? submodule;
     if (found === undefined) {

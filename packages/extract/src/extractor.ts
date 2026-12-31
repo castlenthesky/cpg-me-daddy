@@ -210,9 +210,19 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       request.grammarId === 'python' && tree.type !== 'ERROR'
         ? pythonClassesOf(tree, built.nodes, built.edges, built.refSites)
         : undefined;
+    const isScript =
+      request.grammarId === 'python' &&
+      tree.type !== 'ERROR' &&
+      (fileAdapter.mainBlocks?.(request.root) ?? []).length > 0;
+    const beside = {
+      ...(receivers !== undefined && receivers.variables.length > 0
+        ? { variables: receivers.variables }
+        : {}),
+      ...(isScript ? { script: true as const } : {}),
+    };
     const pythonClasses =
-      receivers !== undefined && receivers.variables.length > 0
-        ? { classes: [], renames: [], ...classesOnly, variables: receivers.variables }
+      Object.keys(beside).length > 0
+        ? { classes: [], renames: [], ...classesOnly, ...beside }
         : classesOnly;
     // The `this` and `super` calls of its classes (BMO-174, decisions 496 to 503).
     // What its variables and fields hold (BMO-268, decision 520): JavaScript has no types to read.
