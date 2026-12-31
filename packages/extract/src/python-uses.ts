@@ -100,6 +100,46 @@ function typeNamesIn(node: SyntaxNode | null, out: SyntaxNode[]): void {
   for (const child of node.namedChildren) typeNamesIn(child, out);
 }
 
+/** One PEP 695 type parameter's name identifier, or undefined when the child binds none. */
+function typeParameterName(node: SyntaxNode): SyntaxNode | undefined {
+  if (node.type !== 'type') return undefined;
+  const first = node.namedChildren[0];
+  if (first?.type === 'identifier') return first;
+  if (first?.type === 'constrained_type') {
+    const inner = first.namedChildren[0]?.namedChildren[0];
+    return inner?.type === 'identifier' ? inner : undefined;
+  }
+  if (first?.type === 'splat_type') {
+    return first.namedChildren.find((child) => child.type === 'identifier');
+  }
+  return undefined;
+}
+
+export function typeParameterNames(node: SyntaxNode | null): string[] {
+  if (node === null) return [];
+  const own: string[] = [];
+  for (const child of node.namedChildren) {
+    const nameNode = typeParameterName(child);
+    if (nameNode !== undefined && nameNode.text !== '') own.push(nameNode.text);
+  }
+  return own;
+}
+
+/**
+ * `written` without those that a statement's own type parameters bind (PEP 695: the `T` of
+ * `def f[T](x: T)`, the `P` of `P.args`): they hide what the file or a scope around calls the same.
+ */
+function notOwn(written: readonly SyntaxNode[], parameters: SyntaxNode | null): SyntaxNode[] {
+  const own = typeParameterNames(parameters);
+  return written.filter((name) => !own.includes(name.text.split('.', 1)[0]?.trim() ?? ''));
+}
+
+/** The type parameters of `type A[T] = ..`: they stand beside the name in its `left` field. */
+function aliasParameters(node: SyntaxNode): SyntaxNode | null {
+  const form = node.childForFieldName('left')?.namedChildren[0];
+  return form?.namedChildren.find((child) => child.type === 'type_parameter') ?? null;
+}
+
 /**
  * REAL (2026-12-22, owner request): the names an assignment's annotation (`x: T = v`, `x: T`) or a
  * type alias's value (`type A = T`) writes as types. Any other node writes none.
@@ -107,7 +147,10 @@ function typeNamesIn(node: SyntaxNode | null, out: SyntaxNode[]): void {
 export function pythonTypeNames(node: SyntaxNode): readonly SyntaxNode[] {
   const out: SyntaxNode[] = [];
   if (node.type === 'assignment') typeNamesIn(node.childForFieldName('type'), out);
-  else if (node.type === 'type_alias_statement') typeNamesIn(node.childForFieldName('right'), out);
+  else if (node.type === 'type_alias_statement') {
+    typeNamesIn(node.childForFieldName('right'), out);
+    return notOwn(out, aliasParameters(node));
+  }
   return out;
 }
 
@@ -125,7 +168,7 @@ export function pythonSignatureTypes(node: SyntaxNode): readonly SyntaxNode[] {
     if (TYPED_PARAMETERS.has(param.type)) typeNamesIn(param.childForFieldName('type'), out);
   }
   typeNamesIn(def.childForFieldName('return_type'), out);
-  return out;
+  return notOwn(out, def.childForFieldName('type_parameters'));
 }
 
 /** The name tokens below `node` that `node` reads no value of. */

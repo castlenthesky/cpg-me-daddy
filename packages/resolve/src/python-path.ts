@@ -21,15 +21,14 @@ import type {
 import { PythonReceiverRule } from './python-receivers';
 import type { ModulesBeside } from './python-scripts';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
-import { ambiguous, unresolved } from './resolution';
+import { ambiguous, oneTarget, unresolved } from './resolution';
 import { answerOfUse, asCall } from './uses';
 
 const MAX_REEXPORT_HOPS = 5;
 
 /**
- * SEAT (nothing reads it yet). The name of the module that Python was started with. Which file that is, the
- * source does not say: a script, a tool of a library, or a package's `__main__.py` under `python -m` (loop
- * 15 decision 736).
+ * The name of the module that Python was started with. Which file that is, the source does not say: a script,
+ * a tool of a library, or a package's `__main__.py` under `python -m` (loop 15 decision 736).
  */
 export const STARTED_MODULE = '__main__';
 
@@ -249,6 +248,9 @@ const bindingOf = (r: RefSite): LookupImportBinding | undefined =>
  * module x. Never when H is a public module of the standard library or one the searches above find, nor
  * when two such folders hold H.x. H alone is not searched for: `from H import N` in a folder named as a
  * library it wraps means the library. `from H import x` with x a module of the folder is `H.x`.
+ * THE STARTED MODULE (loop 15 decision 736): an absolute module whose first part is `__main__` is never
+ * found, by any search above. `P.__main__`, and a relative import of `__main__`, name a file as any module.
+ *
  * An absolute `from P import N` (N not `*`) whose P is not found at all is answered by module `P.N` when
  * that is found IN THE PROJECTS: P, or a package in it, is a namespace package.
  *
@@ -1092,7 +1094,10 @@ export class PythonPathResolver implements Resolver {
       if (ref.kind === 'call' && moduleBound.status !== 'resolved' && !rootResolved(name)) {
         const fqn = definitions.fallbackNamed?.(filePath, name);
         if (fqn !== undefined) {
-          return ambiguous(ref, this.id, { fqn, filePath });
+          const answer = ambiguous(ref, this.id, { fqn, filePath });
+          // In the fallback itself the name holds it (loop 15 decision 736).
+          const elsewhere = definitions.importFallbacks?.(filePath, ref.position);
+          return elsewhere?.includes(fqn) === false ? oneTarget(answer) : answer;
         }
       }
       return moduleBound;
@@ -1205,6 +1210,7 @@ export class PythonPathResolver implements Resolver {
         module === '' ? packageInit(base, definitions) : findUnder(base, module, definitions);
       return file === undefined ? undefined : { file, dir: base, parts };
     }
+    if (parts[0] === STARTED_MODULE) return undefined;
     const { searchRoots, ownDirectory } = this.absoluteDirs(filePath, definitions);
     const underRoots = (): FoundModule | undefined => {
       for (const dir of [...searchRoots, ...ownDirectory]) {

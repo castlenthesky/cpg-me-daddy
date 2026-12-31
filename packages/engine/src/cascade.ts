@@ -139,7 +139,7 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
     case 'fallbackNamed':
       return answerText(lookup.fallbackNamed?.(query.path, query.name));
     case 'importFallbacks':
-      throw new Error('SEAT: askLookup of importFallbacks');
+      return answerText(lookup.importFallbacks?.(query.path));
     case 'isIndexed':
       return answerText(lookup.isIndexed(query.path));
     case 'importBindings':
@@ -261,6 +261,14 @@ export class ReadRecorder {
       lookup.fallbackNamed = (path, name) => {
         this.note({ method: 'fallbackNamed', path, name });
         return fallbackNamed(path, name);
+      };
+    }
+    const importFallbacks = inner.importFallbacks?.bind(inner);
+    if (importFallbacks !== undefined) {
+      lookup.importFallbacks = (path, reader) => {
+        // A `reader` is a place of the file being resolved, whose own reads are not recorded.
+        this.note({ method: 'importFallbacks', path });
+        return importFallbacks(path, reader);
       };
     }
     const typeMembers = inner.typeMembers?.bind(inner);

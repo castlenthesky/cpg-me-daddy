@@ -2,7 +2,7 @@
 // createDefinitionLookup's over the files it holds, whatever came and went before them; lookup.ts's doc
 // comment is the specification of every answer.
 import type { ExtractedFile, FileAugmentation, SymbolElement } from '@cpg/extract';
-import { compareCodeUnits, type WorkspacePath } from '@cpg/model';
+import { compareCodeUnits, type SourceRange, type WorkspacePath } from '@cpg/model';
 import type {
   DefinitionLookup,
   LookupDeclaredReturn,
@@ -149,6 +149,14 @@ const joined = (channels: readonly FileAugmentation[]) => ({
 
 const inFileOrder = (a: HeldClass, b: HeldClass): number =>
   compareCodeUnits(a.filePath, b.filePath) || a.at - b.at;
+
+/** Whether the place lies in the range. */
+const holdsPlace = (
+  { startRow, startColumn, endRow, endColumn }: SourceRange,
+  { row, column }: { readonly row: number; readonly column: number },
+): boolean =>
+  (row > startRow || (row === startRow && column >= startColumn)) &&
+  (row < endRow || (row === endRow && column < endColumn));
 
 export class DefinitionIndex {
   readonly lookup: WorkspaceDefinitions;
@@ -311,6 +319,13 @@ export class DefinitionIndex {
       holdsFunction: (path, fqn) => readOf(path)?.functionFields.has(fqn) === true,
       symbolsNamed: (path, name) => readOf(path)?.namedSymbols.get(name) ?? [],
       fallbackNamed: (path, name) => readOf(path)?.fallbackNamed.get(name),
+      importFallbacks: (path, reader) =>
+        [...(readOf(path)?.importFallbacks ?? [])]
+          .filter(
+            ([, statements]) =>
+              reader === undefined || !statements.some((range) => holdsPlace(range, reader)),
+          )
+          .map(([fqn]) => fqn),
       typeMembers: (typeFqn, name) => members.get(typeKey(typeFqn, name)),
       declaredReturns: (fqn) => returns.get(fqn),
       typeBases: (typeFqn) => bases.get(typeFqn),
