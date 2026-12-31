@@ -139,10 +139,10 @@ function findUnder(
   );
 }
 
-/** A module file and the directory it was found under, with the module's parts under that directory. */
 /** The one question FIND asks: which files there are. */
 type IndexedFiles = Pick<DefinitionLookup, 'isIndexed'>;
 
+/** A module file and the directory it was found under, with the module's parts under that directory. */
 interface FoundModule {
   readonly file: WorkspacePath;
   readonly dir: string;

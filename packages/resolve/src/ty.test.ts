@@ -223,11 +223,8 @@ describe('a server that stops answering (decision 690)', () => {
     expect(next.resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
     await link.close();
     expect(warnings).toHaveLength(1);
-    // Decision 690 counts the sites no longer asked; one may count the timed-out ones as well.
-    const unasked = reasons.filter((reason) => reason === 'backend-unavailable').length + 1;
-    const said = Number(/(\d+) site/.exec(warnings[0] ?? '')?.[1]);
-    expect(said).toBeGreaterThanOrEqual(unasked);
-    expect(said).toBeLessThanOrEqual(31);
+    // Loop 15 decision 706: the sites that timed out count with the ones no longer asked, 30 and 1.
+    expect(warnings[0]).toContain('ty did not answer 31 site(s)');
   });
 
   it('sites a spent file budget leaves unasked are no sign of silence: the next file is asked', async () => {

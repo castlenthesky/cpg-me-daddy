@@ -80,7 +80,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
-      # Full history: check:coords resolves archive coordinates on other branches' commits.
+      # Full history: check:coords resolves archive coordinates on master's old commits.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -91,6 +91,9 @@ jobs:
         with:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
+      # The archive commits on no branch, for check:coords; the list is docs/outline/10-lessons.yaml's.
+      - name: Fetch the archive commits
+        run: bun run fetch:archive
       # ty, the Python checker link's server (loop 15 decision 677): packages/engine/src/engine-ty-real.test.ts
       # fails without it when CI is set. The version is @cpg/resolve's TY_VERSION; a test holds them equal.
       - uses: astral-sh/setup-uv@v10.3.3

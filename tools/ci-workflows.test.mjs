@@ -33,6 +33,9 @@ const SHARD_RUN =
   'bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json';
 const VERIFY_RUN = 'node tools/prove-gates.mjs --verify-ledgers gates-ledger';
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
+/** Loop 15 decision 704: what every job that runs check:coords does first, as a step with its own name. */
+const FETCH_RUN = 'bun run fetch:archive';
+const checksCoords = (run) => run === 'bun run check' || run?.startsWith('bun run check:gates');
 /** Loop 15 decision 677: the steps that install ty for the vitest suites; their version is held below. */
 const TY_RUNS = [
   expect.stringMatching(/^uv tool install ty==/),
@@ -190,6 +193,37 @@ function shardProblems(wf, env) {
       problems.push(`${id} has continue-on-error`);
   return problems;
 }
+
+describe('the archive commits on no branch (loop 15 decision 704)', () => {
+  const jobs = [ci, mutation].flatMap((wf) => Object.values(wf.jobs));
+
+  it('are fetched by name before the check, in every job that runs it, and a failure is not passed over', () => {
+    const checking = jobs.filter((job) => runs(job).some(checksCoords));
+    expect(checking).toHaveLength(3);
+    for (const { steps } of checking) {
+      const at = steps.findIndex((step) => step.run === FETCH_RUN);
+      expect(steps[at]).toEqual({ name: 'Fetch the archive commits', run: FETCH_RUN });
+      expect(at).toBeLessThan(steps.findIndex((step) => checksCoords(step.run)));
+    }
+  });
+
+  it('are listed in 10-lessons.yaml alone', () => {
+    const { archive_commits: rows } = parse(
+      readFileSync(join(REPO, 'docs/outline/10-lessons.yaml'), 'utf8'),
+    );
+    const ids = rows.filter((row) => row.from !== undefined).map((row) => row.commit.slice(0, 7));
+    expect(ids).toHaveLength(3);
+    for (const file of [
+      '.github/workflows/ci.yml',
+      '.github/workflows/mutation.yml',
+      'package.json',
+      'tools/check-archive-coords.mjs',
+    ]) {
+      const text = readFileSync(join(REPO, file), 'utf8');
+      expect(ids.filter((id) => text.includes(id))).toEqual([]);
+    }
+  });
+});
 
 describe('ci.yml', () => {
   it('runs check and falkordb on every event, and gates and vscode-host, as before, only by hand with full', () => {
@@ -393,7 +427,7 @@ describe('mutation.yml', () => {
     const job = mutation.jobs[id];
     // Nothing before it but the installs, so a red Stryker run (stop-list 78) cannot skip it.
     expect(job.needs).toBeUndefined();
-    expect(runs(job)).toEqual(['bun install --frozen-lockfile', ...TY_RUNS, SHARD_RUN]);
+    expect(runs(job)).toEqual(['bun install --frozen-lockfile', FETCH_RUN, ...TY_RUNS, SHARD_RUN]);
     const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
     expect(checkout?.with).toMatchObject({ 'fetch-depth': 0 });
     // BMO-166: 8 shards and the ledger proof, with no selection env (every case, slow ones too); the

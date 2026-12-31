@@ -7,13 +7,19 @@
 # where it bites THIS plan. Archive coordinates read with `git show <sha>:<path>`; four files there
 # contain NUL bytes and need `grep -a`.
 
-# The remote branch beside each commit is what keeps it reachable: delete that branch and git may
-# garbage-collect the commit. tools/check-archive-coords.mjs checks that every commit is on its branch.
+# This is the one list of the archive commits and of what keeps each. `branch` is the ref that keeps it
+# in a clone; tools/check-archive-coords.mjs checks that every commit is on its ref. A row with `from` is
+# on no branch on GitHub (the branches were deleted on or before 2026-12-30): `bun run fetch:archive`
+# fetches `from` into that ref, in CI before the check and by hand in a new clone or after a
+# `git fetch --prune`, which removes the ref.
+# What keeps them on GitHub: 27361a3a and 8cd478fa are on master; f18ee71b and e45574f1 are the heads of
+# pull requests 20 and 21, whose refs GitHub keeps. NOTHING on GitHub keeps 21754b47: it is under no ref,
+# and GitHub still serves it by its full id. The day GitHub drops it, the fetch fails and names it.
 archive_commits:
   - { commit: 27361a3a12c691f20b32050bd9b490f66368e89d, branch: origin/master, lineage: master, what: "engine-first monorepo; the original FalkorDB/Joern CPG implementation" }
-  - { commit: 21754b47da91a86bbbefc08009cb29d2215308e4, branch: origin/discovery, lineage: discovery, what: "visual-first redo (webview-first, minimal packages)" }
-  - { commit: f18ee71b08bb9cab34a1c8fd784930ab8e6deca6, branch: origin/feature/m0-7-9-calls-symbols, lineage: m0-calls-symbols, what: "most advanced engine branch (schema registry, two-pass walker, symbol-id)" }
-  - { commit: e45574f1a7868d31ff7180cba42abe488a424157, branch: origin/worktree-cpg-research-sweep, lineage: research-sweep, what: "WatchSink decoupling + doc sweep" }
+  - { commit: 21754b47da91a86bbbefc08009cb29d2215308e4, branch: origin/archive/discovery, from: 21754b47da91a86bbbefc08009cb29d2215308e4, lineage: discovery, what: "visual-first redo (webview-first, minimal packages)" }
+  - { commit: f18ee71b08bb9cab34a1c8fd784930ab8e6deca6, branch: origin/archive/m0-calls-symbols, from: refs/pull/20/head, lineage: m0-calls-symbols, what: "most advanced engine branch (schema registry, two-pass walker, symbol-id)" }
+  - { commit: e45574f1a7868d31ff7180cba42abe488a424157, branch: origin/archive/research-sweep, from: refs/pull/21/head, lineage: research-sweep, what: "WatchSink decoupling + doc sweep" }
   - { commit: 8cd478fa8169fa45d4d9015937f736276f569319, branch: origin/master, lineage: research-corpus, what: "the docs/ tree pre-distillation (= develop HEAD at the time)" }
 
 failures:
