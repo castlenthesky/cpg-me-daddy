@@ -43,7 +43,9 @@
       "project": ["src/**/*.ts"],
       // bundledBasedpyright finds basedpyright's langserver.index.js with createRequire().resolve and runs it
       // as a child process: nothing imports the package, so knip cannot see the use.
-      "ignoreDependencies": ["basedpyright"]
+      "ignoreDependencies": ["basedpyright"],
+      // The C library's own, on every Linux: ty/find.test.ts asks it which library this machine has.
+      "ignoreBinaries": ["ldd"]
     },
     "packages/sink": {
       "project": ["src/**/*.ts"]
