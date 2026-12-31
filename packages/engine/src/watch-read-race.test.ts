@@ -426,7 +426,8 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
     races.set(root, async (path, read) => {
       if (path !== 'y.ts' || isOver) return read();
       isOver = true;
-      await put(root, 'y.ts', '// nothing\n');
+      // It reads x.ts as well, so the batch of that save reaches it.
+      await put(root, 'y.ts', `${saved}one();\n`);
       const bytes = await read();
       await put(root, 'y.ts', saved);
       // y.ts reads x.ts. The window of 5 ms this save opens closes while the batch is at work.
