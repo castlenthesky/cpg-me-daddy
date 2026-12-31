@@ -261,7 +261,17 @@ const { block } = fc.letrec<{ block: Lines; statement: Lines }>((tie) => ({
     },
     {
       arbitrary: fc
-        .tuple(fc.constantFrom('with g() as a:', 'with g(b), h() as c:', 'with a:'), tie('block'))
+        .tuple(
+          fc.constantFrom(
+            'with g() as a:',
+            'with g(b), h() as c:',
+            'with a:',
+            // Bound before the first `__enter__`: what raises there is not on the with's way on.
+            'with g((b := 1)) as a:',
+            'with (d := g(c)), h(d) as d:',
+          ),
+          tie('block'),
+        )
         .map(([head, body]) => [head, ...indented(body)]),
       weight: 1,
     },
@@ -320,6 +330,8 @@ const rawNode = fc.record({
 const rawGraph = fc.array(rawNode, { minLength: 1, maxLength: 9 }).chain((nodes) =>
   fc.record({
     nodes: fc.constant(nodes),
+    // A handler may name what is no local (`global e`), as an event here may.
+    locals: fc.subarray(['a', 'b', 'c', 'd'], { minLength: 2 }),
     edges: fc.uniqueArray(
       fc.record({
         from: fc.nat(nodes.length + 1).map((at) => (at === 1 ? 0 : at)),
@@ -345,6 +357,7 @@ const nodeAt = (startIndex: number, endIndex: number): SyntaxNode => ({
 function inputOf({
   nodes,
   edges,
+  locals,
 }: typeof rawGraph extends fc.Arbitrary<infer T> ? T : never): FlowInput {
   // A node is within the nearest one before it that is less deep, as a statement is within a block's.
   const depths: number[] = [];
@@ -370,7 +383,7 @@ function inputOf({
     );
   }
   const flow: FlowHook = {
-    locals: () => new Set(['a', 'b', 'c', 'd']),
+    locals: () => new Set(locals),
     flow: ({ startIndex }) => {
       const node = made.get(startIndex);
       // Only a FOR that is not classic has steps before its first turn.
