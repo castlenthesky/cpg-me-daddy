@@ -924,15 +924,15 @@ function classifyImport(node: SyntaxNode): ImportInfo | undefined {
   return undefined;
 }
 
-/** The binding of `local` that the import `statement` makes (the last, when it makes two). */
-export function importBindingOf(
-  statement: SyntaxNode,
-  local: string,
-): (ImportBindingInfo['binding'] & { readonly aliased?: true }) | undefined {
-  const found = classifyImport(statement)?.bindings.findLast((b) => b.binding.local === local);
-  return found === undefined
-    ? undefined
-    : { ...found.binding, ...(found.aliased === true ? { aliased: true as const } : {}) };
+type NamedImport = ImportBindingInfo['binding'] & { readonly aliased?: true };
+
+/** The bindings that the import `statement` makes, by local name (the last, when it makes two). */
+export function importBindingsOf(statement: SyntaxNode): ReadonlyMap<string, NamedImport> {
+  const byLocal = new Map<string, NamedImport>();
+  for (const { binding, aliased } of classifyImport(statement)?.bindings ?? []) {
+    byLocal.set(binding.local, { ...binding, ...(aliased === true ? { aliased } : {}) });
+  }
+  return byLocal;
 }
 
 /**

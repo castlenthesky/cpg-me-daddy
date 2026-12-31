@@ -27,6 +27,7 @@ import {
   unwrapParens,
   withItemValue,
 } from './python';
+import { childAround } from './child-around';
 import { givesBackOf, returnsSuperGet } from './python-decorators';
 
 const CONDITIONAL = new Set([...COMPOUND_STATEMENTS, ...COMPOUND_CLAUSES]);
@@ -43,9 +44,7 @@ function pathTo(root: SyntaxNode, target: SyntaxNode): readonly SyntaxNode[] {
   const path: SyntaxNode[] = [root];
   let current = root;
   while (!sameNode(current, target)) {
-    const next = current.namedChildren.find(
-      (child) => child.startIndex <= target.startIndex && child.endIndex >= target.endIndex,
-    );
+    const next = childAround(current, target);
     if (next === undefined) return [];
     path.push(next);
     current = next;
@@ -415,7 +414,21 @@ interface Lookups {
   readonly dottedBound: () => (node: SyntaxNode, name: string) => boolean;
   readonly typeAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
   readonly methodAt: ReadonlyMap<string, { readonly id: string; readonly fqn: string | undefined }>;
-  readonly refSites: readonly RefSite[];
+  /** The first `base` site of each TYPE_DECL at each place, by `baseKey`. */
+  readonly baseSites: ReadonlyMap<string, RefSite>;
+}
+
+const baseKey = (nodeId: string, row: number, column: number): string =>
+  `${startKey(row, column)} ${nodeId}`;
+
+function baseSitesOf(refSites: readonly RefSite[]): ReadonlyMap<string, RefSite> {
+  const sites = new Map<string, RefSite>();
+  for (const site of refSites) {
+    if (site.kind !== 'base') continue;
+    const key = baseKey(site.nodeId, site.position.row, site.position.column);
+    if (!sites.has(key)) sites.set(key, site);
+  }
+  return sites;
 }
 
 function lookupsOf(nodes: readonly NodeElement[], edges: readonly EdgeElement[]) {
@@ -544,12 +557,8 @@ function readClass(
               ?.nameNode;
       const site =
         last !== undefined && decl !== undefined
-          ? lookups.refSites.find(
-              (s) =>
-                s.kind === 'base' &&
-                s.nodeId === decl.id &&
-                s.position.row === last.startPosition.row &&
-                s.position.column === last.startPosition.column,
+          ? lookups.baseSites.get(
+              baseKey(decl.id, last.startPosition.row, last.startPosition.column),
             )
           : undefined;
       bases.push({
@@ -781,7 +790,7 @@ export function pythonClassesOf(
   let dottedBound: ReturnType<Lookups['dottedBound']> | undefined;
   const lookups: Lookups = {
     ...lookupsOf(nodes, edges),
-    refSites,
+    baseSites: baseSitesOf(refSites),
     dottedBound: () => (dottedBound ??= dottedFirstPartBoundOf(root)),
   };
   const classes: PythonClass[] = [];

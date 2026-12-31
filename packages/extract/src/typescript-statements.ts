@@ -72,7 +72,7 @@ function hasNoTier(body: Node): boolean {
   const stack = [body];
   for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
     if (isDamaged(node)) return true;
-    stack.push(...node.namedChildren);
+    for (const child of node.namedChildren) stack.push(child);
   }
   return false;
 }
