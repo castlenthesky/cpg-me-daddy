@@ -163,9 +163,8 @@ export class TyResolver extends LspCheckerLink {
   private lost = 0;
   /** A rule that throws on a file costs that file alone, which ty is then shown as it is written. */
   private readonly perFile = perFileOf((filePath, error) => {
-    const why = error instanceof Error ? error.message : String(error);
     this.warn(
-      `${filePath} is shown to ty as it is written, since cpg could not read it (${why}); links in it may be missing`,
+      `${filePath} is shown to ty as it is written, since cpg could not read it (${String(error)}); links in it may be missing`,
     );
   });
   /** What ty is shown in place of what it misjudges; absent until it has said what the bases are. */
@@ -263,14 +262,14 @@ export class TyResolver extends LspCheckerLink {
     this.texts = texts;
     const cuts = new Map(basesToCut(files, facts.answerOf));
     let isOther = cuts.size > 0;
-    // Every file first: a rule may read another one, and throw on it.
+    // Every file first: a rule may read another one and throw on it, and ty is to have that one as written.
     const shown = [...written].map(([filePath, text]) => ({
       filePath,
       text,
       looks: [texts.first(filePath, text), texts.second(filePath, text)] as const,
     }));
     for (const { filePath, looks, text } of shown) {
-      const [first, again] = this.perFile(filePath, () => looks, [text, text]);
+      const [first, again] = looks;
       if (first !== text) await this.fileChanged(filePath, text);
       if (again === first && again === text) continue;
       if (!cuts.has(filePath)) cuts.set(filePath, []);
