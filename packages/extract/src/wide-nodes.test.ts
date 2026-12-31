@@ -90,3 +90,27 @@ describe.each([
     expect(twice / once).toBeLessThan(2.3);
   });
 });
+
+// The flow of a function's statements (src/cfg): its reaching definitions grew with the cube of the function
+// until loop 15 (decision 759). Here for the readers around them too: Pass B, the CFG, the edges written.
+describe('Python: a function twice as long is about twice the work, its flow too', () => {
+  it.each<Shape>([
+    ['statements of a def', (n) => `def f():\n${block(n, (i) => `    x${String(i)} = g()`)}`],
+    [
+      'parameters of a def, each used',
+      (n) =>
+        `def f(${many(n, (i) => `p${String(i)}`, ', ')}):\n${block(n, (i) => `    g(p${String(i)})`)}`,
+    ],
+    ['defs in a def', (n) => `def f():\n${block(n, (i) => `    def g${String(i)}(): pass`)}`],
+    ['loops of a def', (n) => `def f(c):\n${block(n, (i) => `    for x${String(i)} in c: g()`)}`],
+    [
+      'handlers of a try',
+      (n) => `def f():\n    try: g()\n${block(n, (i) => `    except E${String(i)} as e: g(e)`)}`,
+    ],
+  ])('%s', async (_title, sourceOf) => {
+    const once = await costOf(sourceOf(200), 'm.py', true);
+    const twice = await costOf(sourceOf(400), 'm.py', true);
+    expect(once).toBeGreaterThan(200);
+    expect(twice / once).toBeLessThan(2.3);
+  });
+});
