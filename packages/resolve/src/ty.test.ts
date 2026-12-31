@@ -223,9 +223,10 @@ describe('a server that stops answering (decision 690)', () => {
     const next = await link.resolve(wsPath('c.py'), calls(1));
     expect(next.resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
     await link.close();
-    expect(warnings).toHaveLength(1);
     // Loop 15 decision 706: the sites that timed out count with the ones no longer asked, 30 and 1.
-    expect(warnings[0]).toContain('ty did not answer 31 site(s)');
+    expect(warnings).toEqual([
+      "ty did not answer 31 site(s) (it stopped answering); they keep python-path's answers",
+    ]);
   });
 
   it('sites a spent file budget leaves unasked are no sign of silence: the next file is asked', async () => {
