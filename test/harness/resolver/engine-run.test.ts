@@ -366,7 +366,7 @@ describe('runEngine with other links', () => {
 describe('runEngine when a file is not parsed (sprint 14X)', () => {
   it.each([
     ['the parser does not load', ['a.py', 'b.py', 'c.py'], 'runtime-unavailable', '3 python files'],
-    ['one file fails', ['c.py'], 'internal', '1 python file'],
+    ['one file fails', ['c.py'], 'no-tree', '1 python file'],
   ] as const)('%s: rejects with the warning of the index', async (_name, failing, code, files) => {
     const run = runEngine({
       root: await tree(WORKSPACE),
