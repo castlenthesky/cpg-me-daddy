@@ -8,29 +8,31 @@ import { fakeLsp, loc } from '../test/fake-lsp';
 import { SUITE_DEFINITIONS } from '../test/resolver-contract';
 import type { LookupPythonClass, RefSite } from './contract';
 import { TyResolver, type TyOptions } from './ty';
+import type * as TyBases from './ty-bases';
+import type * as TySource from './ty-source';
 
 const plant = vi.hoisted(() => (text: string, marker: string): void => {
   if (text.includes(marker)) throw new RangeError('Maximum call stack size exceeded');
 });
-vi.mock(import('./ty-source'), async (original) => {
-  const real = await original();
+vi.mock('./ty-source', async (original) => {
+  const real = await original<typeof TySource>();
   return {
     ...real,
-    codeOf: (text) => {
+    codeOf: (text: string) => {
       plant(text, 'BAD_NAMES');
       return real.codeOf(text);
     },
-    sourceOf: (text, file) => {
+    sourceOf: (...[text, file]: Parameters<typeof real.sourceOf>) => {
       plant(text, 'BAD_RULE');
       return real.sourceOf(text, file);
     },
   };
 });
-vi.mock(import('./ty-bases'), async (original) => {
-  const real = await original();
+vi.mock('./ty-bases', async (original) => {
+  const real = await original<typeof TyBases>();
   return {
     ...real,
-    withSupers: (text, file) => {
+    withSupers: (...[text, file]: Parameters<typeof real.withSupers>) => {
       plant(text, 'BAD_SUPER');
       return real.withSupers(text, file);
     },
