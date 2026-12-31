@@ -2122,9 +2122,12 @@ describe('createWatchSession: a file the sink read at another revision (INV-22, 
     expect(await twoWindows(h)).toEqual([save, ...more]);
   });
 
-  it('a new file it read before its own event came is a created', async () => {
+  it.each([
+    ['read', 'b1'],
+    ['could not read', undefined],
+  ])('a new file it %s before its own event came is a created', async (_, read) => {
     const h = await start({}, { disk: { 'a.ts': 'v1' } });
-    readsOnce(h, 'base.json', 'b1');
+    readsOnce(h, 'base.json', read);
     h.disk.write('a.ts', 'v2');
     h.disk.write('base.json', 'b1');
     h.emit(['changed', 'a.ts']);
@@ -2156,6 +2159,13 @@ describe('createWatchSession: a file the sink read at another revision (INV-22, 
     h.emit(['changed', 'a.ts'], ['created', 'b.ts']);
     const changes = [file('changed', 'a.ts', 'v4', 100), file('created', 'b.ts', 'b', 100)];
     expect(await twoWindows(h)).toEqual([save, live(2, changes, 100, 200)]);
+  });
+
+  it('an event of the file itself is later than the look: its time stands', async () => {
+    const h = await savedAndRead('v3');
+    h.emit(['changed', 'a.ts', 130]);
+    const change = file('changed', 'a.ts', 'v2', 130);
+    expect(await twoWindows(h)).toEqual([save, live(2, [change], 100, 200)]);
   });
 
   it('a window closed before the answer came looks at it first, and its own then finds it settled', async () => {
