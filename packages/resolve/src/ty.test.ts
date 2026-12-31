@@ -46,16 +46,15 @@ function linkOf(over: Partial<TyOptions> = {}, handler: Handler = HANDSHAKE) {
   return { fake, link, warnings };
 }
 
-/** Every text the server `n` was given for `b/use.py`. */
+/** Every text the server `n` was given for `b/use.py`, when it was opened and when it was changed. */
 const textsOf = (fake: ReturnType<typeof fakeLsp>, n: number): unknown[] =>
   fake.notifications.flatMap(({ server, method, params }) => {
-    const document = isRecord(params) ? params['textDocument'] : undefined;
-    return server === n &&
-      method === 'textDocument/didOpen' &&
-      isRecord(document) &&
-      document['uri'] === 'file:///ws/b/use.py'
-      ? [document['text']]
-      : [];
+    if (server !== n || !isRecord(params)) return [];
+    const { contentChanges, textDocument: document } = params;
+    if (!isRecord(document) || document['uri'] !== 'file:///ws/b/use.py') return [];
+    if (method === 'textDocument/didOpen') return [document['text']];
+    if (method !== 'textDocument/didChange' || !Array.isArray(contentChanges)) return [];
+    return contentChanges.map((change: unknown) => (isRecord(change) ? change['text'] : undefined));
   });
 
 describe('what ty is not shown (decision 694, point 5; decision 698)', () => {
