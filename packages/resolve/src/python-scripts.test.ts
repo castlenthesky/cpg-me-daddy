@@ -167,6 +167,78 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
       [],
     ],
     [
+      'a package beside it whose `__init__.py` reads its own module of that name',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit import Kit'],
+        'd/kit/__init__.py': ['from .kit import Kit'],
+        'd/kit/kit.py': [],
+      },
+      ['d/main.py kit d/kit/__init__.py'],
+    ],
+    [
+      'the file beside imports the library of its name whole',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from openai import Client'],
+        'd/openai.py': ['import openai'],
+      },
+      [],
+    ],
+    [
+      'a package and its module in one import: Python loads the package first and asks it for the name',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit import part'],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': ['from store import Store'],
+        'd/store.py': [],
+      },
+      ['d/main.py kit d/kit/__init__.py', 'd/kit/part.py store d/store.py'],
+    ],
+    [
+      'the script’s folder is no package, that of the module it reads is',
+      {
+        'd/main.py!': ['from kit.part import Part'],
+        'd/store.py': [],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': ['from store import Store'],
+      },
+      ['d/kit/part.py store d/store.py'],
+    ],
+    [
+      'a module outside the script’s folder may run without the script',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from lib.use import Use'],
+        'd/store.py': [],
+        'lib/__init__.py': [],
+        'lib/use.py': ['from store import Store'],
+      },
+      [],
+    ],
+    [
+      'a relative import that finds nothing is not looked for beside the script',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit.part import Part'],
+        'd/store.py': [],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': ['from .store import Store'],
+      },
+      ['d/main.py kit.part d/kit/part.py'],
+    ],
+    [
+      'a module of a folder with no `__init__.py` that python-path finds elsewhere',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from plain import part'],
+        'd/plain/part.py': [],
+        'plain/part.py': [],
+      },
+      [],
+    ],
+    [
       'a module of the standard library',
       { 'd/__init__.py': [], 'd/main.py!': ['import logging'], 'd/logging.py': [] },
       [],

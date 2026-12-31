@@ -145,6 +145,16 @@ describe('basesToCut: which bases the second look leaves out', () => {
       { A: [1, 2, 3] },
     ],
     [
+      'also when it is the second base of the earlier one',
+      ['m.py: Late(); One(); Mixin(One, Late); A(Mixin, Unres, Late)'],
+      { A: [0, 1, 2] },
+    ],
+    [
+      'a base goes too when one that is left out shares a class with it: A, P, Q, X, Unres, Late',
+      ['m.py: X(); Late(); P(X); Q(X, Late); A(P, Q, Unres, Late)'],
+      { A: [0, 1, 2, 3] },
+    ],
+    [
       'nor when an open base has it after its own unknown one: B, R, O, Unres, Late',
       ['m.py: Late(); O(Unres, Late); R(Late); B(R, O)'],
       { O: [0, 1], B: [0, 1] },
@@ -161,6 +171,11 @@ describe('basesToCut: which bases the second look leaves out', () => {
     ],
   ])('%s', (_, source, expected) => {
     expect(cutsOf(source)).toEqual(expected);
+  });
+
+  it('`object` stays, and is no class that two bases share', () => {
+    const source = ['m.py: M(object); A(M, Unres, Lib); B(Unres, object)'];
+    expect(cutsOf(source, { object: LIBRARY })).toEqual({ A: [1, 2], B: [0] });
   });
 
   it('a base ty did not speak of may be open: it stays, what follows goes', () => {

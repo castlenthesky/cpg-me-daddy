@@ -947,6 +947,7 @@ describe('localFunctionDecorators (decision 491 c)', () => {
       '@d',
     ],
     ['an argument bound in the function', { body: 'n = 1', line: '@d(n)' }, '@d()'],
+    ['an import of the def’s own name before it', { body: 'from g import f' }, '@d'],
   ])('%s: carried', async (_name, context, shown) => {
     expect(await lastF(decorated(context))).toBe(`outer().f(). ${shown}`);
   });

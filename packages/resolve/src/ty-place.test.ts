@@ -571,6 +571,10 @@ describe('`super().m()`, from the copy of its class', () => {
     expect(await isBehindSuper(ref, at(...places), ctx, read)).toBe(expected);
   });
 
+  it('a type without a name is no generated `__init__` under any other name', async () => {
+    expect(await answered('(x: int) -> None', SAME)).toEqual(['resolved', fqn('H#go().')]);
+  });
+
   it('no reply is a lost answer, not none', async () => {
     const answer = await placeSuper(
       site('go', { computedReceiver: true }),
@@ -617,6 +621,30 @@ describe('an answer of the second look', () => {
     '',
   ])('is none when it may be another: %s', async (type) => {
     expect(await knownOf(type)).toEqual(['unresolved']);
+  });
+
+  // `self.part.go()`: a type that says too little is looked behind, at `part`; a doubt it shows is enough.
+  it.each<readonly [string, string | undefined, readonly string[]]>([
+    ['Unknown', 'Part', ['resolved', fqn('H#go().')]],
+    ['object', 'Part', ['resolved', fqn('H#go().')]],
+    ['Unknown', 'Unknown | Part', ['unresolved']],
+    ['Any | (bound method H.go() -> int)', 'Part', ['unresolved']],
+    ['Unknown | (bound method H.go() -> int)', 'Part', ['unresolved']],
+    ['Unknown', undefined, ['unresolved', 'provider-error']],
+  ])('a member of type %s, read of %s', async (type, receiver, expected) => {
+    const text = 'self.part.go()';
+    const ref = site('go', {
+      nameParts: ['self', 'part', 'go'],
+      position: { row: 0, column: text.indexOf('go') },
+    });
+    const answer = await placeTy(ref, at('H#go().'), ctx, sources(type));
+    const ask = async (method: string, position?: { row: number; column: number }) => {
+      if (position === undefined) return sources(type).ask(method);
+      expect(position).toEqual({ row: 0, column: text.indexOf('part') });
+      return receiver === undefined ? undefined : sources(receiver).ask(method);
+    };
+    const known = await placeKnown(ref, answer, ctx, { definitions: DEFINITIONS, ask, text });
+    expect([...links(known), ...(receiver === undefined ? [known.reason] : [])]).toEqual(expected);
   });
 
   it('no type at all is no answer; no reply is a lost one', async () => {
