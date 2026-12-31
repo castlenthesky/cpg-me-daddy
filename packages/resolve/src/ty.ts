@@ -229,8 +229,8 @@ export class TyResolver extends LspCheckerLink {
   }
 
   /**
-   * Opens every file ty would misread an import of before the first question, so no other file's answer
-   * rests on it either (loop 15 decision 686), and every file the second look is shown otherwise. Then asks
+   * Opens every file before the first question (`giveAll`), first of all those ty would misread an import of,
+   * so no other file's answer rests on it either (loop 15 decision 686). Then asks
    * ty about the bases of the classes, gives it each file that it misjudges written another way, and starts
    * the second look when ty knows nothing of a base, or when that look is shown a file otherwise.
    */
@@ -257,6 +257,7 @@ export class TyResolver extends LspCheckerLink {
         if (text !== undefined) written.set(filePath, text);
       }),
     );
+    await this.giveAll(written);
     const facts = await this.factsOf(files, written);
     const texts = safely(textsOf(files, facts), this.perFile);
     this.texts = texts;
@@ -279,7 +280,18 @@ export class TyResolver extends LspCheckerLink {
     const onWarning = (message: string): void => this.warn(message);
     const second = new TyResolver({ ...this.ty, onWarning }, { cuts, texts });
     await second.open(workspace);
+    await second.giveAll(written);
     this.second = second;
+  }
+
+  /**
+   * Gives the server every file that `open` has not, before its first question: at each file it is given, ty
+   * drops the questions it is at and works out again what it knew (loop 15 decision 772).
+   */
+  private async giveAll(written: ReadonlyMap<WorkspacePath, string>): Promise<void> {
+    for (const [filePath, text] of written)
+      if (!this.ty.search.misread.has(filePath) && this.look?.cuts.has(filePath) !== true)
+        await this.fileChanged(filePath, text);
   }
 
   /** What ty says of each base of the workspace and of each import that gives a class a parameter. */
@@ -307,12 +319,6 @@ export class TyResolver extends LspCheckerLink {
       ),
     );
     if (bases.length + imports.length === 0) return facts;
-    // Every file first: ty drops the questions it is at when it is given another.
-    for (const filePath of new Set([...bases, ...imports].map((site) => site.filePath))) {
-      const text = written.get(filePath);
-      if (text !== undefined && !this.ty.search.misread.has(filePath))
-        await this.fileChanged(filePath, text);
-    }
     const said = await this.askAll([
       ...bases.map((base) => ({ ...base, method: 'textDocument/hover' as const })),
       ...bases.map((base) => ({ ...base, method: 'textDocument/definition' as const })),
