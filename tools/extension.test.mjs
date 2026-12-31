@@ -672,6 +672,8 @@ describe('cpg.rescan (decision 79)', () => {
     // <reason>`), so the crawl is still seen saying nothing new; the crawl changes no configuration.
     writeFileSync(join(root, 'w.js'), 'w\n');
     writeFileSync(join(root, 'tsconfig.json'), '{');
+    vi.stubEnv('CPG_TY', '/nowhere/ty');
+    onTestFinished(() => vi.unstubAllEnvs());
     const { seen, run, panel } = await opened();
     // Post-implementation: the first graph brings the index's own warning; the crawl adds none.
     const said = [...seen.warnings];
@@ -695,11 +697,9 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    // On a machine without ty the same message goes on with ty's warning (loop 15 decision 696).
+    // Loop 15 decision 696: b.py is Python, and the ty named is not there.
     expect(said).toEqual([
-      expect.stringMatching(
-        /^CPG: ts config: tsconfig\.json: not valid JSON(; ty unavailable: .*)?$/,
-      ),
+      'CPG: ts config: tsconfig.json: not valid JSON; ty unavailable: CPG_TY is /nowhere/ty, which is not a file; Python resolves with python-path. Install it with `uv tool install ty==1.5.0`, or set CPG_TY to its path',
     ]);
     expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
@@ -1607,6 +1607,9 @@ registerHooks({
     const { seen, run, panel } = await opened();
     const logged = () => lines(seen, 'info').filter(([, line]) => line.includes('downloading ty'));
     expect([asked, logged().length]).toEqual([['CONNECT github.com:443 HTTP/1.1'], 1]);
+    // The user is shown it, once, and not only the log.
+    const shown = seen.warnings.filter((message) => message.includes('ty unavailable'));
+    expect(shown).toEqual([expect.stringMatching(/github\.com.*Python resolves with python-path/)]);
     await made[0].worker.terminate();
     await until(() => seen.errors.length > 0);
     await run('cpg.openGraph');

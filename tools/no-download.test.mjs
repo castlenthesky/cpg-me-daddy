@@ -44,8 +44,8 @@ describe('the guard against a download by accident', () => {
 
   it('a request is refused, and the end of the run fails naming each host and what to give', async () => {
     const teardown = await guard();
-    expect(await ask()).not.toBe('answered');
-    expect(await ask()).not.toBe('answered');
+    expect(await ask()).toContain('403');
+    expect(await ask()).toContain('403');
     const asked = `CONNECT ${HOST}:443 HTTP/1.1`;
     await expect(teardown()).rejects.toThrow(
       `a test asked the internet for something: ${asked}, ${asked}. Give its host CPG_TY, CPG_TY_DOWNLOAD=off or a proxy of the test`,
@@ -63,7 +63,10 @@ describe('the guard against a download by accident', () => {
 
   it('CPG_TY_DOWNLOAD_TEST=1, the one job that means to download: nothing is changed', async () => {
     vi.stubEnv('CPG_TY_DOWNLOAD_TEST', '1');
+    for (const name of TOUCHED) vi.stubEnv(name, `the machine's ${name}`);
     expect(await setup()).toBeUndefined();
-    expect(TOUCHED.map((name) => process.env[name])).toEqual(TOUCHED.map(() => undefined));
+    expect(TOUCHED.map((name) => process.env[name])).toEqual(
+      TOUCHED.map((name) => `the machine's ${name}`),
+    );
   });
 });

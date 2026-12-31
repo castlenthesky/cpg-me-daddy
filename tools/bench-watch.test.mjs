@@ -157,7 +157,7 @@ afterEach(() => {
 });
 const ENV = {
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CPG_'))),
-  CPG_TY_DOWNLOAD: 'off',
+  CPG_TY: '/nowhere/ty', // no download, and no ty of the machine's
 };
 
 function bench(args) {

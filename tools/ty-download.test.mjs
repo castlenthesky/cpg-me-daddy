@@ -4,6 +4,7 @@
 // that download at once, or are killed while they write, run on the built engine with a release of our own.
 import { spawn } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -180,6 +181,27 @@ describe('cpg', () => {
     expect(performance.now() - begun).toBeLessThan(2000);
     expect(said.out).toContain('written nodes=0 edges=0');
   });
+});
+
+// Their own word against a download: vitest's guard (tools/no-download.mjs) does not reach a gate.
+describe('the gates that index the ladder, which has Python files', () => {
+  it.each(['check-sparsity.mjs', 'purity-proof.mjs'])(
+    '%s asks nothing of the network',
+    { timeout: TIMEOUT },
+    async (gate) => {
+      const { url, asked } = await proxy(REFUSES);
+      // The gates run bun, so the PATH is the machine's, less any folder that holds a ty.
+      const PATH = (process.env.PATH ?? '')
+        .split(':')
+        .filter((dir) => dir !== '' && !existsSync(join(dir, 'ty')))
+        .concat(dirname(process.execPath))
+        .join(':');
+      const env = { ...userEnv(url), PATH };
+      const { ended } = start([join(REPO, 'tools', gate)], { cwd: REPO, env });
+      expect(await ended).toEqual({ code: 0, signal: null });
+      expect(asked).toEqual([]);
+    },
+  );
 });
 
 describe('cpg-mcp, while the download hangs (C1.4)', () => {

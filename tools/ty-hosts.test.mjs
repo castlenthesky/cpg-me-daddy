@@ -18,6 +18,8 @@ const env = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GIT|CPG)_/.test(name))),
   CPG_TY: '/nowhere/ty',
 };
+/** How often `text` tells the user. */
+const times = (text) => text.split(SAID).length - 1;
 const ends = [];
 let root;
 
@@ -40,7 +42,7 @@ describe('each host looks for ty over its own environment', () => {
       env,
       encoding: 'utf8',
     });
-    expect(stderr).toContain(SAID);
+    expect(times(stderr)).toBe(1);
   });
 
   it('cpg-mcp', { timeout: TIMEOUT }, async () => {
@@ -56,6 +58,7 @@ describe('each host looks for ty over its own environment', () => {
     server.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' })}\n`);
     await expect.poll(() => out, { timeout: TIMEOUT / 2 }).toContain('\n');
     expect(JSON.parse(out)).toEqual({ jsonrpc: '2.0', id: 7, result: {} });
+    expect(times(said)).toBe(1);
   });
 
   it("the VS Code extension's engine worker", { timeout: TIMEOUT }, async () => {
@@ -91,5 +94,6 @@ describe('each host looks for ty over its own environment', () => {
     const target = { host: '127.0.0.1', port: 1, graph: 'cpg' };
     send({ type: 'connect', id: 1, target, readOnly: false });
     await expect.poll(() => events.join('\n'), { timeout: TIMEOUT / 2 }).toContain(SAID);
+    expect(times(events.join('\n'))).toBe(1);
   });
 });

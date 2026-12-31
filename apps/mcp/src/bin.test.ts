@@ -51,9 +51,9 @@ async function manifest(): Promise<{ bin: string; version: string }> {
   return { bin: join(APP, bin), version };
 }
 
-/** The caller's environment less anything CPG_ (a stray one proves nothing), and no download of ty. */
+/** The caller's environment less anything CPG_ (a stray one proves nothing), and no ty: not the machine's either. */
 function cleanEnv(): Record<string, string> {
-  const env: Record<string, string> = { CPG_TY_DOWNLOAD: 'off' };
+  const env: Record<string, string> = { CPG_TY: '/nowhere/ty' };
   for (const [k, v] of Object.entries(process.env))
     if (v !== undefined && !k.startsWith('CPG_')) env[k] = v;
   return env;
@@ -61,7 +61,7 @@ function cleanEnv(): Record<string, string> {
 
 /** The real ty: CI has it (loop 15 decision 677, D7) and fails here without it; a laptop may skip. */
 const TY = process.env['CPG_TY'] ?? '';
-const withTy = it.skipIf(TY === '' && process.env['CI'] === undefined);
+const NO_TY = TY === '' && process.env['CI'] === undefined;
 
 /** A temp workspace under its own `.git`: a fixture's `ws/` copied in, else `files`. */
 async function workspace(
@@ -1056,7 +1056,7 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
     SPAWNED_MS,
   );
 
-  withTy(
+  it.skipIf(NO_TY)(
     "answers the get_all_items calls by their receivers' declared types (ty, on by default; skipped when CPG_TY is not set)",
     async () => {
       const ws = await workspace({}, 'python-layered');
@@ -1088,7 +1088,7 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
     SPAWNED_MS,
   );
 
-  withTy(
+  it.skipIf(NO_TY)(
     'lists every call of python-layered main across pages, each with the engine’s answer (skipped when CPG_TY is not set)',
     async () => {
       const ws = await workspace({}, 'python-layered');

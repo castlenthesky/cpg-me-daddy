@@ -58,7 +58,7 @@ async function verify(
 ): Promise<{ code: number | null; err: string; health: string }> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('CPG_')) delete env[name];
-  env['CPG_TY_DOWNLOAD'] = 'off';
+  env['CPG_TY'] = '/nowhere/ty'; // no download, and no ty of the machine's
   Object.assign(env, extra);
   const proc = spawn(process.execPath, [await binPath(), 'verify', '--format=json', root], {
     cwd: root,
