@@ -13,6 +13,12 @@ Link categories per project, projected from graded samples onto bucket populatio
   differ        both link, different targets (`agree-not-first` + `disagree`)
   cpg_only      only cpg links; split true / false by cpg's graded verdicts
   joern_only    only Joern links; split true / partial / false by Joern's graded verdicts
+Memory: `cpg_rss_mb` and `joern_rss_mb` (projects.csv), `cpg_peak_rss_mb` and `joern_peak_rss_mb` (runs.csv)
+are the figures the page shows. What each one counts is said beside it, in `*_memory_counts`:
+  all processes     the most all the tool's processes held at once (tree-mem.py; every run since it)
+  largest process   GNU time's figure, all that an older run measured; also for Joern files reused from one
+  mixed             (runs.csv) some projects have the one, some the other
+Two figures compare only when they count the same. `*_largest_process_mb` is there in every row.
 A bucket with a population but no graded samples is left out of the true/false split and
 counted in `*_unknown`.
 """
@@ -46,6 +52,14 @@ def shares(b, tool, keys):
     n = sum(counts.values())
     return {k: (v / n if n else None) for k, v in counts.items()}
 
+ALL, ONE = 'all processes', 'largest process'
+
+def memory(p, tool, column):
+    """One tool's memory columns of a project row: the whole tree where the run measured it."""
+    tree, one = p.get(f'{column}PeakTreeMB'), num(p[f'{column}MaxRssMB'])
+    return {f'{tool}_rss_mb': num(tree) if tree else one, f'{tool}_memory_counts': ALL if tree else ONE,
+            f'{tool}_largest_process_mb': one}
+
 LANG = {'pythonsrc': 'Python', 'jssrc': 'JS/TS'}
 proj_rows = []
 for p in projects:
@@ -55,9 +69,10 @@ for p in projects:
     row = {
         'run': run, 'project': name, 'language': LANG.get(p['language'], p['language']),
         'commit': p['commit'], 'files': int(num(p['filesBoth'])),
-        'cpg_wall_s': num(p['cpgWallS']), 'cpg_cpu_s': num(p['cpgCpuS']), 'cpg_rss_mb': num(p['cpgMaxRssMB']),
+        'cpg_wall_s': num(p['cpgWallS']), 'cpg_cpu_s': num(p['cpgCpuS']),
+        **memory(p, 'cpg', 'cpg'),
         'joern_wall_s': num(p['joernParseWallS']), 'joern_cpu_s': num(p['joernParseCpuS']),
-        'joern_rss_mb': num(p['joernParseMaxRssMB']), 'joern_export_wall_s': num(p['joernExportWallS']),
+        **memory(p, 'joern', 'joernParse'), 'joern_export_wall_s': num(p['joernExportWallS']),
         'cpg_functions': int(num(p['methodsCpg'])), 'joern_functions': int(num(p['methodsJoern'])),
         'matched_functions': int(num(p['methodsMatched'])),
         'cpg_types': int(num(p['typesCpg'])), 'joern_types': int(num(p['typesJoern'])),
@@ -148,6 +163,10 @@ known = sum(num(r['parity']) + max(num(r['differ_cpg_true']), num(r['differ_joer
 cpg_found = sum(num(r['parity']) + num(r['differ_cpg_true']) + num(r['cpg_only_true']) for r in proj_rows)
 joern_found = sum(num(r['parity']) + num(r['differ_joern_true']) + num(r['joern_only_true']) for r in proj_rows)
 ov = audit['overall']
+def counts(tool):
+    kinds = {r[f'{tool}_memory_counts'] for r in proj_rows}
+    return kinds.pop() if len(kinds) == 1 else 'mixed'
+
 runs_row = {
     'run': run, 'cpg_commit': projects[0]['cpgCommit'], 'joern_version': projects[0]['joernVersion'],
     'projects': len(proj_rows), 'graded_samples': len(graded),
@@ -161,6 +180,7 @@ runs_row = {
     'cpg_cpu_s': round(S('cpg_cpu_s'), 1), 'joern_cpu_s': round(S('joern_cpu_s'), 1),
     'cpg_peak_rss_mb': max(num(r['cpg_rss_mb']) for r in proj_rows),
     'joern_peak_rss_mb': max(num(r['joern_rss_mb']) for r in proj_rows),
+    'cpg_memory_counts': counts('cpg'), 'joern_memory_counts': counts('joern'),
     'audit_winner_kappa': ov['winner']['kappa'],
     'wins_cpg': int(S('wins_cpg')), 'wins_joern': int(S('wins_joern')),
     'wins_both': int(S('wins_both')), 'wins_neither': int(S('wins_neither')),
@@ -276,6 +296,14 @@ def merge_write(name, rows):
     if os.path.exists(path):
         with open(path, newline='') as f:
             keep = [r for r in csv.DictReader(f) if r.get('run') != run]
+    # A row from before `*_memory_counts` has GNU time's figure: it was the only one then.
+    for r in keep:
+        for tool in ('cpg', 'joern'):
+            for shown in (f'{tool}_rss_mb', f'{tool}_peak_rss_mb'):
+                if shown in r and not r.get(f'{tool}_memory_counts'):
+                    r[f'{tool}_memory_counts'] = ONE
+                    if shown == f'{tool}_rss_mb':
+                        r[f'{tool}_largest_process_mb'] = r[shown]
     allrows = keep + rows
     cols = list(dict.fromkeys(k for r in allrows for k in r))
     with open(path, 'w', newline='') as f:

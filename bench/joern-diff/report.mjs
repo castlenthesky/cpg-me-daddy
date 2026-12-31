@@ -60,6 +60,11 @@ const fmt = (n, d = 0) =>
     : Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
 const pct = (p) => (p === null || p === undefined || p === '' ? '–' : `${Math.round(p * 100)}%`);
 const ci = (p, lo, hi) => (p === null ? '–' : `${pct(p)} (${pct(lo)}–${pct(hi)})`);
+/** The memory of a step: all its processes, which a run from before tree-mem.py did not measure. */
+const treeMB = (step) => (step.mem ? `${fmt(step.mem.peakMB)} MB` : 'not measured');
+/** The one figure of a corpus row: all processes, else the largest one, and that is said. */
+const memoryMB = (step) =>
+  step.mem ? treeMB(step) : `${fmt(step.time?.maxRssMB)} MB (largest process)`;
 const table = (head, rows) =>
   [
     `| ${head.join(' | ')} |`,
@@ -145,16 +150,29 @@ for (const p of stats.projects) {
     '## Cost',
     '',
     table(
-      ['', 'wall', 'CPU', 'peak RSS'],
+      ['', 'wall', 'CPU', 'peak memory, all processes', 'largest process'],
       [
         [
           'cpg analyze',
           `${fmt(p.cpgWallS, 1)} s`,
           `${fmt(p.cpgCpuS, 1)} s`,
+          treeMB(run.cpg),
           `${fmt(p.cpgMaxRssMB)} MB`,
         ],
-        ['Joern parse', `${fmt(jp.wallS, 1)} s`, `${fmt(jp.cpuS, 1)} s`, `${fmt(jp.maxRssMB)} MB`],
-        ['Joern export', `${fmt(je.wallS, 1)} s`, `${fmt(je.cpuS, 1)} s`, `${fmt(je.maxRssMB)} MB`],
+        [
+          'Joern parse',
+          `${fmt(jp.wallS, 1)} s`,
+          `${fmt(jp.cpuS, 1)} s`,
+          treeMB(run.joern.parse),
+          `${fmt(jp.maxRssMB)} MB`,
+        ],
+        [
+          'Joern export',
+          `${fmt(je.wallS, 1)} s`,
+          `${fmt(je.cpuS, 1)} s`,
+          treeMB(run.joern.export),
+          `${fmt(je.maxRssMB)} MB`,
+        ],
       ],
     ),
     '',
@@ -268,20 +286,20 @@ const corpus = [
       'lang',
       'files',
       'cpg wall',
-      'cpg RSS',
+      'cpg memory',
       'Joern parse wall',
       'Joern parse CPU',
-      'Joern RSS',
+      'Joern memory',
     ],
     corpusRows.map(({ p, run }) => [
       p.project,
       run.language,
       fmt(p.filesBoth),
       `${fmt(p.cpgWallS, 1)} s`,
-      `${fmt(p.cpgMaxRssMB)} MB`,
+      memoryMB(run.cpg),
       `${fmt(run.joern.parse.time?.wallS, 1)} s`,
       `${fmt(run.joern.parse.time?.cpuS, 1)} s`,
-      `${fmt(run.joern.parse.time?.maxRssMB)} MB`,
+      memoryMB(run.joern.parse),
     ]),
   ),
   '',
