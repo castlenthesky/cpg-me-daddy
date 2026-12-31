@@ -210,13 +210,18 @@ function parametersOf({ code, imports, lines }: Source): readonly RefSite[] {
   );
 }
 
+/** `T`, or `A as T`, of an import. */
+const IMPORTED = /^[\p{ID_Continue}]+(?:[\s\\]+as[\s\\]+[\p{ID_Continue}]+)?/u;
 const TAKES_PARAMETERS = /\b(?:Generic|Protocol)[ \t]*\[/;
 
 /** The imports of `file` that give a parameter of `Generic[..]` or `Protocol[..]`, from outside `typing`. */
 export const parameterImports = (file: PythonFile, text: string): readonly RefSite[] =>
   TAKES_PARAMETERS.test(text) ? parametersOf(sourceOf(text, file)) : [];
 
-/** A type variable of its own for each name that ty does not know and that a class takes for a parameter. */
+/**
+ * A type variable of its own for each name that ty does not know and that a class takes for a parameter. The
+ * import binds another name: an annotation that is read late would have both values.
+ */
 function parameters(source: Source, isUnknown: (site: string) => boolean): Edit[] {
   const { code, lines, text } = source;
   if (!TAKES_PARAMETERS.test(text)) return [];
@@ -224,11 +229,14 @@ function parameters(source: Source, isUnknown: (site: string) => boolean): Edit[
   return parametersOf(source).flatMap(({ id, importBinding, position }) => {
     const at = (starts[position.row] ?? text.length) + position.column;
     const span = lines.find(({ span: [from, to] }) => from <= at && at <= to)?.span;
-    if (span === undefined || importBinding === undefined || !isUnknown(id)) return [];
-    const { local } = importBinding;
+    const { local = '' } = importBinding ?? {};
+    const named = IMPORTED.exec(code.slice(at))?.[0] ?? '';
+    if (span === undefined || local === '' || !named.endsWith(local) || !isUnknown(id)) return [];
     const variable = UNBOUND + local;
+    const past = at + named.length;
     const end = span[0] + code.slice(...span).trimEnd().length;
     return [
+      put([past - local.length, past], UNBOUND.repeat(local.length)),
       put(
         [end, end],
         `;from typing import TypeVar as ${variable};${local}=${variable}("${local}")`,
