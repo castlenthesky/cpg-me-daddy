@@ -243,6 +243,16 @@ describe('a decorator of functools over a def with no return annotation', () => 
       ['@other', '           ', '              ', 'def f(): return 1'],
     ],
     [
+      'below another, with carriage returns: they stay',
+      ['@other\r', '@lru_cache(\r', '    maxsize=1)\r', 'def f(): return 1\r'],
+      ['@other\r', '           \r', '              \r', 'def f(): return 1\r'],
+    ],
+    [
+      'below a def that has a name of its own for it',
+      ['def g(cache): cache = 1', '@cache', 'def f(): return 1'],
+      ['def g(cache): cache = 1', '+cache', 'def f(): return 1'],
+    ],
+    [
       'over an annotated def: as written',
       ['@cache', 'def f() -> int: return 1'],
       ['@cache', 'def f() -> int: return 1'],
@@ -259,6 +269,23 @@ describe('a decorator of functools over a def with no return annotation', () => 
     const again = [...HEAD, ...lines];
     expect(shownOf(again, fileOf(CACHES)).first).toEqual(again);
   });
+
+  it.each([
+    ['binds the name', ['def g():', '    cache = other', '    @cache', '    def f(): return 1']],
+    ['has a parameter of it', ['def g(cache):', '    @cache', '    def f(): return 1']],
+  ])('a def around it %s: as written', (_, inner) => {
+    const lines = [...HEAD, ...inner];
+    expect(shownOf(lines, fileOf(CACHES)).first).toEqual(lines);
+  });
+
+  it('a `functools` of the package itself is another module: as written', () => {
+    const lines = ['from .functools import cache', '@cache', 'def f(): return 1'];
+    const own: RefSite = {
+      ...importAt(0, 23, 'functools', 'cache'),
+      importBinding: { module: 'functools', relativeDepth: 1, imported: 'cache', local: 'cache' },
+    };
+    expect(shownOf(lines, fileOf([own])).first).toEqual(lines);
+  });
 });
 
 const at = (filePath: typeof M, row: number, column = 6) => ({
@@ -272,6 +299,7 @@ describe('a comparison of a method that a class gives with one of the same name'
     ['if type(self).m is not Base.m: pass', 'if type(self).m @      Base.m: pass'],
     ['if self.__class__.m == a.Base.m: pass', 'if self.__class__.m @  a.Base.m: pass'],
     ['if cls.m != Base.m: pass', 'if cls.m @  Base.m: pass'],
+    ['if type(self).m is cls.m: pass', 'if type(self).m @  cls.m: pass'],
     ['if Base.m is type(x).m: pass', 'if Base.m @  type(x).m: pass'],
     ['if type(self.f()[0](1)).m is Base.m: pass', 'if type(self.f()[0](1)).m @  Base.m: pass'],
     ['if x.m.__func__ is Base.m: pass', 'if x.m.__func__ @  Base.m: pass'],
@@ -324,6 +352,11 @@ describe('`x: T = None`, then `x is None`', () => {
       'the body on the line of the def',
       ['def f(x: int = None): return 1 if x is None else 2'],
       ['def f(x: int = None): return 1 if x @  None else 2'],
+    ],
+    [
+      'a comma in the type',
+      ['def f(x: dict[str, int] = None): return x is None'],
+      ['def f(x: dict[str, int] = None): return x @  None'],
     ],
     [
       'carriage returns, and an empty line in the body',
@@ -467,6 +500,22 @@ describe('`self.N = v`, N an inherited property with a setter', () => {
     expect(shownOf(LINES, file, facts, OTHERS).first).toEqual(LINES);
   });
 
+  it('the first of two bases binds the name: as written', () => {
+    const lines = ['class A(Plain, Base):', LINES[1] ?? '', 'class Plain: ptr = None'];
+    const file = fileOf(
+      [],
+      classAt('A', 0, { writes: ['ptr'], ...baseOf('plain', 'base') }),
+      classAt('Plain', 2, { members: [field('ptr')] }),
+    );
+    const facts: Partial<TextFacts> = {
+      answerOf: (_, site) => ({
+        isUnknown: false,
+        places: [site === 'plain' ? at(M, 2) : at(BASE, 0)],
+      }),
+    };
+    expect(shownOf(lines, file, facts, OTHERS).first).toEqual(lines);
+  });
+
   it('a class in between binds the name: as written', () => {
     const lines = [...LINES, 'class Mid(Base): ptr = None'];
     const file = fileOf(
@@ -559,6 +608,11 @@ describe('what the files say of names of the whole workspace', () => {
       ].join('\n'),
     );
     expect([...written].toSorted()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+  });
+
+  it('the same with carriage returns', () => {
+    const { written } = namesIn('del new.a\r\nnew.b = 1\r\ndel self.no, new.c\r\n');
+    expect([...written].toSorted()).toEqual(['a', 'b', 'c']);
   });
 });
 
@@ -721,6 +775,34 @@ describe('a name in an annotation that a member of the class has too', () => {
   ])('the member is %s: as written', (_, member, entry) => {
     const lines = ['class V: pass', 'class E:', member, '    def a(self) -> "V": ...'];
     const file = fileOf([], classAt('V', 0), classAt('E', 1, { members: [entry, def('a')] }));
+    expect(shownOf(lines, file).first).toEqual(lines);
+  });
+
+  it('the member is a def and a value too: as written', () => {
+    const lines = [
+      'class V: pass',
+      'class E:',
+      '    def V(self): ...',
+      '    V = make()',
+      '    def a(self) -> "V": ...',
+    ];
+    const members = [def('V'), field('V'), def('a')];
+    const file = fileOf([], classAt('V', 0), classAt('E', 1, { members }));
+    expect(shownOf(lines, file).first).toEqual(lines);
+  });
+
+  it('what stands after `try:`, `else:` or `finally:` is no annotation', () => {
+    const lines = [
+      LINES[0] ?? '',
+      'def go(): ...',
+      'class D:',
+      '    def go(): ...',
+      '    try: go()',
+      '    except E: pass',
+      '    else: go()',
+      '    finally: go()',
+    ];
+    const file = fileOf([FUTURE], classAt('D', 2, { members: [def('go')] }));
     expect(shownOf(lines, file).first).toEqual(lines);
   });
 
