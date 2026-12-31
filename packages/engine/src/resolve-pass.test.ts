@@ -1176,7 +1176,8 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
   });
 
   // Review r2-2, r2-3: a target nothing holds is noted too; a module follows the target or definition.
-  it('the queries the answers make are noted in answer order: hasSymbol of a target, else symbolAt; then isIndexed of a module', async () => {
+  // Loop 15 decision 736: before that, the chain weighs a resolved target by the fallbacks of its file.
+  it('the queries the answers make are noted in answer order: the fallbacks of a target`s file; hasSymbol of a target, else symbolAt; then isIndexed of a module', async () => {
     const files = await extract({
       'a.py': 'def f():\n    pass\n',
       'b.py': 'from a import f\nfrom a import g\nimport c\n',
@@ -1210,6 +1211,7 @@ describe('runResolvePass: the reads it records (U7.1.1, step 4)', () => {
             : unresolved(ref, 'fake', 'no-definition');
     const outcome = resolved(await pass(files, { createLinks: () => [fake({ answer })] }));
     expect([...(outcome.reads?.get(wp('b.py'))?.values() ?? [])]).toEqual<LookupQuery[]>([
+      { method: 'importFallbacks', path: wp('x.py') },
       { method: 'hasSymbol', fqn: '`x.py`/f().' },
       { method: 'isIndexed', path: wp('a.py') },
       { method: 'symbolAt', path: wp('a.py'), row: 4, column: 4 },

@@ -2,7 +2,7 @@
 // its module-level names, its import bindings and its `__all__`. createDefinitionLookup's doc comment
 // (lookup.ts) is the specification.
 import type { ExtractedFile, NodeElement } from '@cpg/extract';
-import { makeSymbolFqn, typeNameIn } from '@cpg/model';
+import { makeSymbolFqn, typeNameIn, type SourceRange } from '@cpg/model';
 import type { LookupImportBinding } from './contract';
 
 export interface FileDefinitions {
@@ -11,11 +11,18 @@ export interface FileDefinitions {
   readonly named: ReadonlyMap<string, { readonly fqn: string; readonly exported?: boolean }>;
   readonly namedSymbols: ReadonlyMap<string, readonly string[]>;
   readonly fallbackNamed: ReadonlyMap<string, string>;
+  readonly importFallbacks: readonly ImportFallbackSymbol[];
   readonly importBindings: readonly LookupImportBinding[];
   readonly dunderAll: readonly string[] | null | undefined;
   readonly exactDunderAll: readonly string[] | undefined;
   /** The fqns of the fields whose value is a function written there. */
   readonly functionFields: ReadonlySet<string>;
+}
+
+/** A def or class that stands in for an import that failed, and its statement's place. */
+export interface ImportFallbackSymbol {
+  readonly fqn: string;
+  readonly range: SourceRange;
 }
 
 export const pointKey = (row: number, column: number): string => `${String(row)}:${String(column)}`;
@@ -190,6 +197,8 @@ export function fileDefinitions(file: ExtractedFile): FileDefinitions {
   return {
     points: pointsOf(file, roles),
     ...namesOf(moduleDefinersOf(file, roles), plainImports),
+    // SEAT: no fallback is read yet.
+    importFallbacks: [],
     importBindings: imports
       .filter(({ binding, isFallback }) => !(isFallback && plainImports.has(binding.local)))
       .map(({ binding }) => binding),

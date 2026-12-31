@@ -29,6 +29,7 @@ export type LookupQuery =
         | 'dunderAll'
         | 'moduleExports'
         | 'exactDunderAll'
+        | 'importFallbacks'
         | 'pythonClasses';
       readonly path: WorkspacePath;
     }
@@ -91,7 +92,7 @@ export function queryKey(query: LookupQuery): string {
     case 'fallbackNamed':
       return JSON.stringify([query.method, query.path, query.name]);
     default:
-      // isIndexed, importBindings, dunderAll, moduleExports, exactDunderAll, pythonClasses.
+      // isIndexed, importBindings, dunderAll, moduleExports, exactDunderAll, importFallbacks, pythonClasses.
       return JSON.stringify([query.method, query.path]);
   }
 }
@@ -103,7 +104,7 @@ const answerText = (value: unknown): string =>
 /**
  * What `lookup` answers to `query`, as text: `JSON.stringify` of the member's return value, or
  * `'undefined'` when that is undefined (JSON.stringify gives no text for it). An optional member
- * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed,
+ * `lookup` does not have (moduleExports, definerExported, symbolsNamed, fallbackNamed, importFallbacks,
  * exactDunderAll, typeMembers, declaredReturns, typeBases, augmented, pythonClasses,
  * pythonSubclassCandidates, pythonAliases) answers undefined. So two
  * answers are the same exactly when their JSON is.
@@ -137,6 +138,8 @@ export function askLookup(lookup: DefinitionLookup, query: LookupQuery): string 
       return answerText(lookup.symbolsNamed?.(query.path, query.name));
     case 'fallbackNamed':
       return answerText(lookup.fallbackNamed?.(query.path, query.name));
+    case 'importFallbacks':
+      throw new Error('SEAT: askLookup of importFallbacks');
     case 'isIndexed':
       return answerText(lookup.isIndexed(query.path));
     case 'importBindings':
@@ -163,7 +166,7 @@ interface Recording {
 /**
  * Records the queries the links make while the resolve pass resolves one file at a time.
  * - `lookup` answers every member exactly as `inner` does (the very values `inner` returns), and has
- *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll`,
+ *   `moduleExports`, `definerExported`, `symbolsNamed`, `fallbackNamed`, `exactDunderAll`, `importFallbacks`,
  *   `typeMembers` (BMO-229 R1a), `declaredReturns` (BMO-229 R1c), `typeBases` (BMO-229 R1f), `augmented` (BMO-237), `pythonClasses` (BMO-244 part 1), `pythonSubclassCandidates` and `pythonAliases` (BMO-244 part 2) exactly when `inner` has them. Each call is first given to `note` as its LookupQuery.
  * - `begin(path, own)` starts recording for the file `path`; `own` is the fqns of that file's own
  *   `symbols`. A `begin` while recording drops what was recorded and starts again.

@@ -1,5 +1,6 @@
 // REAL (U6c.1a): the shared status rank and the one spelling of "couldn't answer".
 import type {
+  DefinitionLookup,
   RefSite,
   Resolution,
   ResolutionReason,
@@ -55,4 +56,18 @@ export function ambiguous(
     resolvedBy,
     confidence: 0.5,
   };
+}
+
+/**
+ * SEAT. `answer`, `ambiguous` when it is certain of what may not be there (loop 15 decision 736): a target
+ * that is an import's fallback (DefinitionLookup.importFallbacks), or a member of one, runs only where the
+ * import fails, and that depends on the machine. What stands in the fallback itself runs only then too, so
+ * there the answer stays certain. A fallback variable is no such target.
+ */
+export function weighFallback(
+  _ref: RefSite,
+  _answer: Resolution,
+  _definitions: DefinitionLookup,
+): Resolution {
+  throw new Error('SEAT: weighFallback');
 }

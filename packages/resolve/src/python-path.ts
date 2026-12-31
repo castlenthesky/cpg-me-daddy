@@ -27,6 +27,13 @@ import { answerOfUse, asCall } from './uses';
 const MAX_REEXPORT_HOPS = 5;
 
 /**
+ * SEAT (nothing reads it yet). The name of the module that Python was started with. Which file that is, the
+ * source does not say: a script, a tool of a library, or a package's `__main__.py` under `python -m` (loop
+ * 15 decision 736).
+ */
+export const STARTED_MODULE = '__main__';
+
+/**
  * The public modules of CPython 3.12's standard library: `python3.12 -I -c "import sys;
  * print(' '.join(sorted(x for x in sys.stdlib_module_names if not x.startswith('_'))))"` (212 names).
  */
