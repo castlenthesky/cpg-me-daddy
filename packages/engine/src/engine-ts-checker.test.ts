@@ -649,7 +649,7 @@ describe('watch with fill: per-save passes keep the shipped chain (decision 542)
     const row = await health(w, root);
     expect(row.state).toBe('pass');
     expect(row.detail).toMatch(
-      /; checker ts-checker on, 1 file\(s\) hold ts-path answers until the next index: t\.ts$/,
+      /^1 file\(s\) hold no answers of the checker ts-checker: t\.ts; .*; checker ts-checker on$/,
     );
   });
 
@@ -659,7 +659,7 @@ describe('watch with fill: per-save passes keep the shipped chain (decision 542)
     await w.save({ 'u.ts': `${WS['u.ts']}// saved\n` });
     await w.save({ 't.ts': `${WS['t.ts']}// saved\n` });
     expect((await health(w, root)).detail).toMatch(
-      /; checker ts-checker on, 2 file\(s\) hold ts-path answers until the next index: t\.ts, u\.ts$/,
+      /^2 file\(s\) hold no answers of the checker ts-checker: t\.ts, u\.ts; .*; checker ts-checker on$/,
     );
   });
 

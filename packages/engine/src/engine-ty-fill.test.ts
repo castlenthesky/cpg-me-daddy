@@ -666,8 +666,8 @@ async function watching(root: string, deps: Partial<EngineDeps>, config: Partial
 }
 
 const ON_PART = '; checker ty on';
-const heldPart = (paths: readonly string[]) =>
-  `${ON_PART}, ${String(paths.length)} file(s) hold python-path answers until the next index: ${paths.join(', ')}`;
+const namedPart = (paths: readonly string[]) =>
+  `${String(paths.length)} file(s) hold no answers of the checker ty: ${paths.join(', ')}; `;
 
 describe('watch with fill: per-save passes keep the shipped chain (decisions 301 and 323)', () => {
   it("the initial batch runs the checker last; a save does not ask it, and the saved file's answers are named", async () => {
@@ -679,13 +679,11 @@ describe('watch with fill: per-save passes keep the shipped chain (decisions 301
     const askedBefore = s.asked.length;
     await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
     expect([s.made.length, s.asked.length - askedBefore, s.located]).toEqual([1, 0, 1]);
-    // a.py's k.m() loses its checker edge until the next index; b.py keeps its held answers.
-    expect(await resolveEdges(w.memory)).toEqual(
-      WITH_CHECKER.filter((e) => e !== `CALLS file:a.py:CALL:run:0 -> ${KM}`),
-    );
+    // Both lose the checker's edges until the next index: a.py is saved, and b.py imports it (C-WATCH INV-36).
+    expect(await resolveEdges(w.memory)).toEqual(SHIPPED);
     const row = await health(w, root);
     expect(row.state).toBe('pass');
-    expect(row.detail?.endsWith(heldPart(['a.py']))).toBe(true);
+    expect(row.detail?.startsWith(namedPart(['a.py', 'b.py']))).toBe(true);
   });
 
   it('a cascade file the save resolved again without the checker is named too', async () => {
@@ -700,7 +698,7 @@ describe('watch with fill: per-save passes keep the shipped chain (decisions 301
       'CALLS file:t.ts:CALL:$root:0 -> `t.ts`/g().',
       'IMPORTS file:b.py:IMPORT:$root:0 -> `a.py`/K#',
     ]);
-    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py', 'b.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['a.py', 'b.py']))).toBe(true);
   });
 
   it('a TypeScript save is never named: the checker never answers TypeScript', async () => {
@@ -716,7 +714,7 @@ describe('watch with fill: per-save passes keep the shipped chain (decisions 301
     const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), FILL);
     await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
     await w.save({ 'a.py': `${WS['a.py']}\n# saved again\n` });
-    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['a.py', 'b.py']))).toBe(true);
   });
 
   // Round two (review A11): a file a watch creates holds python-path's answers too.
@@ -725,19 +723,21 @@ describe('watch with fill: per-save passes keep the shipped chain (decisions 301
     const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), FILL);
     await w.save({ 'd.py': 'def d():\n    pass\n' }, 'created');
     expect((await w.memory.readAll()).nodes.some((n) => n.id === '`d.py`/d().')).toBe(true);
-    expect((await health(w, root)).detail?.endsWith(heldPart(['d.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['d.py']))).toBe(true);
   });
 
   it('names accumulate over saves; a deleted file leaves the list', async () => {
     const root = await tree({ ...WS, 'c.py': 'def h():\n    pass\n' });
     const w = await watching(root, checkerDeps(spy(), { answer: answerKm }), FILL);
     await w.save({ 'c.py': 'def h():\n    return 2\n' });
-    expect((await health(w, root)).detail?.endsWith(heldPart(['c.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['c.py']))).toBe(true);
     await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
-    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py', 'c.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['a.py', 'b.py', 'c.py']))).toBe(
+      true,
+    );
     await w.remove('c.py');
     expect((await w.memory.readAll()).nodes.some((n) => n.data?.['path'] === 'c.py')).toBe(false);
-    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['a.py', 'b.py']))).toBe(true);
   });
 
   it('with the switch off a save says nothing of the checker', async () => {
@@ -768,7 +768,7 @@ describe('watch with fill: per-save passes keep the shipped chain (decisions 301
     const deps = checkerDeps(s, { answer: answerKm });
     const w = await watching(root, deps, FILL);
     await w.save({ 'a.py': `${WS['a.py']}\n# saved\n` });
-    expect((await health(w, root)).detail?.endsWith(heldPart(['a.py']))).toBe(true);
+    expect((await health(w, root)).detail?.startsWith(namedPart(['a.py', 'b.py']))).toBe(true);
     w.controller.abort();
     await Promise.all(running.splice(0));
     const again = await indexed(root, w, FILL);

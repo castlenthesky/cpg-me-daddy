@@ -906,26 +906,40 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
           'pass',
           0,
           [],
-          `${body(0)}; checker ty on, 3 file(s) hold python-path answers until the next index: a.py, src/B.py, src/b.py`,
+          `3 file(s) hold no answers of the checker ty: a.py, src/B.py, src/b.py; ${body(0)}; checker ty on`,
         ),
       );
     });
 
+    it('more than 20 files: the count is of all, the first 20 are listed (loop 15 decision 773)', () => {
+      const all = Array.from({ length: 21 }, (_, i) => `f${String(i).padStart(2, '0')}.py`);
+      const first = all.slice(0, 20);
+      const details = [all.toReversed(), first].map(
+        (withoutChecker) =>
+          resolutionHealth(ran(summary(), 6, { state: 'on', withoutChecker }), 6, 9).detail,
+      );
+      expect(details).toEqual([
+        `21 file(s) hold no answers of the checker ty: ${first.join(', ')}, ...; ${body(0)}; checker ty on`,
+        `20 file(s) hold no answers of the checker ty: ${first.join(', ')}; ${body(0)}; checker ty on`,
+      ]);
+    });
+
     it('the checker part is part of the body in the stale and fail details too', () => {
       const on: CheckerRecord = { state: 'on', withoutChecker: ['a.py'] };
-      const part = '; checker ty on, 1 file(s) hold python-path answers until the next index: a.py';
+      const named = '1 file(s) hold no answers of the checker ty: a.py; ';
+      const part = '; checker ty on';
       expect(resolutionHealth(ran(summary(), 4, on), 6, 9).detail).toBe(
-        `resolve pass through write seq 4 lags the store's write seq 6; ${body(0)}${part}`,
+        `resolve pass through write seq 4 lags the store's write seq 6; ${named}${body(0)}${part}`,
       );
       expect(resolutionHealth(ran(summary(), 6, on), 6, 9, ['a.py']).detail).toBe(
-        `1 file(s) stale until the drain resolves them; ${body(0)}${part}`,
+        `1 file(s) stale until the drain resolves them; ${named}${body(0)}${part}`,
       );
       const degraded = summary(
         { degradedBatches: 1 },
         { degradedFiles: [wpath('a.py')], timedOutSites: 3 },
       );
       expect(resolutionHealth(ran(degraded, 6, on), 6, 9)).toStrictEqual(
-        health('fail', 1, ['a.py'], `${body(1, 'ready', 3)}${part}`),
+        health('fail', 1, ['a.py'], `${named}${body(1, 'ready', 3)}${part}`),
       );
     });
   });

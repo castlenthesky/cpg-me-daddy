@@ -37,6 +37,11 @@ export interface SourceStatus {
   readonly updatedAt: number | null;
   /** Why the state is `error`, else null. */
   readonly error: string | null;
+  /**
+   * How many files hold no answers of a type checker, as the watch last said (C-WATCH INV-36); absent when it
+   * said none, and with falkor, where no watch runs here. SEAT (sprint 15K-1): never set yet.
+   */
+  readonly filesWithoutChecker?: number;
 }
 
 export interface GraphSource {

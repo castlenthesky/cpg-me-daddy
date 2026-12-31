@@ -86,6 +86,11 @@ export type WatchEvent =
        * with it, and the first batch's first delta is 1.
        */
       readonly graphSeq: number;
+      /**
+       * How many files resolution-health names as without a type checker's answers (C-WATCH INV-36);
+       * absent when no checker is on. SEAT (sprint 15K-1): never set yet.
+       */
+      readonly filesWithoutChecker?: number;
     }
   | {
       readonly kind: 'batch';
@@ -132,6 +137,8 @@ export type WatchEvent =
       readonly deltas: readonly GraphDelta[];
       /** The graph seq after this batch: its last delta's (decision 82). */
       readonly graphSeq: number;
+      /** As ready's, after this batch. SEAT (sprint 15K-1): never set yet. */
+      readonly filesWithoutChecker?: number;
     }
   | {
       readonly kind: 'warning';

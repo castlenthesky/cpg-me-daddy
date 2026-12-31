@@ -112,6 +112,8 @@ describe('graph_status', () => {
         damaged_files: { total: 0, truncated: false, files: [] },
         // Loop 13 decision 630: no FILE holds an unextracted list.
         unextracted: [],
+        // Loop 15 decision 773: the watch said nothing of a checker.
+        files_without_checker_answers: null,
         packages: { first_party: [], external: 0, coupling: [] },
       },
     });
@@ -172,6 +174,15 @@ describe('graph_status', () => {
     expect(env.partial).toBe(true);
     expect(env.result).toMatchObject({ updated_at: null, counts: { nodes: 6, edges: 4 } });
   });
+
+  it.each([0, 4])(
+    'says that %i files hold no answers of a type checker (decision 773)',
+    async (n) => {
+      const status = { ...READY, filesWithoutChecker: n };
+      const env = await graphStatus(source(status, () => Promise.resolve(PAYLOAD)));
+      expect(env.result).toMatchObject({ files_without_checker_answers: n });
+    },
+  );
 
   it('reports updatedAt 0 as the epoch, not null', async () => {
     const env = await graphStatus(

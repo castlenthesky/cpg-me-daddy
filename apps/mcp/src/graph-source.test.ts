@@ -333,6 +333,22 @@ describe('attachGraph: memory', () => {
     expect(h.lines.some((l) => l.includes('indexing'))).toBe(true);
   });
 
+  it("keeps the watch's last word on the files without a checker's answers (decision 773)", async () => {
+    const h = await attach();
+    await indexing(h);
+    const said: (number | undefined)[] = [h.source.status().filesWithoutChecker];
+    const events = [
+      { ...READY_EVENT, filesWithoutChecker: 0 },
+      { ...batchEvent(1), filesWithoutChecker: 3 },
+      { ...batchEvent(2), filesWithoutChecker: 2 },
+    ];
+    for (const event of events) {
+      h.fake.watch().emit(event);
+      said.push(h.source.status().filesWithoutChecker);
+    }
+    expect(said).toEqual([undefined, 0, 3, 2]);
+  });
+
   it('reads once per generation and again after a batch', async () => {
     const h = await attach();
     await indexing(h);
