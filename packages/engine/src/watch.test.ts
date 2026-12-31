@@ -3320,7 +3320,7 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
     ]);
   });
 
-  it('a write between the digest and the read: the nodes keep the batch revision, and the next batch heals them (INV-26)', async () => {
+  it('a write between the digest and the read: the nodes have the revision of the bytes read, and the next batch keeps them (INV-26)', async () => {
     const root = await tree({ 'a.py': '# a = 1\n' });
     const v1 = '# a = 1\n# b = 2\n';
     const v2 = '# a = 1\n# b = 2\n# c = 3\n';
@@ -3343,8 +3343,8 @@ describe('the code tier on save (decision 102; BMO-43)', () => {
       const node = (await run.memory.store.readAll()).nodes.find((n) => n.id === mod('a.py'));
       return [node?.data?.['revision_id'], node?.data?.['range']];
     };
-    // the bytes read are v2's (four lines), the revision is the session's digest of v1
-    expect(await moduleOf()).toEqual([sha256(v1), '1:0-4:0']);
+    // The bytes read are v2's (four lines), and so is their hash; the session digested v1 (loop 15 decision 711).
+    expect(await moduleOf()).toEqual([sha256(v2), '1:0-4:0']);
     await batchAfter(run, 2, raw(root, 'changed', 'a.py', 5200));
     expect(await moduleOf()).toEqual([sha256(v2), '1:0-4:0']);
     const file = (await run.memory.store.readAll()).nodes.find((n) => n.id === fileId('a.py'));
