@@ -227,6 +227,16 @@ describe('basesToCut: which bases the second look leaves out', () => {
       { A: [0, 1, 2] },
     ],
     [
+      'a call after an open base goes too: C, Base, U, and what the call gave',
+      'Base(U); C(Base, call()); D(call(), Base)',
+      { Base: [0], C: [1], D: [0, 1] },
+    ],
+    [
+      'a call goes when a base after it leads to what the call may give: B, call(), Kid, Late',
+      'Late(); Kid(Late); One(); O(U); B(call(), Kid); C(call(), One); D(Kid, call(), Late); E(call(), One, Late)',
+      { O: [0], B: [0, 1], C: [1], D: [0, 1, 2], E: [0, 1, 2] },
+    ],
+    [
       'a class of the library before one of the workspace: A, Err, U, Lib, Late when U is a Lib',
       'Late(); Err(Lib, Late); A(Err, U)',
       { A: [0, 1] },
@@ -252,10 +262,14 @@ describe('basesToCut: which bases the second look leaves out', () => {
   it('in 4,000 random class trees, what is left is how Python’s order starts', () => {
     let state = 15;
     const draw = (n: number): number => {
-      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return Math.floor((state / 2_147_483_648) * n);
+      // mulberry32
+      state = (state + 0x6d_2b_79_f5) | 0;
+      let bits = Math.imul(state ^ (state >>> 15), 1 | state);
+      bits = (bits + Math.imul(bits ^ (bits >>> 7), 61 | bits)) ^ bits;
+      return Math.floor((((bits ^ (bits >>> 14)) >>> 0) / 4_294_967_296) * n);
     };
     const wrong: unknown[] = [];
+    const sources = new Set<string>();
     let known = 0;
     for (let t = 0; t < 4000; t += 1) {
       const python = new Map<string, readonly string[]>([['U0', ['U0']]]);
@@ -274,6 +288,7 @@ describe('basesToCut: which bases the second look leaves out', () => {
         python.set(`C${String(i)}`, order);
       }
       const source = `m.py: ${[...tree].map(([name, bases]) => `${name}(${bases.join(', ')})`).join('; ')}`;
+      sources.add(source);
       const cuts = cutsOf([source], { U0: UNKNOWN, U1: UNKNOWN, U2: UNKNOWN });
       const second = new Map<string, readonly string[]>();
       for (const [name, bases] of tree) {
@@ -287,6 +302,7 @@ describe('basesToCut: which bases the second look leaves out', () => {
       }
     }
     expect(wrong.slice(0, 3)).toEqual([]);
+    expect(sources.size).toBeGreaterThan(3900);
     // Leaving every base out would do that too.
     expect(known).toBeGreaterThan(20_000);
   });
