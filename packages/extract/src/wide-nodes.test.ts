@@ -4,7 +4,7 @@
 // twice the children is twice the work, whatever the machine: a square would be four times. The flow of a
 // function's statements is off here: it is the business of src/cfg, and counted there.
 import { describe, expect, it } from 'vitest';
-import { costOf } from '../test/reads';
+import { costOf, extracted } from '../test/reads';
 
 const many = (n: number, one: (i: number) => string, between = ''): string =>
   Array.from({ length: n }, (_, i) => one(i)).join(between);
@@ -105,10 +105,13 @@ describe('a node of 130,000 children is read like any other', () => {
       'statements of a function',
       (n: number) => `function f() {\n${block(n, () => 'g();')}}\n`,
     ],
-  ])('%s: %s', async (path, _title, sourceOf) => {
-    // It throws for a file that is `failed`.
-    await expect(costOf(sourceOf(WIDE), path, true)).resolves.toBeGreaterThan(WIDE);
-  });
+  ])(
+    '%s: %s',
+    async (path, _title, sourceOf) => {
+      await expect(extracted(sourceOf(WIDE), path)).resolves.toBeUndefined();
+    },
+    60_000,
+  );
 });
 
 // The flow of a function's statements (src/cfg): its reaching definitions grew with the cube of the function

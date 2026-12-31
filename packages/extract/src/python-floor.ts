@@ -182,7 +182,7 @@ function containsComment(node: SyntaxNode): boolean {
   const stack: SyntaxNode[] = [node];
   for (let n = stack.pop(); n !== undefined; n = stack.pop()) {
     if (n.type === 'comment') return true;
-    if (n.type !== 'ERROR') stack.push(...n.namedChildren);
+    if (n.type !== 'ERROR') for (const child of n.namedChildren) stack.push(child);
   }
   return false;
 }

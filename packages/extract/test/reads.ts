@@ -71,14 +71,19 @@ function counted(root: object, work: () => void): number {
   return count;
 }
 
-/** The count for extracting `source` at `path` (its extension picks the grammar), with its functions' flow or not. */
-export async function costOf(source: string, path: string, cfg: boolean): Promise<number> {
+/** Extracts `source` at `path` (its extension picks the grammar), with its functions' flow or not, in `run`. */
+async function extracting<T>(
+  source: string,
+  path: string,
+  cfg: boolean,
+  run: (root: object, extract: () => void) => T,
+): Promise<T> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const parsed = await service.parse({ key: path, text: source });
   if (!parsed.ok) throw new Error(parsed.error.message);
   const { handle } = parsed;
   try {
-    return counted(handle.root, () => {
+    return run(handle.root, () => {
       const outcome = createExtractor().extract({
         path,
         grammarId: handle.language,
@@ -94,3 +99,11 @@ export async function costOf(source: string, path: string, cfg: boolean): Promis
     handle.release();
   }
 }
+
+/** The count for extracting `source` at `path`. */
+export const costOf = (source: string, path: string, cfg: boolean): Promise<number> =>
+  extracting(source, path, cfg, counted);
+
+/** Extracts `source` at `path`, uncounted: it throws when the file is not `ok`. */
+export const extracted = (source: string, path: string): Promise<void> =>
+  extracting(source, path, true, (_root, extract) => extract());

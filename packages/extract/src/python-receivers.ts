@@ -390,7 +390,7 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
         all.push({ name: node.text, node });
     const own = collectScopeBindings(region).bindings;
     const kept = new Set(withoutImportFallbacks(own, region));
-    all.push(...own.map((b) => ({ name: b.name, node: b.node, fallback: !kept.has(b) })));
+    for (const b of own) all.push({ name: b.name, node: b.node, fallback: !kept.has(b) });
     if (scope.kind === 'module')
       for (const { body, globals } of globalRegions)
         for (const { name, node } of collectScopeBindings(body).bindings)
