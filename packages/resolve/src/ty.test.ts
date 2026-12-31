@@ -84,6 +84,21 @@ describe('what ty is not shown (decision 694, point 5; decision 698)', () => {
       expect(text).toMatch(/^from .{10} import Fake\nFake\(\)\.run\(\)\n$/u);
     }
   });
+
+  it('a file that cannot be read when it is asked either: ty keeps it empty (decision 700)', async () => {
+    const { fake, link, warnings } = linkOf({
+      readText: async () => {
+        throw new Error('EBUSY');
+      },
+    });
+    await link.open({ rootPath: '/ws', definitions: SUITE_DEFINITIONS });
+    const { resolutions } = await link.resolve(USE, [call]);
+    expect(textsOf(fake, 0)).toEqual(['']);
+    expect(fake.notifications.map(({ method }) => method)).not.toContain('textDocument/didClose');
+    expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
+    expect(warnings).toEqual([expect.stringContaining('b/use.py could not be read')]);
+    await link.close();
+  });
 });
 
 /** A definition at `b/use.py` 0:0: something, so a site is answered. */
