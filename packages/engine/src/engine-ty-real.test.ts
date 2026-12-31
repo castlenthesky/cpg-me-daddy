@@ -878,6 +878,18 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           [GO],
         ],
         [
+          'the same, read of a field that only the second look knows',
+          [
+            'class A(Unres):',
+            '    def __iter__(self) -> Iterator[Part]: yield Part()',
+            '    def __getitem__(self, i: int) -> Part: return Part()',
+            'class B(Unres):',
+            '    def __init__(self): self.a = A()',
+            '    def two(self): self.a[0].go()',
+          ],
+          [GO],
+        ],
+        [
           'a class listed again after the one that leads to it: E, D, Base, Unres',
           [
             'class Base(Unres):',
