@@ -502,7 +502,13 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   ): Promise<boolean> {
     if (closed) return false;
     const batch: ChangeBatch = { seq: nextSeq, cause, changes, clock };
-    await withRetry(() => (closed ? Promise.resolve() : options.sink.onBatch(batch)), { timers });
+    // SEAT (loop 15 decision 711): what the sink read is not looked at yet.
+    await withRetry(
+      async () => {
+        if (!closed) await options.sink.onBatch(batch);
+      },
+      { timers },
+    );
     if (closed) return false;
     nextSeq += 1;
     advanceKnownState(changes);

@@ -928,7 +928,8 @@ export async function runWatch(
 
         const sink: WatchSink = {
           async onBatch(batch) {
-            if (stop !== undefined) return;
+            // SEAT (loop 15 decision 711): it does not say what it read, so the session is told that nothing was.
+            if (stop !== undefined) return new Map();
             batchRunning = true;
             batchWaiting = true;
             cancelDrainTimer();
@@ -939,6 +940,7 @@ export async function runWatch(
               drainHalted = false;
               await processBatch(batch);
               noteWritten(batch);
+              return new Map();
             } finally {
               batchRunning = false;
               batchWaiting = false;

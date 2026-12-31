@@ -8,6 +8,7 @@ import type {
   ChangeKind,
   NormalizedChange,
   RawWatchEvent,
+  ReadRevisions,
   TimerApi,
   WatchBackend,
   WatchCapabilities,
@@ -177,11 +178,15 @@ function fakeBackend(capabilities: WatchCapabilities, log: string[]) {
   return { backend, state };
 }
 
-/** Records every call. Each call takes the next `plan` step: an Error rejects, a deferred holds. */
+/**
+ * Records every call. Each call takes the next `plan` step: an Error rejects, a deferred holds. A call that is
+ * delivered answers with what `readsOf` says it read: nothing, unless a test says otherwise.
+ */
 function recordingSink() {
   const calls: ChangeBatch[] = [];
   const delivered: ChangeBatch[] = [];
   const plan: (Error | ReturnType<typeof deferred<void>>)[] = [];
+  const reads = { of: (_batch: ChangeBatch): ReadRevisions => new Map() };
   const sink: WatchSink = {
     onBatch(batch) {
       calls.push(batch);
@@ -189,10 +194,11 @@ function recordingSink() {
       if (step instanceof Error) return Promise.reject(step);
       return (step?.promise ?? Promise.resolve()).then(() => {
         delivered.push(batch);
+        return reads.of(batch);
       });
     },
   };
-  return { sink, calls, delivered, plan };
+  return { sink, calls, delivered, plan, reads };
 }
 
 const sessions: WatchSession[] = [];
@@ -2033,5 +2039,203 @@ describe('createWatchSession: the paths of a refused batch are unsure (INV-22, l
     await h.wait(200);
     const taken = live(1, [file('changed', 'a.ts', 'v2')], 0, 100);
     expect(await windowThenRescan(h, ['changed', 'a.ts'])).toEqual([taken]);
+  });
+});
+
+/**
+ * C-WATCH INV-22 as amended by loop 15 decision 711. The sink reads a file after the session digested it, and
+ * answers with the revision of what it read. A file it read at another revision than the known one, or could not
+ * read, is UNSURE, and the session takes it up again by itself in the open window: with no event and no rescan it
+ * is delivered as it then is, whatever its revision.
+ */
+describe('createWatchSession: a file the sink read at another revision (INV-22, loop 15 decision 711)', () => {
+  type Harness = Awaited<ReturnType<typeof start>>;
+  /** The next batch's answer names `path` at the revision of `content`, or as unread. Later ones name nothing. */
+  const readsOnce = (h: Pick<Harness, 'sink'>, path: string, content: string | undefined): void => {
+    h.sink.reads.of = () => {
+      h.sink.reads.of = () => new Map();
+      return new Map([[wp(path), content === undefined ? undefined : `sha-${content}`]]);
+    };
+  };
+  /** a.ts saved as v2 and delivered at 100; the sink read it as `content`. */
+  const savedAndRead = async (content: string | undefined): Promise<Harness> => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    readsOnce(h, 'a.ts', content);
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    return h;
+  };
+  const save = live(1, [file('changed', 'a.ts', 'v2')], 0, 100);
+  /** No event comes from here on: the next window, and one more. */
+  const twoWindows = async (h: Harness): Promise<readonly ChangeBatch[]> => {
+    await h.wait();
+    await h.wait();
+    return h.sink.delivered;
+  };
+
+  it.each([
+    ['another text', 'v3'],
+    ['nothing', undefined],
+  ])(
+    'the sink read %s, and the delivered text is on the disk: delivered once more',
+    async (_, read) => {
+      const h = await savedAndRead(read);
+      expect(await twoWindows(h)).toEqual([
+        save,
+        live(2, [file('changed', 'a.ts', 'v2', 100)], 100, 200),
+      ]);
+    },
+  );
+
+  it('the text it read is on the disk: delivered at that revision, which the batch did not name', async () => {
+    const h = await savedAndRead('v3');
+    h.disk.write('a.ts', 'v3');
+    expect(await twoWindows(h)).toEqual([
+      save,
+      live(2, [file('changed', 'a.ts', 'v3', 100)], 100, 200),
+    ]);
+  });
+
+  it('the sink read the text delivered: nothing more', async () => {
+    const h = await savedAndRead('v2');
+    expect(h.clock.armedCount()).toBe(0);
+    expect(await twoWindows(h)).toEqual([save]);
+  });
+
+  it('the file is gone by then: its deletion is delivered, and it is known no more', async () => {
+    const h = await savedAndRead(undefined);
+    h.disk.rm('a.ts');
+    expect(await twoWindows(h)).toEqual([save, live(2, [gone('file', 'a.ts', 100)], 100, 200)]);
+    expect(await windowThenRescan(h, ['deleted', 'a.ts'])).toHaveLength(2);
+  });
+
+  it.each([
+    ['at its known revision: nothing more', 'b1', []],
+    ['at another: delivered', 'b2', [live(2, [file('changed', 'base.json', 'b1', 100)], 100, 200)]],
+  ])('a file the batch does not name, read %s', async (_, read, more) => {
+    const h = await start({}, { disk: { 'a.ts': 'v1', 'base.json': 'b1' } });
+    readsOnce(h, 'base.json', read);
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    expect(await twoWindows(h)).toEqual([save, ...more]);
+  });
+
+  it('a new file it read before its own event came is a created', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    readsOnce(h, 'base.json', 'b1');
+    h.disk.write('a.ts', 'v2');
+    h.disk.write('base.json', 'b1');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    expect(await twoWindows(h)).toEqual([
+      save,
+      live(2, [file('created', 'base.json', 'b1', 100)], 100, 200),
+    ]);
+  });
+
+  it('a file the session does not admit is not delivered', async () => {
+    const h = await start({ admit: (path) => path !== 'out.json' }, { disk: { 'a.ts': 'v1' } });
+    readsOnce(h, 'out.json', 'o1');
+    h.disk.write('out.json', 'o2');
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    expect(await twoWindows(h)).toEqual([save]);
+  });
+
+  it('its window has the events that came too: one batch, the file in it once', async () => {
+    const h = await savedAndRead('v3');
+    h.disk.write('a.ts', 'v4');
+    h.disk.write('b.ts', 'b');
+    h.emit(['changed', 'a.ts'], ['created', 'b.ts']);
+    const changes = [file('changed', 'a.ts', 'v4', 100), file('created', 'b.ts', 'b', 100)];
+    expect(await twoWindows(h)).toEqual([save, live(2, changes, 100, 200)]);
+  });
+
+  it('a rescan that runs first delivers it, and the window then finds it settled', async () => {
+    const h = await savedAndRead('v3');
+    h.session.rescan();
+    await h.wait(0);
+    const found = rescan(2, [file('changed', 'a.ts', 'v2', 100)], 100, 100);
+    expect(h.sink.delivered).toEqual([save, found]);
+    expect(await twoWindows(h)).toEqual([save, found]);
+  });
+
+  it('the initial batch and a rescan are held to what was read too', async () => {
+    const h = open({}, { disk: { 'a.ts': 'v1' } });
+    readsOnce(h, 'a.ts', 'v0');
+    const session = await h.ready;
+    await h.wait();
+    const again = live(1, [file('changed', 'a.ts', 'v1')], 0, 100);
+    expect(h.sink.delivered).toEqual([initial([file('created', 'a.ts', 'v1')]), again]);
+
+    readsOnce(h, 'a.ts', undefined);
+    h.disk.write('a.ts', 'v2');
+    session.rescan();
+    await h.wait(0);
+    await h.wait();
+    expect(h.sink.delivered.slice(2)).toEqual([
+      rescan(2, [file('changed', 'a.ts', 'v2', 100)], 100, 100),
+      live(3, [file('changed', 'a.ts', 'v2', 100)], 100, 200),
+    ]);
+  });
+
+  it('a file read otherwise every time: one batch a window, each with the saves of the others', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    let read = 0;
+    h.sink.reads.of = () => new Map([[wp('a.ts'), `sha-read ${String((read += 1))}`]]);
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    for (const n of [1, 2, 3, 4, 5]) {
+      h.disk.write('b.ts', `b${String(n)}`);
+      h.emit(['changed', 'b.ts']);
+      // oxlint-disable-next-line no-await-in-loop -- one window after the other
+      await h.wait();
+      expect(h.sink.calls).toHaveLength(n + 1);
+      expect(h.sink.calls.at(-1)?.changes.map((c) => [c.path, c.revision_id])).toEqual([
+        ['a.ts', 'sha-v2'],
+        ['b.ts', `sha-b${String(n)}`],
+      ]);
+    }
+    // Nothing between two windows.
+    await h.wait(99);
+    expect(h.sink.calls).toHaveLength(6);
+  });
+
+  it('a look that throws names the file, which stays unsure for the next rescan', async () => {
+    const h = await savedAndRead('v3');
+    h.disk.probe.stat.mockRejectedValueOnce(new Error('EIO'));
+    expect(await twoWindows(h)).toEqual([save]);
+    expect(h.degraded).toEqual([{ paths: ['a.ts'], error: new Error('EIO') }]);
+    h.session.rescan();
+    await h.wait(0);
+    expect(h.sink.delivered).toEqual([
+      save,
+      rescan(2, [file('changed', 'a.ts', 'v2', 300)], 300, 300),
+    ]);
+  });
+
+  it('a sink that does not say what it read is no WatchSink', () => {
+    // @ts-expect-error -- an answer that is missing must not read as "all as delivered"
+    const silent: WatchSink = { onBatch: async () => {} };
+    expect(silent).toBeDefined();
+  });
+
+  it('after close nothing is taken up', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    const gate = deferred();
+    h.sink.plan.push(gate);
+    readsOnce(h, 'a.ts', 'v3');
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    await h.session.close();
+    gate.resolve(undefined);
+    await twoWindows(h);
+    expect(h.sink.calls).toHaveLength(1);
+    expect(h.clock.armedCount()).toBe(0);
   });
 });

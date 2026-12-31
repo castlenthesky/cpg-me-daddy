@@ -81,7 +81,7 @@ export interface NormalizedChange {
   readonly path: WorkspacePath;
   readonly fromPath?: WorkspacePath;
   readonly observedAt: number;
-  /** sha256 of the bytes; present for a file created/changed. WATCH mints it, model carries it (INV-26). */
+  /** sha256 of the bytes; present for a file created/changed. WATCH mints it (INV-26). */
   readonly revision_id?: string;
   readonly sizeBytes?: number;
 }
@@ -96,9 +96,17 @@ export interface ChangeBatch {
   readonly clock: { readonly firstEventAt: number; readonly settledAt: number };
 }
 
+/**
+ * The files a sink read from the disk for one batch, in the batch or not: by path, the sha256 of the bytes its
+ * facts came from, or `undefined` when it could not read the file (INV-26). Of a file it does not name, the sink
+ * holds what the batch says and no more.
+ */
+export type ReadRevisions = ReadonlyMap<WorkspacePath, string | undefined>;
+
 /** Awaited; a rejection means the batch was NOT delivered. */
 export interface WatchSink {
-  onBatch(batch: ChangeBatch): Promise<void>;
+  /** Resolves with what this call read: each attempt of a batch reads again. */
+  onBatch(batch: ChangeBatch): Promise<ReadRevisions>;
 }
 
 /**
