@@ -4,9 +4,9 @@
 
 import type { Envelope } from './envelope';
 import type { GraphSource } from './graph-source';
-import type { GraphPayload } from '@cpg/model';
+import { errorMessage, type GraphPayload } from '@cpg/model';
 import { answerEnvelope, errorEnvelope } from './envelope';
-import { indexOf } from '@cpg/engine';
+import { indexOf, isNotWhole } from '@cpg/engine';
 import { freshnessOf, readDisk, workspacePathOf } from './paths';
 import type { Freshness } from './paths';
 import { graphUnavailable } from './symbols';
@@ -15,6 +15,9 @@ export const WAIT_DEFAULT_TIMEOUT_MS = 10_000;
 
 /** The pause between checks, by store: memory's graph is in-process; a falkor check reads it whole. */
 export const POLL_MS = { memory: 100, falkor: 1000 } as const;
+
+/** How long falkor may take to say that it is there. */
+const PROBE_MS = 5000;
 
 export interface Clock {
   now(): number;
@@ -48,8 +51,11 @@ export interface WaitArgs {
  * checks, each check in order:
  * 1. status = source.status() (the first check reuses status0).
  * 2. state `error`: it answers, not ready.
- * 3. state `ready` and no files: it answers, ready. Nothing is read.
- * 4. state `ready` and files: payload = source.read(). A rejection is `read-failed` with the error's
+ * 3. state `ready` and no files: it answers, ready. Memory: nothing is read. Falkor: one `RETURN 1` first
+ *    (source.query), refused as in 4 while no index has finished the graph (sprint 15D).
+ * 4. state `ready` and files: payload = source.read(). A rejection because the graph is not whole
+ *    (isNotWhole: an index of another process is running) is not ready yet: on to 5, files as the last
+ *    check that read the graph left them. Any other rejection is `read-failed` with the error's
  *    message (String() of a non-Error), and null is `graph-unavailable` with find_symbol's messages,
  *    each under status.state. Each file's freshness is freshnessOf(readDisk(status.root, file),
  *    indexOf(payload).files.get(file)). When every file is `fresh` or `absent`, it answers, ready.
@@ -102,29 +108,31 @@ export async function waitForReady(
       );
     if (status.state === 'error') return answer(false);
     if (status.state === 'ready') {
-      if (files.length === 0) return answer(true);
-      let payload: GraphPayload | null;
+      let payload: GraphPayload | 'whole' | 'not whole' | null = 'whole';
       try {
         // oxlint-disable-next-line no-await-in-loop -- each check reads the graph afresh
-        payload = await source.read();
+        if (files.length > 0) payload = await source.read();
+        // oxlint-disable-next-line no-await-in-loop -- the same
+        else if (status.store === 'falkor') await source.query('RETURN 1', PROBE_MS, undefined);
       } catch (error: unknown) {
-        return errorEnvelope(
-          status.state,
-          'read-failed',
-          error instanceof Error ? error.message : String(error),
-        );
+        if (!isNotWhole(error))
+          return errorEnvelope(status.state, 'read-failed', errorMessage(error));
+        payload = 'not whole';
       }
       if (payload === null) return graphUnavailable(status.state, status.error);
-      const index = indexOf(payload);
-      const checked: { path: string; freshness: Freshness }[] = [];
-      for (const path of files) {
-        // oxlint-disable-next-line no-await-in-loop -- each check reads the disk afresh
-        const disk = await readDisk(status.root, path);
-        checked.push({ path, freshness: freshnessOf(disk, index.files.get(path)) });
-      }
-      known = checked;
-      if (checked.every((f) => f.freshness === 'fresh' || f.freshness === 'absent')) {
-        return answer(true);
+      if (payload === 'whole') return answer(true);
+      if (payload !== 'not whole') {
+        const index = indexOf(payload);
+        const checked: { path: string; freshness: Freshness }[] = [];
+        for (const path of files) {
+          // oxlint-disable-next-line no-await-in-loop -- each check reads the disk afresh
+          const disk = await readDisk(status.root, path);
+          checked.push({ path, freshness: freshnessOf(disk, index.files.get(path)) });
+        }
+        known = checked;
+        if (checked.every((f) => f.freshness === 'fresh' || f.freshness === 'absent')) {
+          return answer(true);
+        }
       }
     }
     if (clock.now() >= deadline) return answer(false);

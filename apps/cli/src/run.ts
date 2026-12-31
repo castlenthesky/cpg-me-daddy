@@ -378,8 +378,10 @@ async function connectStore(
   engine: CpgEngine,
   target: StoreTarget,
   readOnly: boolean,
+  rebuild = false,
 ): Promise<EngineSession> {
-  return engine.connect(target, { readOnly }).catch((e: unknown) => {
+  const opened = engine.connect(target, { readOnly, ...(rebuild ? { rebuild } : {}) });
+  return opened.catch((e: unknown) => {
     const endpoint = `${target.host}:${target.port}/${target.graph}`;
     // An EngineError already names its endpoint and remedy (U5); anything else is described here.
     const failure = engineFailureOf(e);
@@ -466,6 +468,8 @@ async function runVerify(
   let report: VerifyReport;
   try {
     report = await engine.verify(session, { ...config, strict: values['strict'] === true }, null);
+  } catch (e: unknown) {
+    throw asFail(e);
   } finally {
     await session.close();
   }
@@ -669,6 +673,14 @@ async function runIndex(
       ),
     });
   }
+  const rebuild = values['rebuild'] === true;
+  const { store } = resolved.consumers;
+  if (rebuild && (dryRun || store.value !== 'falkor')) {
+    const why = dryRun
+      ? '--rebuild drops the graph, and --dry-run writes nothing; use one of them'
+      : `--rebuild drops a stored graph, and there is none: ${describeConsumer('store', store, 'it lives for one run, so every cpg index starts empty')}; add --store falkor, or leave out --rebuild`;
+    throw new Fail({ kind: 'usage', verb: spec.verb, message: why });
+  }
   if (!dryRun) {
     refuseUnbuiltConsumers(spec.verb, resolved);
   }
@@ -708,7 +720,12 @@ async function runIndex(
       throw asFail(e);
     }
   } else {
-    const session = await connectStore(engine, targetOf(resolved), false);
+    const target = targetOf(resolved);
+    const session = await connectStore(engine, target, false, rebuild);
+    if (rebuild) {
+      const { host, port, graph } = session.target;
+      io.err(`cpg: dropped and recreated the graph ${graph} at ${host}:${port}`);
+    }
     try {
       report = await engine.index(
         { config: indexConfigOf(config), session, resumeFrom: null },
@@ -783,6 +800,8 @@ async function runIndex(
     try {
       verified = await engine.verify(readSession, config, null);
       payload = await engine.inspect(readSession, config);
+    } catch (e: unknown) {
+      throw asFail(e);
     } finally {
       await readSession.close();
     }

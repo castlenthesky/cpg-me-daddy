@@ -38,7 +38,8 @@ const NO_TY: TyHost = { failed: undefined, say: () => {}, onFailed: () => {} };
  * - `create`: `create(config, backend, ty)` makes the engine, once. When it throws, every later call is
  *   `failed` with what it threw. `backend` is the watch backend proxy below; its `capabilities` are
  *   `create.watch`.
- * - `connect`: `engine.connect(target, { readOnly })`; `connected` with the session's target, and the
+ * - `connect`: `engine.connect(target, { readOnly, rebuild })`, `rebuild` only when true; `connected` with
+ *   the session's target, and the
  *   session is kept under the call's id.
  * - `watch`: `engine.watch({ config, session, rescan? }, onEvent, signal)` on the session named, with a
  *   signal of its own that `abort` for this call aborts. Each event is posted as `event`, in order;
@@ -162,7 +163,9 @@ export function serveEngine(
         return;
       case 'connect':
         void run(message.id, async (current) => {
-          const session = await current.connect(message.target, { readOnly: message.readOnly });
+          const { readOnly, rebuild = false } = message;
+          const opts = { readOnly, ...(rebuild ? { rebuild } : {}) };
+          const session = await current.connect(message.target, opts);
           sessions.set(message.id, session);
           return { type: 'connected', id: message.id, target: session.target };
         });

@@ -14,6 +14,8 @@ import {
 } from '@cpg/store';
 import type { EngineFailure, QueryResult, StoreTarget } from './port';
 
+type Row = Readonly<Record<string, unknown>>;
+
 /** openCpgStore's shape: EngineDeps.openFalkor substitutes it in tests (nothing dials a port). */
 export type OpenFalkor = (
   config: CpgStoreConfig,
@@ -121,14 +123,100 @@ export function storeFailure(
   );
 }
 
-/** SEAT (sprint 15D): whether an engine call was refused because no index has finished the graph. */
-export function isNotWhole(_error: unknown): boolean {
-  return false;
+/** What META_DATA says of whether the graph is whole (its `unfinished`, set by the store's bootstrap). */
+const GRAPH_MARK =
+  'MATCH (m:META_DATA) RETURN m.created_at AS created_at, m.unfinished AS unfinished LIMIT 1';
+
+/** What a session needs to look at its graph. */
+export interface FalkorRead {
+  readonly store: FalkorStore;
+  readonly target: StoreTarget;
+  readonly timeoutMs: number;
+}
+
+/** The graph a session looks at: when it was created, and whether no index has finished it since. */
+interface GraphMark {
+  readonly createdAt: unknown;
+  readonly unfinished: boolean;
+}
+
+/** undefined: it has no META_DATA, so it was dropped, and bootstrap has not come to its end. */
+export async function graphMark(
+  store: FalkorStore,
+  timeoutMs: number,
+): Promise<GraphMark | undefined> {
+  const [row] = (await store.read<Row>(GRAPH_MARK, {}, timeoutMs)).data;
+  return row && { createdAt: row['created_at'], unfinished: row['unfinished'] === true };
+}
+
+const notWhole = (target: StoreTarget, why: string): EngineError =>
+  new EngineError({
+    kind: 'engine-rejected',
+    message: `the graph at ${endpointOf(target)} is not whole: ${why}. An index may be running; if none is, run \`cpg index\` to finish it`,
+    notWhole: true,
+  });
+
+/** Whether an engine call was refused because no index has finished the graph (EngineFailure.notWhole). */
+export function isNotWhole(error: unknown): boolean {
+  const failure = engineFailureOf(error);
+  return failure?.kind === 'engine-rejected' && failure.notWhole === true;
+}
+
+/** The graph as it is now; refused when it was dropped, or is not the one created at `begun`'s time. */
+async function lookAt(
+  { store, target, timeoutMs }: FalkorRead,
+  begun?: GraphMark,
+): Promise<GraphMark> {
+  const mark = await graphMark(store, timeoutMs);
+  if (mark === undefined) throw notWhole(target, 'it was dropped, to be built again');
+  if (begun !== undefined && mark.createdAt !== begun.createdAt)
+    throw notWhole(target, 'it was rebuilt meanwhile');
+  return mark;
+}
+
+/** What `read` answers from a graph that is whole, and that is the same whole graph after the read. */
+export async function readWhole<T>(from: FalkorRead, read: () => Promise<T>): Promise<T> {
+  const whole = async (begun?: GraphMark): Promise<GraphMark> => {
+    const mark = await lookAt(from, begun);
+    if (mark.unfinished)
+      throw notWhole(from.target, 'no index has finished on it since it was created');
+    return mark;
+  };
+  const begun = await whole();
+  const answer = await read();
+  await whole(begun);
+  return answer;
+}
+
+/**
+ * Runs `write`, which writes all of the graph, then takes off the mark that says it is not whole. When the
+ * graph was dropped or rebuilt meanwhile, what was written is not all there: it is refused, and the mark
+ * stays. `guarded` runs each look at the store, and classifies its failure.
+ */
+export async function writeWhole<T>(
+  on: FalkorRead,
+  guarded: <R>(run: () => Promise<R>) => Promise<R>,
+  write: () => Promise<T>,
+): Promise<T> {
+  const begun = await guarded(() => lookAt(on));
+  const answer = await write();
+  await guarded(async () => {
+    const { createdAt, unfinished } = await lookAt(on, begun);
+    if (!unfinished) return;
+    const { applied } = await on.store.write({
+      kind: 'merge-singleton',
+      metadata: { unfinished: false },
+      createdAt: String(createdAt),
+    });
+    if (!applied) throw notWhole(on.target, 'it was rebuilt meanwhile');
+  });
+  return answer;
 }
 
 /**
  * CpgEngine.read over one FalkorStore: FalkorStore.read is GRAPH.RO_QUERY (INV-17), so a write
- * clause is refused by the server, never run. `now` measures elapsed time for a timeout's report.
+ * clause is refused by the server, never run. Only a whole graph is read (readWhole). `now` measures
+ * elapsed time for a timeout's report.
  */
 export async function readQuery(
   store: FalkorStore,
@@ -140,7 +228,9 @@ export async function readQuery(
 ): Promise<QueryResult> {
   const start = now();
   try {
-    const timed = await store.read(cypher, params, timeoutMs);
+    const timed = await readWhole({ store, target, timeoutMs }, () =>
+      store.read(cypher, params, timeoutMs),
+    );
     const rows = [...timed.data];
     // The server's header order (INV-28 sprint 89e), never the row keys: a column of an empty result still shows.
     return { columns: [...timed.columns], rows, rowCount: rows.length, elapsedMs: timed.wallMs };

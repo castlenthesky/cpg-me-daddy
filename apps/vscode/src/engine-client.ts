@@ -204,7 +204,7 @@ export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOp
             reject(new Error(message));
           },
         });
-        post({ type: 'connect', id, target, readOnly: opts.readOnly });
+        post({ type: 'connect', id, target, ...opts });
       });
     },
 
