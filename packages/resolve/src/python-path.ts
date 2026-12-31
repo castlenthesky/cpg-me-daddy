@@ -29,7 +29,7 @@ const MAX_REEXPORT_HOPS = 5;
  * The public modules of CPython 3.12's standard library: `python3.12 -I -c "import sys;
  * print(' '.join(sorted(x for x in sys.stdlib_module_names if not x.startswith('_'))))"` (212 names).
  */
-const STDLIB_MODULE_NAMES: ReadonlySet<string> = new Set(
+export const STDLIB_MODULE_NAMES: ReadonlySet<string> = new Set(
   [
     'abc aifc antigravity argparse array ast asyncio atexit audioop base64 bdb binascii bisect',
     'builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections',
@@ -95,7 +95,7 @@ function isPackageInit(filePath: WorkspacePath): boolean {
 }
 
 /** The package file of directory `dir`: `dir/__init__.py`, else `dir/__init__.pyi`, if indexed. */
-function packageInit(dir: string, definitions: DefinitionLookup): WorkspacePath | undefined {
+function packageInit(dir: string, definitions: IndexedFiles): WorkspacePath | undefined {
   return firstIndexed([joinPath(dir, '__init__.py'), joinPath(dir, '__init__.pyi')], definitions);
 }
 
@@ -112,9 +112,12 @@ function nameVisible(file: WorkspacePath, name: string, definitions: DefinitionL
   return listed.includes(name);
 }
 
+const rootNameOf = (rootPath: string): string | undefined =>
+  rootPath.split(/[/\\]/).findLast((segment) => segment !== '');
+
 function firstIndexed(
   candidates: readonly string[],
-  definitions: DefinitionLookup,
+  definitions: IndexedFiles,
 ): WorkspacePath | undefined {
   for (const candidate of candidates) {
     if (isWorkspacePath(candidate) && definitions.isIndexed(candidate)) return candidate;
@@ -125,7 +128,7 @@ function firstIndexed(
 function findUnder(
   dir: string,
   module: string,
-  definitions: DefinitionLookup,
+  definitions: IndexedFiles,
 ): WorkspacePath | undefined {
   const segments = module.split('.');
   if (segments.some((s) => s === '')) return undefined;
@@ -137,6 +140,9 @@ function findUnder(
 }
 
 /** A module file and the directory it was found under, with the module's parts under that directory. */
+/** The one question FIND asks: which files there are. */
+type IndexedFiles = Pick<DefinitionLookup, 'isIndexed'>;
+
 interface FoundModule {
   readonly file: WorkspacePath;
   readonly dir: string;
@@ -364,9 +370,21 @@ export class PythonPathResolver implements Resolver {
     this.projectPackages = options.projectPackages ?? new Map();
   }
 
+  /** FIND alone, over a set of files: the file a module named in `filePath` is, for the workspace at `rootPath`. */
+  static finder(
+    options: PythonPathOptions,
+    rootPath: string,
+    isIndexed: (filePath: WorkspacePath) => boolean,
+  ): (filePath: WorkspacePath, module: string, relativeDepth: number) => WorkspacePath | undefined {
+    const resolver = new PythonPathResolver(options);
+    resolver.rootName = rootNameOf(rootPath);
+    return (filePath, module, relativeDepth) =>
+      resolver.findModule(filePath, module, relativeDepth, { isIndexed });
+  }
+
   async open(workspace: ResolverWorkspace): Promise<void> {
     this.definitions = workspace.definitions;
-    this.rootName = workspace.rootPath.split(/[/\\]/).findLast((segment) => segment !== '');
+    this.rootName = rootNameOf(workspace.rootPath);
   }
 
   async fileChanged(_filePath: WorkspacePath, _text: string | null): Promise<void> {}
@@ -1109,7 +1127,7 @@ export class PythonPathResolver implements Resolver {
     filePath: WorkspacePath,
     module: string,
     relativeDepth: number,
-    definitions: DefinitionLookup,
+    definitions: IndexedFiles,
   ): WorkspacePath | undefined {
     return this.findModuleFrom(filePath, module, relativeDepth, definitions)?.file;
   }
@@ -1122,7 +1140,7 @@ export class PythonPathResolver implements Resolver {
   private ownPackage(
     filePath: WorkspacePath,
     first: string,
-    definitions: DefinitionLookup,
+    definitions: IndexedFiles,
   ): string | undefined {
     const fileDir = dirOf(filePath);
     const segments = fileDir === '' ? [] : fileDir.split('/');
@@ -1150,7 +1168,7 @@ export class PythonPathResolver implements Resolver {
     filePath: WorkspacePath,
     module: string,
     relativeDepth: number,
-    definitions: DefinitionLookup,
+    definitions: IndexedFiles,
   ): FoundModule | undefined {
     const parts = module === '' ? [] : module.split('.');
     const fileDir = dirOf(filePath);
@@ -1188,7 +1206,7 @@ export class PythonPathResolver implements Resolver {
   /** Decision 163a: the roots `''`, `src`, sourceRoots, then this file's directory unless it is a package. */
   private absoluteDirs(
     filePath: WorkspacePath,
-    definitions: DefinitionLookup,
+    definitions: IndexedFiles,
   ): { searchRoots: string[]; ownDirectory: string[] } {
     const fileDir = dirOf(filePath);
     return {
@@ -1204,7 +1222,7 @@ export class PythonPathResolver implements Resolver {
   private inProjects(
     filePath: WorkspacePath,
     parts: readonly string[],
-    definitions: DefinitionLookup,
+    definitions: IndexedFiles,
   ): FoundModule | undefined {
     const [first = ''] = parts;
     const roots = this.projectPackages.get(first);

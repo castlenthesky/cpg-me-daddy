@@ -13,6 +13,7 @@ import type {
   createEngine,
   isFileSync,
   locateBasedpyright,
+  locateTy,
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
@@ -111,6 +112,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     createEngine: typeof createEngine;
     isFileSync: typeof isFileSync;
     locateBasedpyright: typeof locateBasedpyright;
+    locateTy: typeof locateTy;
     bundledBasedpyright: typeof bundledBasedpyright;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
@@ -131,6 +133,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
         // Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too.
         locateChecker: () =>
           engine.locateBasedpyright(process.env, engine.isFileSync, engine.bundledBasedpyright()),
+        locateTy: () => engine.locateTy(process.env, engine.isFileSync),
         locatePython: engine.locateCpython(
           process.env,
           engine.isFileSync,

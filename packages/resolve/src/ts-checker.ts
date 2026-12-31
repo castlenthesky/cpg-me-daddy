@@ -5,6 +5,7 @@ import type { WorkspacePath } from '@cpg/model';
 import type { RefSite, Resolution, ResolutionReason, ResolverCapabilities } from './contract';
 import { fileURLToPath } from 'node:url';
 import { LspCheckerLink, type LspLinkOptions, type OutsideKind } from './lsp/link';
+import { oneTarget } from './resolution';
 
 /**
  * Owner request 2026-12-22: what a `file:` location outside the workspace is, by its path: one of
@@ -69,8 +70,6 @@ export class TsCheckerResolver extends LspCheckerLink {
   }
 
   protected override settle(_ref: RefSite, answer: Resolution): Resolution {
-    if (answer.status !== 'ambiguous' || answer.candidates !== undefined) return answer;
-    // ambiguous() gives an answer without candidates no reason, so there is none to drop
-    return { ...answer, status: 'resolved', confidence: 1 };
+    return oneTarget(answer);
   }
 }

@@ -25,7 +25,9 @@ import {
   CHECKER_PER_SITE_MS,
   createBasedpyright,
   createTsChecker,
+  createTy,
   hostDoesNotLook,
+  hostDoesNotLookForTy,
   hostDoesNotLookForTypescript,
   nodeProcessHost,
   type CheckerLinkOptions,
@@ -384,6 +386,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const processHost = deps.processHost ?? nodeProcessHost();
   const locateChecker = deps.locateChecker ?? hostDoesNotLook;
   const createChecker = deps.createChecker ?? createBasedpyright;
+  const locateTyOf = deps.locateTy ?? hostDoesNotLookForTy;
+  const createTyOf = deps.createTy ?? createTy;
   // The checker as the last index pass found it, and the Python files a watch's per-save pass
   // (the shipped chain) resolved since, which hold python-path's answers (decision 301).
   let checkerRecord: CheckerRecord = { state: 'off' };
@@ -408,7 +412,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               : {
                   checker:
                     checkerRecord.state === 'on'
-                      ? { state: 'on' as const, withoutChecker: [...withoutChecker] }
+                      ? { ...checkerRecord, withoutChecker: [...withoutChecker] }
                       : checkerRecord,
                 }),
             ...(tsCheckerRecord.state === 'off'
@@ -496,6 +500,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     processHost,
     locateChecker,
     createChecker,
+    locateTy: locateTyOf,
+    createTy: createTyOf,
     resetCheckers: () => {
       checkerRecord = { state: 'off' };
       withoutChecker.clear();

@@ -230,4 +230,8 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   outside the workspace `external` (`CheckerLinkOptions.outsideExternal`; see packages/resolve). basedpyright finds the
   project's environment itself (`./.venv` at the root, else the `python` on PATH). `tools/loner-oracle-python.mjs`
   judges the function graph's Python loners by basedpyright's references.
+- REAL (loop 15 decisions 676 to 678, sprint 15A): `resolve.python.checker` (`off`, the default, or `fill`) runs ty in
+  basedpyright's place, through the fill adapter, in index passes only. `locateTy(env, isFile, bundled)` asks CPG_TY,
+  then PATH, then `bundled`, which no host passes. The three hosts pass it; `tools/ty-hosts.test.mjs` fails when one
+  does not. `engine-ty-real.test.ts` runs the real server: it needs CPG_TY, is skipped without it, and fails in CI.
 - REAL (2026-12-22, owner request: a class used without a call is used; schema version 23): USES_TYPE (a class named as a type) is a resolve edge type in the held-files slice, the sink's and the store's revision-unchanged compare and `identityInvariants`' target check, and `verify` reads a ResolveReport with no `type` key as none. The function graph gives user -> class for each REFERENCES (a class read as a value) and USES_TYPE edge to a kept TYPE_DECL, from a METHOD, a TYPE_DECL or a MODULE, each candidate of an ambiguous one; an ambiguous REFERENCES edge's METHOD candidates are edges too (functionUses still gives it none and counts it `ambiguous` once, so hub is unchanged); nothing is tallied. `callers_of`, `impact` and the call coverage bases still read calls alone.

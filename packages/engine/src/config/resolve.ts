@@ -48,6 +48,7 @@ export const CONFIG_DEFAULTS = {
   'resolve.checker.perSiteMs': 30_000,
   'resolve.python.sourceRoots': 'auto',
   'resolve.python.basedpyright': 'fill', // owner decision 2026-12-22: on by default (was 'off')
+  'resolve.python.checker': 'off',
   'resolve.typescript.checker': 'off',
   'python.requiresPython': 'auto',
   'watch.trailingMs': 100,
@@ -146,8 +147,8 @@ export const SOURCE_ROOTS = z.union([
 
 export const CHECKER_SWITCH = z.enum(['off', 'auto', 'fill']);
 
-/** U9.1.3 (controller decision 542): the TypeScript checker's switch; it fills only. */
-export const TS_CHECKER_SWITCH = z.enum(['off', 'fill']);
+/** The TypeScript checker's switch (controller decision 542) and ty's (loop 15 decision 676): each fills only. */
+export const FILL_SWITCH = z.enum(['off', 'fill']);
 
 /**
  * REAL (BMO-160 1a R1): why `value`, a `python.requires_python` value other than `'auto'`, is no
@@ -196,7 +197,8 @@ const KEY_SCHEMAS = {
   'resolve.checker.perSiteMs': POSITIVE_INT,
   'resolve.python.sourceRoots': SOURCE_ROOTS,
   'resolve.python.basedpyright': CHECKER_SWITCH,
-  'resolve.typescript.checker': TS_CHECKER_SWITCH,
+  'resolve.python.checker': FILL_SWITCH,
+  'resolve.typescript.checker': FILL_SWITCH,
   'python.requiresPython': REQUIRES_PYTHON,
   'watch.trailingMs': POSITIVE_INT,
   'watch.ceilingMs': POSITIVE_INT,
@@ -350,6 +352,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
           'resolve.python.basedpyright',
           KEY_SCHEMAS['resolve.python.basedpyright'],
         ),
+        checker: pick('resolve.python.checker', KEY_SCHEMAS['resolve.python.checker']),
       },
       typescript: {
         checker: pick('resolve.typescript.checker', KEY_SCHEMAS['resolve.typescript.checker']),
@@ -596,7 +599,13 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
           resolved.resolve.python.sourceRoots.value === 'auto'
             ? 'auto'
             : [...resolved.resolve.python.sourceRoots.value],
-        basedpyright: resolved.resolve.python.basedpyright.value,
+        // Loop 15 decision 676: with ty on, basedpyright counts only where the user set it.
+        basedpyright:
+          resolved.resolve.python.checker.value === 'fill' &&
+          resolved.resolve.python.basedpyright.layer === 'default'
+            ? 'off'
+            : resolved.resolve.python.basedpyright.value,
+        checker: resolved.resolve.python.checker.value,
       },
       typescript: { checker: resolved.resolve.typescript.checker.value },
     },

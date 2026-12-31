@@ -2,7 +2,8 @@
 // every extracted file, and the pass's warnings.
 
 import type { ExtractedFile } from '@cpg/extract';
-import type { Resolver } from '@cpg/resolve';
+import { join } from 'node:path';
+import { tySearch, TY_VERSION, type PythonImports, type Resolver } from '@cpg/resolve';
 import { CHECKER_PER_FILE_MS, CHECKER_PER_SITE_MS } from '../checker';
 import { fillAdapter } from '../fill-adapter';
 import {
@@ -18,6 +19,60 @@ import type { IndexContext, IndexDeps, TsPass } from './context';
 
 type CreateLinks = (options: ResolverOptions) => readonly Resolver[];
 
+/** A checker's budget in an index pass. */
+const budgetOf = ({ req }: IndexContext) => ({
+  perSiteMs: req.config.resolve?.checker?.perSiteMs ?? CHECKER_PER_SITE_MS,
+  perFileMs: req.config.resolve?.checker?.perFileMs ?? CHECKER_PER_FILE_MS,
+  warmupMs: 4000,
+});
+
+/** What each Python file of the pass imports. */
+const pythonImports = (files: readonly ExtractedFile[]): PythonImports =>
+  new Map(
+    files.flatMap(({ path, refSites }) =>
+      path.endsWith('.py')
+        ? [[path, refSites.flatMap(({ importBinding }) => importBinding ?? [])] as const]
+        : [],
+    ),
+  );
+
+/** `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). */
+function withTy(
+  deps: IndexDeps,
+  ctx: IndexContext,
+  base: CreateLinks,
+  files: readonly ExtractedFile[],
+): CreateLinks {
+  const { root, resolve } = ctx.req.config;
+  const other = resolve?.python?.basedpyright ?? 'off';
+  if (other !== 'off') {
+    ctx.warnings.push(
+      `resolve.python.checker is fill and resolve.python.basedpyright is ${other}: ty runs, basedpyright does not`,
+    );
+  }
+  const location = deps.locateTy();
+  if (location.kind === 'unavailable') {
+    deps.recordChecker('python', { state: 'unavailable', reason: location.reason, name: 'ty' });
+    ctx.warnings.push(
+      `ty unavailable: ${location.reason}; Python resolves with python-path. Install it with \`uv tool install ty==${TY_VERSION}\`, or set CPG_TY to its path`,
+    );
+    return base;
+  }
+  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty' });
+  return (options) => {
+    const { extraPaths, misread } = tySearch(root, options, pythonImports(files));
+    const link = deps.createTy({
+      command: location.command,
+      host: deps.processHost,
+      budget: budgetOf(ctx),
+      outsideExternal: true,
+      search: { extraPaths: extraPaths.map((path) => join(root, path)), misread },
+      onWarning: (message) => ctx.warnings.push(message),
+    });
+    return [...base(options), fillAdapter(link)];
+  };
+}
+
 /**
  * `base` with basedpyright, first (`auto`) or filling what the others left (`fill`), if it is there.
  * Since basedpyright is on by default (owner decision 2026-12-22), it is looked for only when the
@@ -31,8 +86,10 @@ function withPythonChecker(
 ): CreateLinks {
   const { resolve } = ctx.req.config;
   const checkerSwitch = resolve?.python?.basedpyright;
-  if (checkerSwitch !== 'auto' && checkerSwitch !== 'fill') return base;
+  const isTy = resolve?.python?.checker === 'fill';
+  if (!isTy && checkerSwitch !== 'auto' && checkerSwitch !== 'fill') return base;
   if (!extractedFiles.some((file) => /\.pyi?$/.test(file.path))) return base;
+  if (isTy) return withTy(deps, ctx, base, extractedFiles);
   const location = deps.locateChecker();
   if (location.kind === 'unavailable') {
     deps.recordChecker('python', { state: 'unavailable', reason: location.reason });
@@ -42,11 +99,7 @@ function withPythonChecker(
     return base;
   }
   deps.recordChecker('python', { state: 'on', withoutChecker: [] });
-  const budget = {
-    perSiteMs: resolve?.checker?.perSiteMs ?? CHECKER_PER_SITE_MS,
-    perFileMs: resolve?.checker?.perFileMs ?? CHECKER_PER_FILE_MS,
-    warmupMs: 4000,
-  };
+  const budget = budgetOf(ctx);
   const createChecker = (): Resolver =>
     deps.createChecker({
       command: location.command,

@@ -139,17 +139,30 @@ export function createBasedpyright(options: CheckerLinkOptions): Resolver {
 }
 
 /**
- * SEAT: finds nothing. Loop 15 decision 677. With `env.CPG_TY` set (non-empty): found at that path when `isFile` says so, else
+ * Loop 15 decision 677. With `env.CPG_TY` set (non-empty): found at that path when `isFile` says so, else
  * unavailable, `CPG_TY is <path>, which is not a file` (never PATH). Otherwise the first `<dir>/ty` that
  * `isFile` accepts over `env.PATH` split on `:`, empty entries skipped; then `bundled`, when `isFile`
  * accepts it. None: unavailable, `no ty on PATH`.
  */
 export function locateTy(
-  _env: Readonly<Record<string, string | undefined>>,
-  _isFile: (path: string) => boolean,
-  _bundled?: string,
+  env: Readonly<Record<string, string | undefined>>,
+  isFile: (path: string) => boolean,
+  bundled?: string,
 ): CheckerLocation {
-  return { kind: 'unavailable', reason: 'SEAT' };
+  const override = env['CPG_TY'];
+  if (override !== undefined && override !== '') {
+    return isFile(override)
+      ? { kind: 'found', command: override }
+      : { kind: 'unavailable', reason: `CPG_TY is ${override}, which is not a file` };
+  }
+  const onPath = (env['PATH'] ?? '')
+    .split(':')
+    .filter((dir) => dir !== '')
+    .map((dir) => join(dir, 'ty'));
+  const command = [...onPath, ...(bundled === undefined ? [] : [bundled])].find(isFile);
+  return command === undefined
+    ? { kind: 'unavailable', reason: 'no ty on PATH' }
+    : { kind: 'found', command };
 }
 
 /** The default `EngineDeps.locateTy`: `this host does not look for ty`. */
