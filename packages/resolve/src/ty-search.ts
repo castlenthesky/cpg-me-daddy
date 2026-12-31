@@ -169,7 +169,7 @@ function importWithout(statement: string, rest: string, modules: ReadonlySet<str
       return { module, alias, names, at };
     });
   if (elements.every(({ at }) => at === -1)) return statement;
-  const unbound = elements.filter(({ alias, at }) => at === 0 || (at > 0 && alias !== undefined));
+  const unbound = elements.filter(({ at }) => at === 0);
   const kept = elements.filter((element) => !unbound.includes(element));
   const bind = (all: typeof elements): string =>
     all.map(({ alias, names }) => `${alias ?? names[0] ?? ''}=`).join('') + UNBOUND;
