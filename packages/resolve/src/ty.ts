@@ -118,7 +118,8 @@ const isUnknown = (types: readonly string[]): boolean =>
  *
  * Known limits, each a site left open and never a wrong link, but for the first two:
  * 1. A property that returns something callable is its getter, never what the getter gives.
- * 2. A value of type `Base | Child` whose child does not redeclare the method is answered with Base's.
+ * 2. A value of type `Base | Child` is a `Base` to ty: the answer is Base's method alone, also where Child
+ *    declares its own.
  * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only.
  * 4. A module cpg does not index (an excluded file) hides nothing: ty may read it where python-path has none.
  * 5. An import hidden from ty leaves open what rests on it: a path a test runner or `sys.path` adds, and
