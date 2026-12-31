@@ -320,10 +320,10 @@ function isBoundLocally(frames: readonly ScopeFrame[], name: string, site: strin
   return false;
 }
 
-/** Whether the site's own scope imports `name`: what it calls is that import, never a def of the file. */
-function isImportedAt(frames: readonly ScopeFrame[], name: string, site: string): boolean {
+/** Whether an import binds `name` where the site stands: it calls that import, never a def of the module. */
+function isImportedAt(frames: readonly ScopeFrame[], name: string): boolean {
   const frame = frames.findLast((f) => bindsName(f, name) || f.declaredGlobal?.has(name) === true);
-  return frame?.imported.has(name) === true && frame.owner === site;
+  return frame?.imported.has(name) === true;
 }
 
 /**
@@ -785,7 +785,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     readonly carrier?: RefSite['builtin'];
   } {
     if (info.receiverText !== undefined) return {};
-    if (isImportedAt(region.frames, info.calleeName, siteScope(region))) return {};
+    if (isImportedAt(region.frames, info.calleeName)) return {};
     const local = targets.get(info.calleeName);
     if (local !== undefined) return { edge: { fqn: local, status: 'resolved' } };
     const { builtin } = info;

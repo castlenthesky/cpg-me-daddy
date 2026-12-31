@@ -40,9 +40,9 @@ const firstOf = (module: string): string => module.split('.')[0] ?? '';
 
 /**
  * The modules that the SCRIPTS of `files` read beside themselves, where python-path finds none. A script
- * is a file with a script-only block (`PythonClasses.script`) in a folder that is a package: in any other
- * folder python-path searches the file's own folder already. What a script imports from its folder, at any
- * depth, runs in the script's process, so it reads beside the script too, and not beside itself.
+ * is a file with a script-only block (`PythonClasses.script`). What it imports from its folder, at any
+ * depth, runs in the script's process, so it reads beside the script too, and not beside itself. python-path
+ * searches a file's own folder only when that is no package.
  *
  * A name is left out when its first part is a module of the standard library or one python-path finds, or
  * when the file beside imports a module of that first part that is not beside: a script's `openai.py` that
@@ -81,7 +81,7 @@ export function modulesBesideScripts(
 
   for (const [script, { pythonClasses }] of files) {
     const folder = dirOf(script);
-    if (pythonClasses?.script !== true || under(folder, '__init__') === undefined) continue;
+    if (pythonClasses?.script !== true) continue;
     // A Set gives the files added while it is read.
     const reached = new Set([script]);
     for (const path of reached) {
