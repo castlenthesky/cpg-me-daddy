@@ -757,7 +757,9 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         expect(uses('m.py').filter((use) => use.includes('#pr()'))).toEqual(expected);
       });
 
-      // A dataclass generates its `__init__`, and ty names the one above it for that.
+      // A dataclass generates its `__init__`, and ty names the one above it for that. Under a decorator
+      // `inner` is what runs, and ty says so itself, unless `functools.wraps` declares `inner` to be the
+      // method it wraps: then the written method is the answer, though `inner` runs there too.
       it.each<readonly [string, readonly string[], string]>([
         [
           'one a dataclass generates',
@@ -766,14 +768,24 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         ],
         [
           'one under a decorator with no types',
-          ['class Mid:', '    @raw', '    def __init__(self, x): pass'],
+          ['class Mid:', '    @wrapped', '    def __init__(self, x): pass'],
           inM('Mid#__init__().'),
+        ],
+        [
+          'one under a decorator without functools.wraps: ty’s own answer stands',
+          ['class Mid:', '    @bare', '    def __init__(self, x): pass'],
+          inM('bare().inner().'),
         ],
       ])('`super().__init__()`: %s', async (_, mid, expected) => {
         const { calls } = await indexed({
           'm.py': [
             'from dataclasses import dataclass',
-            'def raw(f):',
+            'from functools import wraps',
+            'def bare(f):',
+            '    def inner(*a, **k): return f(*a, **k)',
+            '    return inner',
+            'def wrapped(f):',
+            '    @wraps(f)',
             '    def inner(*a, **k): return f(*a, **k)',
             '    return inner',
             'class Top:',
@@ -785,7 +797,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ].join('\n'),
         });
         expect(calls('m.py').filter((call) => call.includes(' __init__ '))).toEqual([
-          `11 __init__ ${expected}`,
+          `16 __init__ ${expected}`,
         ]);
       });
 
