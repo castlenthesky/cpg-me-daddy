@@ -63,8 +63,8 @@ class Life {
  * `initialize` with `{ processId: null, rootUri, workspaceFolders: [{ uri: rootUri, name: 'cpg' }],
  * capabilities: { window: { workDoneProgress: true }, textDocument: { definition: { linkSupport:
  * true }, typeDefinition: { linkSupport: true } } } }`. When it answers ok, the life notifies
- * `initialized` and then `textDocument/didOpen` for every document held, in the order each was
- * first set, and is `warming` while one of its progress tokens is open, else `ready`. A token opens
+ * `initialized`, then what it is to be told (`tell`), and then `textDocument/didOpen` for every document
+ * held, in the order each was first set, and is `warming` while one of its progress tokens is open, else `ready`. A token opens
  * on the server's `window/workDoneProgress/create` request (answered `null`) or on a `$/progress`
  * whose `value.kind` is `begin`, and closes on a `$/progress` whose `value.kind` is `end`; the life
  * moves between `warming` and `ready` as tokens open and close. `workspace/configuration` is
@@ -85,6 +85,8 @@ class Life {
  */
 export class LanguageServer {
   private readonly docs = new Map<string, { readonly text: string; readonly version: number }>();
+  /** What every life is told, by method. */
+  private readonly told = new Map<string, unknown>();
   private phase: 'init' | 'running' | 'degraded' | 'closed' = 'init';
   private budget: number;
   private life: Life | undefined;
@@ -188,8 +190,11 @@ export class LanguageServer {
    * Holds a notification for every life: the current one is told at once when it is `warming` or `ready`,
    * and each later one right after `initialized`, before its documents. The last `params` of a method count.
    */
-  tell(_method: string, _params: unknown): void {
-    // SEAT (sprint 15G)
+  tell(method: string, params: unknown): void {
+    this.told.set(method, params);
+    const l = this.life;
+    if (this.phase === 'running' && l !== undefined && !l.ended && l.state !== 'starting')
+      l.connection?.notify(method, params);
   }
 
   /** Forgets the document; `textDocument/didClose` (`{ textDocument: { uri } }`) when the current life opened it. */
@@ -310,6 +315,7 @@ export class LanguageServer {
           return this.end(life, { message: refusal }, true);
         }
         conn.notify('initialized', {});
+        for (const [method, params] of this.told) conn.notify(method, params);
         for (const [uri, doc] of this.docs) this.openDoc(life, uri, doc.text, doc.version);
         if (life.ended) return;
         life.state = life.tokens.size > 0 ? 'warming' : 'ready';

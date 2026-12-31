@@ -3,6 +3,7 @@
 // raw bytes (a CRLF -> LF edit IS a change).
 
 import { createHash } from 'node:crypto';
+import type { Dirent } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isWorkspacePath, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
@@ -54,6 +55,10 @@ export interface WalkedDirectory {
   readonly unreadable?: string;
 }
 
+/** The names of a folder: a regular file's as it is, anything else's, a symlink's too, with a `/` after it. */
+export const namesOf = (entries: readonly Dirent[]): readonly string[] =>
+  entries.map((entry) => (entry.isFile() ? entry.name : `${entry.name}/`));
+
 /**
  * BMO-188 (controller decisions 348b, 348c): a path the walk could not read. `entry` `'file'`: an
  * admitted file it could not stat or read (also counted in `filesFailed`), or a `.gitignore` it could
@@ -92,6 +97,8 @@ export interface WalkResult {
   readonly files: readonly WalkedFile[];
   /** Every visited directory including the root, in the same descent order. */
   readonly directories: readonly WalkedDirectory[];
+  /** Every name in each directory it listed, left out or not, as `namesOf` spells them. */
+  readonly names: ReadonlyMap<WorkspacePath, readonly string[]>;
   /** The directories excluded, by `exclude` or .gitignore, and so never entered, in walk order. */
   readonly skippedDirectories: readonly WorkspacePath[];
   /** The rules of every .gitignore the walk read, for judging what changes after it. */
@@ -129,6 +136,7 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
 
   const files: WalkedFile[] = [];
   const directories: WalkedDirectory[] = [];
+  const names = new Map<WorkspacePath, readonly string[]>();
   const skippedDirectories: WorkspacePath[] = [];
   const stats = {
     directoriesVisited: 0,
@@ -164,6 +172,7 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
       return;
     }
     const entries = listing.value;
+    names.set(relDir, namesOf(entries));
     let listedGitignore: WorkspacePath | undefined;
 
     const sorted = entries.toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -287,6 +296,7 @@ export async function walkWorkspace(options: WalkOptions): Promise<WalkResult> {
   return {
     files,
     directories,
+    names,
     skippedDirectories,
     gitignore,
     trackedIgnored,

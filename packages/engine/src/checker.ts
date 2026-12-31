@@ -55,10 +55,10 @@ export interface CheckerLinkOptions {
   /**
    * The text of a file as the walk read it, the one its facts and its hash are of; rejects for a file the walk
    * did not read, and once the run is over (loop 15 decision 770). The engine always gives it; without it, as in
-   * a harness with no walk, the link reads the disk. SEAT (sprint 15G): not given yet.
+   * a harness with no walk, the link reads the disk.
    */
   readonly readText?: (absolutePath: string) => Promise<string>;
-  /** The files and folders the walk found, asked once it is done. SEAT. */
+  /** The files and folders the walk found, asked once it is done. */
   readonly indexed?: () => IndexedFiles;
 }
 
@@ -76,7 +76,7 @@ export interface TyLinkOptions extends CheckerLinkOptions {
   readonly search: TySearch;
   /** The pass's Python files, whose classes ty is asked about first (loop 15 decision 715). */
   readonly files?: PythonFiles;
-  /** Whether what ty reads itself is what the walk found (loop 15 decision 770). SEAT (sprint 15G): not given yet. */
+  /** Whether what ty reads itself is what the walk found (loop 15 decision 770). */
   readonly surroundings?: TySurroundings;
 }
 
@@ -134,11 +134,13 @@ export function createTy(options: TyLinkOptions): Resolver {
   return new TyResolver({
     host: options.host,
     command: [options.command, 'server'],
-    readText: (p) => readFile(p, 'utf8'),
+    readText: options.readText ?? ((p) => readFile(p, 'utf8')),
     realpath: (p) => realpath(p),
     budget: options.budget,
     search: options.search,
     ...(options.files !== undefined ? { files: options.files } : {}),
+    ...(options.indexed !== undefined ? { indexed: options.indexed } : {}),
+    ...(options.surroundings !== undefined ? { surroundings: options.surroundings } : {}),
     onWarning: options.onWarning,
     ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });
@@ -263,7 +265,8 @@ export function createTsChecker(options: CheckerLinkOptions): WarmResolver {
   return new TsCheckerResolver({
     host: options.host,
     command: [process.execPath, '-e', TS_CHECKER_SOURCE, options.command],
-    readText: (p) => readFile(p, 'utf8'),
+    readText: options.readText ?? ((p) => readFile(p, 'utf8')),
+    ...(options.indexed === undefined ? {} : { indexed: options.indexed }),
     realpath: (p) => realpath(p),
     budget: options.budget,
     onWarning: options.onWarning,

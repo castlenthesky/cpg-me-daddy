@@ -91,6 +91,7 @@ import type {
   WatchEvent,
   WatchRequest,
 } from './port';
+import { outsideOfTy } from './ty-inputs';
 import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
 import { PassWorkspace } from './resolve-stages/workspace';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
@@ -180,7 +181,6 @@ export interface EngineDeps {
    * Loop 15 decision 770: what ty reads outside the workspace at `root`; ty is not asked when that changes while
    * it starts. The engine reads no environment: the hosts pass `outsideOfTy` over their own. Default:
    * `outsideOfTy` over none, so the user's ty.toml and the packages of an active environment are not looked at.
-   * SEAT (sprint 15G): not read yet.
    */
   readonly outsideOfTy?: (root: string) => Promise<readonly string[]>;
   /**
@@ -507,6 +507,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     processHost,
     locateTy: locateTyOf,
     createTy: createTyOf,
+    outsideOfTy: deps.outsideOfTy ?? ((root) => outsideOfTy(root, {})),
     resetCheckers: () => {
       checkerRecord = { state: 'off' };
       withoutChecker.clear();
@@ -539,7 +540,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * resolve.typescript.checker is fill: its link, already warming on the root, so TypeScript loads
    * its projects while the run walks and extracts; or why there is none.
    */
-  function startTsChecker({ req, warnings }: IndexContext): TsPass | undefined {
+  function startTsChecker({ req, texts, warnings }: IndexContext): TsPass | undefined {
     const { root, resolve } = req.config;
     if (resolve?.typescript?.checker !== 'fill') return undefined;
     const location = locateTs(root);
@@ -554,6 +555,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       },
       // The TypeScript checker only ever fills (decision 542).
       outsideExternal: true,
+      ...(texts === undefined ? {} : { readText: texts.readText, indexed: texts.indexed }),
       onWarning: (message) => warnings.push(message),
     });
     link.warm?.(root);
@@ -575,6 +577,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       return await runIndexWith(ctx, ts);
     } finally {
       if (ts?.kind === 'started') await ts.link.close();
+      ctx.texts?.drop();
     }
   }
 

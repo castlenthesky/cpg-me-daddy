@@ -16,6 +16,7 @@ import {
   locateTypescript,
   locateCpython,
   nodeProcessHost,
+  outsideOfTy,
   trackedIgnored,
   tyFinder,
 } from '@cpg/engine';
@@ -76,6 +77,7 @@ void run(process.argv.slice(2), io, {
   createEngine: (config) =>
     createEngine(config, {
       locateTy: findTy,
+      outsideOfTy: (root) => outsideOfTy(root, process.env),
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),

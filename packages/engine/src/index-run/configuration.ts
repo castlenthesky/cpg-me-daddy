@@ -43,7 +43,7 @@ export interface ProjectConfiguration {
  * Reads, into `texts`, every extends target `buildTsProject` names (its `wanted` set) that the walk
  * admitted and `texts` lacks, until none is new (decisions 470 (e) and 473): a target may itself
  * extend another. A file the probe cannot read is held as `undefined`. Resolves with `readOtherwise`: the
- * file may have changed since the walk hashed it (C-WATCH INV-26).
+ * file may have changed since the walk hashed it (C-WATCH INV-26), and `onOther` is given its text then.
  */
 async function readExtendsTargets(
   texts: Map<WorkspacePath, string | undefined>,
@@ -51,6 +51,7 @@ async function readExtendsTargets(
   unread: ReadonlyMap<WorkspacePath, string>,
   walked: ReadonlyMap<WorkspacePath, string>,
   probe: NodeWatchProbe,
+  onOther: (path: WorkspacePath, bytes: Uint8Array) => void,
 ): Promise<ReadonlyMap<WorkspacePath, string>> {
   const readOtherwise = new Map<WorkspacePath, string>();
   for (;;) {
@@ -65,7 +66,10 @@ async function readExtendsTargets(
         try {
           const bytes = await probe.read(path);
           const revision = revisionOf(bytes);
-          if (revision !== first) readOtherwise.set(path, revision);
+          if (revision !== first) {
+            readOtherwise.set(path, revision);
+            onOther(path, bytes);
+          }
           return decodeConfigText(bytes);
         } catch {
           readOtherwise.set(path, first);
@@ -90,7 +94,9 @@ export async function readConfiguration(
     deps.languageOf,
     deps.codeTier,
     walkResult.trackedIgnored,
+    ctx.texts?.add,
   );
+  ctx.texts?.setWalk(walkResult);
 
   const linkerProbe = createWatchProbe(config.root);
   const linkerAdmission = createAdmission({ ...config, gitignore: walkResult.gitignore });
@@ -110,6 +116,7 @@ export async function readConfiguration(
     configUnread,
     new Map(walkResult.files.map((file) => [file.path, file.revision_id])),
     linkerProbe,
+    (path, bytes) => ctx.texts?.replace(path, bytes),
   );
   const tsProject = buildTsProject(configTexts, config.root, configUnread);
   ctx.warnings.push(...tsProjectWarnings(tsProject));

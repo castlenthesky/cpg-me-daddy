@@ -2,7 +2,13 @@
 // LanguageService behind a Language Server Protocol subset over stdio (the server is the composition
 // root's: packages/engine/src/ts-checker-server.ts). It fills what ts-path leaves open.
 import type { WorkspacePath } from '@cpg/model';
-import type { RefSite, Resolution, ResolutionReason, ResolverCapabilities } from './contract';
+import type {
+  RefSite,
+  Resolution,
+  ResolutionReason,
+  ResolverCapabilities,
+  ResolverWorkspace,
+} from './contract';
 import { fileURLToPath } from 'node:url';
 import { LspCheckerLink, type LspLinkOptions, type OutsideKind } from './lsp/link';
 import { oneTarget } from './resolution';
@@ -35,12 +41,14 @@ export interface IndexedFiles {
 
 /** The server's argv and the injected I/O; the server is not a dependency of @cpg/resolve. */
 export interface TsCheckerOptions extends LspLinkOptions {
-  /** Asked at `open`, once the walk is done. SEAT (sprint 15G): not read yet. */
+  /** Asked at `open`, once the walk is done; absent, the server reads the disk. */
   readonly indexed?: () => IndexedFiles;
 }
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/;
 const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
+/** What a TypeScript program may read: its own files, JavaScript, and every configuration. */
+const PROGRAM_FILE = /\.(?:[mc]?[jt]s|[jt]sx|json)$/;
 
 /**
  * id `ts-checker`, precision `checker`; capabilities: extensions `['.ts', '.tsx', '.mts', '.cts']`,
@@ -56,6 +64,8 @@ const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
  * - settle: an `ambiguous` answer with no `candidates` (every kept location mapped to one fqn: an
  *   overload set's signatures, a merged declaration) is that fqn's `resolved` answer: same target and
  *   definition, confidence 1, no reason. Every other answer is kept as placed.
+ * - open: with `indexed`, the server is told what files there are (`cpg/files`) and given the text of each
+ *   that a program may read, before the first question and again at each restart (loop 15 decision 770).
  * - close: first `onWarning` of the sites the server left unanswered, if there are any.
  */
 export class TsCheckerResolver extends LspCheckerLink {
@@ -68,6 +78,23 @@ export class TsCheckerResolver extends LspCheckerLink {
   };
 
   protected override readonly asksCold = true;
+
+  constructor(private readonly ts: TsCheckerOptions) {
+    super(ts);
+  }
+
+  override async open(workspace: ResolverWorkspace): Promise<void> {
+    await super.open(workspace);
+    if (this.ts.indexed === undefined) return;
+    const { directories, paths } = this.ts.indexed();
+    this.tell('cpg/files', { directories });
+    const files = paths.filter((filePath) => PROGRAM_FILE.test(filePath));
+    const texts = await Promise.all(files.map((filePath) => this.textAt(filePath)));
+    for (const [i, filePath] of files.entries()) {
+      const text = texts[i];
+      if (text !== undefined) this.give(filePath, text);
+    }
+  }
 
   /** Says once what the server left unanswered, then ends it. */
   override async close(): Promise<void> {

@@ -25,10 +25,11 @@ import {
   type PlaceSources,
 } from './lsp/link';
 import type { PythonFiles } from './python-scripts';
+import { unresolved } from './resolution';
+import type { IndexedFiles } from './ts-checker';
 import { basesToCut, withSupers, type BaseAnswer, type Cut, type SuperAsk } from './ty-bases';
 import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
-import type { IndexedFiles } from './ts-checker';
 import {
   namesOf,
   parameterImports,
@@ -53,10 +54,9 @@ export interface TySurroundings {
 export interface TyOptions extends LspLinkOptions {
   /**
    * The files the walk read, of which ty is given each Python one (`files` has those that were extracted alone).
-   * SEAT (sprint 15G): not read yet.
    */
   readonly indexed?: () => IndexedFiles;
-  /** Absent: nobody looks, and ty is asked whatever it read. SEAT (sprint 15G): not read yet. */
+  /** Absent: nobody looks, and ty is asked whatever it read. */
   readonly surroundings?: TySurroundings;
   /** Where ty searches beside its own folders, absolute, and what it would misread there (`tySearch`). */
   readonly search: TySearch;
@@ -88,6 +88,13 @@ export function tyOutside(uri: string): OutsideKind | undefined {
   if (/\/typeshed\/stubs\/|\/(?:site|dist)-packages\//.test(path)) return 'library';
   return /\/lib\/python3(?:\.\d+)?\//.test(path) ? 'builtin' : undefined;
 }
+
+/** How often ty is started, at most, while what it reads itself moves. */
+const MAX_STARTS = 5;
+/** Said when something moved and was back, or nobody could look: nobody knows what ty read. */
+const UNKNOWN_CHANGE = 'a module or a configuration file may have';
+/** What ty reads as a module. */
+const PYTHON_FILE = /\.pyi?$/;
 
 /** Whether the site names a member of something: `x.m`, `f().m`. */
 const isMember = ({ computedReceiver, kind, nameParts }: RefSite): boolean =>
@@ -189,6 +196,12 @@ export class TyResolver extends LspCheckerLink {
   private readonly supers = new Map<WorkspacePath, ReadonlyMap<string, SuperAsk>>();
   /** The sites that the second look owed an answer. */
   private missed = 0;
+  /** What ty read and the walk did not: it is not asked (loop 15 decision 770). */
+  private changed: string | undefined;
+  /** The sites it was not asked for that. */
+  private skipped = 0;
+  /** The restarts of both servers when they had read the folders. */
+  private restartsRead = 0;
   /** Whether ty left a base unsaid, so that the second look may lack a class. */
   private isPartial = false;
 
@@ -205,6 +218,20 @@ export class TyResolver extends LspCheckerLink {
    * file, names nothing for.
    */
   override async resolve(
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
+  ): Promise<ResolveBatch> {
+    if (this.changed === undefined) {
+      const batch = await this.answers(filePath, refs, ctx);
+      if (!(await this.hasReadOtherwise())) return batch;
+      this.changed = UNKNOWN_CHANGE;
+      await this.end();
+    }
+    return this.notAsked(filePath, refs, ctx);
+  }
+
+  private async answers(
     filePath: WorkspacePath,
     refs: readonly RefSite[],
     ctx?: ResolveContext,
@@ -236,12 +263,89 @@ export class TyResolver extends LspCheckerLink {
   }
 
   /**
+   * Starts ty, and again while what it reads of the disk itself moves, so that it is asked only when that is
+   * what the walk found (loop 15 decision 770). It lists a folder the first time an import leads there and
+   * never again, so it is made to resolve every import first, and what moves later is nothing to it.
+   */
+  override async open(workspace: ResolverWorkspace): Promise<void> {
+    const { surroundings } = this.ty;
+    if (surroundings === undefined || this.look !== undefined) return this.start(workspace);
+    for (let left = MAX_STARTS; left > 0; left -= 1) {
+      this.changed = await this.changedSince(surroundings);
+      if (this.changed !== undefined) return;
+      await this.start(workspace);
+      const imports = [...(this.ty.files ?? [])].flatMap(([filePath, { refSites }]) =>
+        refSites.flatMap(({ kind, position }) =>
+          kind === 'import'
+            ? [{ filePath, position, method: 'textDocument/definition' as const }]
+            : [],
+        ),
+      );
+      await Promise.all([this.askAll(imports), this.second?.askAll(imports)]);
+      this.restartsRead = this.status().restarts;
+      if (!(await surroundings.moved())) return;
+      await this.end();
+    }
+    this.changed = UNKNOWN_CHANGE;
+  }
+
+  /** What is not as the walk found it; when nobody can look, that is said, and ty is not asked. */
+  private async changedSince({ differs }: TySurroundings): Promise<string | undefined> {
+    try {
+      return await differs();
+    } catch (error) {
+      this.warn(
+        `what ty reads itself could not be looked at: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return UNKNOWN_CHANGE;
+    }
+  }
+
+  /** Whether a server started again in the middle of the pass, and lists the folders after something moved. */
+  private async hasReadOtherwise(): Promise<boolean> {
+    if (this.ty.surroundings === undefined || this.look !== undefined) return false;
+    return this.status().restarts !== this.restartsRead && this.ty.surroundings.moved();
+  }
+
+  /** Ends both servers, and forgets what they said. */
+  private async end(): Promise<void> {
+    await Promise.all([super.close(), this.second?.close()]);
+    this.second = undefined;
+    this.texts = undefined;
+    this.isPartial = false;
+    this.unread.clear();
+  }
+
+  private notAsked(
+    filePath: WorkspacePath,
+    refs: readonly RefSite[],
+    ctx?: ResolveContext,
+  ): ResolveBatch {
+    const isCancelled = ctx?.token?.isCancellationRequested === true;
+    const open = refs.filter((ref) => this.before(ref) === undefined).length;
+    if (!isCancelled) this.skipped += open;
+    const reason = isCancelled ? 'cancelled' : 'backend-unavailable';
+    return {
+      resolutions: refs.map((ref) => unresolved(ref, this.id, reason)),
+      diagnostics: {
+        resolverId: this.id,
+        filePath,
+        siteCount: refs.length,
+        backend: 'stopped',
+        degraded: open > 0,
+        elapsedMs: 0,
+        timedOutSites: 0,
+      },
+    };
+  }
+
+  /**
    * Opens every file before the first question (`giveAll`), first of all those ty would misread an import of,
    * so no other file's answer rests on it either (loop 15 decision 686). Then asks
    * ty about the bases of the classes, gives it each file that it misjudges written another way, and starts
    * the second look when ty knows nothing of a base, or when that look is shown a file otherwise.
    */
-  override async open(workspace: ResolverWorkspace): Promise<void> {
+  private async start(workspace: ResolverWorkspace): Promise<void> {
     await super.open(workspace);
     for (const filePath of new Set([
       ...this.ty.search.misread.keys(),
@@ -257,14 +361,16 @@ export class TyResolver extends LspCheckerLink {
     }
     const { files } = this.ty;
     if (files === undefined || this.look !== undefined) return;
-    const written = new Map<WorkspacePath, string>();
-    await Promise.all(
-      [...files.keys()].map(async (filePath) => {
-        const text = await this.textOf(absPath(workspace.rootPath, filePath));
-        if (text !== undefined) written.set(filePath, text);
-      }),
+    const written = await this.readAll(workspace.rootPath, [...files.keys()]);
+    // Not extracted, and still where an import may lead.
+    const others = await this.readAll(
+      workspace.rootPath,
+      (this.ty.indexed?.().paths ?? []).filter(
+        (path) => PYTHON_FILE.test(path) && !files.has(path),
+      ),
     );
     await this.giveAll(written);
+    await this.giveAll(others);
     const facts = await this.factsOf(files, written);
     const texts = safely(textsOf(files, facts), this.perFile);
     this.texts = texts;
@@ -288,7 +394,19 @@ export class TyResolver extends LspCheckerLink {
     const second = new TyResolver({ ...this.ty, onWarning }, { cuts, texts });
     await second.open(workspace);
     await second.giveAll(written);
+    await second.giveAll(others);
     this.second = second;
+  }
+
+  /** The text of each file that can be read. */
+  private async readAll(
+    rootPath: string,
+    paths: readonly WorkspacePath[],
+  ): Promise<ReadonlyMap<WorkspacePath, string>> {
+    const texts = await Promise.all(
+      paths.map(async (path) => [path, await this.textOf(absPath(rootPath, path))] as const),
+    );
+    return new Map(texts.flatMap(([path, text]) => (text === undefined ? [] : [[path, text]])));
   }
 
   /**
@@ -446,6 +564,10 @@ export class TyResolver extends LspCheckerLink {
   /** Says once what the pass did not get from ty, and why, before its servers end. */
   override async close(): Promise<void> {
     if (this.look !== undefined) return super.close();
+    if (this.skipped > 0)
+      this.warn(
+        `ty was not asked ${String(this.skipped)} site(s): ${this.changed ?? UNKNOWN_CHANGE} changed while the workspace was indexed; index again`,
+      );
     this.sayLost('ty', 'python-path');
     if (this.missed > 0) {
       this.warn(

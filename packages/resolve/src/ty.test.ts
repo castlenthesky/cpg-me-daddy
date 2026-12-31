@@ -1363,8 +1363,8 @@ describe('what ty reads itself has to be what the walk found', () => {
   interface Life {
     /** What each `differs` gives, in order; undefined after the last. */
     readonly differs?: readonly (string | undefined)[];
-    /** What each `moved` gives, in order; the last one again after it. */
-    readonly moved?: readonly boolean[];
+    /** What each `moved` gives, in order, the last one again after it; or by what has happened so far. */
+    readonly moved?: readonly boolean[] | ((order: readonly string[]) => boolean);
     readonly over?: Partial<TyOptions>;
     readonly hover?: string;
   }
@@ -1386,6 +1386,7 @@ describe('what ty reads itself has to be what the walk found', () => {
           moved: async () => {
             order.push('moved');
             moves += 1;
+            if (typeof moved === 'function') return moved(order);
             return moved[Math.min(moves, moved.length) - 1] ?? false;
           },
         },
@@ -1510,7 +1511,7 @@ describe('what ty reads itself has to be what the walk found', () => {
   });
 
   /** Two servers: ty, and the second look at a class whose base ty does not know. */
-  async function amongTwo(moved: readonly boolean[]) {
+  async function amongTwo(moved: Life['moved'] = [false]) {
     const base: RefSite = {
       ...plain,
       id: 'base',
@@ -1538,7 +1539,7 @@ describe('what ty reads itself has to be what the walk found', () => {
   }
 
   it('the server of the second look reads the folders too: it is looked at after that one has resolved the imports', async () => {
-    const { ask, fake, link, order } = await amongTwo([false]);
+    const { ask, fake, link, order } = await amongTwo();
     expect(fake.servers).toHaveLength(2);
     await ask();
     expect(order.indexOf('import 1')).toBeGreaterThan(order.indexOf('start 1'));
@@ -1546,10 +1547,21 @@ describe('what ty reads itself has to be what the walk found', () => {
     await link.close();
   });
 
-  it('something moved while that server started: it ends, and the next one is looked at the same way', async () => {
-    const { ask, fake, link, warnings } = await amongTwo([false, true, false]);
-    expect(fake.servers.map((server) => server.alive())).toEqual([true, false, true]);
+  it('something moved while that server started: it answers nothing, and the one in its place is looked at too', async () => {
+    let isBack = false;
+    const { ask, fake, link, order, warnings } = await amongTwo((soFar) => {
+      const isMoved = !isBack && soFar.includes('import 1');
+      isBack ||= isMoved;
+      return isMoved;
+    });
+    expect(isBack).toBe(true);
     expect(await ask()).toEqual(GOOD);
+    // Whether the first server goes with it is the link's own affair.
+    expect(fake.servers[1]?.alive()).toBe(false);
+    const last = fake.servers.length - 1;
+    expect(last).toBeGreaterThan(1);
+    expect(fake.servers[last]?.alive()).toBe(true);
+    expect(order.lastIndexOf('moved')).toBeGreaterThan(order.indexOf(`import ${String(last)}`));
     await link.close();
     expect(bothLooks(warnings)).toEqual([]);
   });

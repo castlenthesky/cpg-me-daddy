@@ -421,7 +421,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       ]);
     });
 
-    it('a file that cannot be read when ty starts and is never asked: no edge rests on its import (decision 700)', async () => {
+    it('a file that is not there when ty starts and is never asked: no edge rests on its import (decisions 700 and 770)', async () => {
       const files: Files = {
         ...TWO,
         // No site of its own that ty is asked for: `make` is python-path's.
@@ -432,8 +432,10 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       expect(open.calls(USE)).toEqual(['2 run unresolved']);
       const { calls, report } = await indexed(files, nodeProcessHost(), 'p-b/bb/third.py');
       expect(calls(USE)).toEqual(['2 run unresolved']);
-      expect(report.warnings).toHaveLength(1);
-      expect(report.warnings[0]).toContain('p-b/bb/third.py');
+      expect(report.warnings).toEqual([
+        expect.stringMatching(/^ty was not asked \d+ site\(s\): p-b\/bb\/third\.py changed while/),
+        expect.stringMatching(/^resolve: \d+ degraded batch\(es\)/),
+      ]);
     });
 
     it('a server that dies is given the same text when it starts again', async () => {

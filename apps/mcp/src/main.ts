@@ -13,6 +13,7 @@ import type {
   isFileSync,
   locateCpython,
   nodeProcessHost,
+  outsideOfTy,
   trackedIgnored,
   tyFinder,
 } from '@cpg/engine';
@@ -116,6 +117,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     isFileSync: typeof isFileSync;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
+    outsideOfTy: typeof outsideOfTy;
     trackedIgnored: typeof trackedIgnored;
     tyFinder: typeof tyFinder;
   } = load('@cpg/engine');
@@ -134,6 +136,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     createEngine: (config) =>
       engine.createEngine(config, {
         locateTy: findTy,
+        outsideOfTy: (root) => engine.outsideOfTy(root, process.env),
         locatePython: engine.locateCpython(
           process.env,
           engine.isFileSync,

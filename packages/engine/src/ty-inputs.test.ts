@@ -186,6 +186,23 @@ describe('what is not as the walk found it', () => {
   });
 });
 
+describe('a configuration the walk listed and did not read: too large, a symlink, left out', () => {
+  it('is what the first look found, and is said by its path in the workspace', async () => {
+    const root = folder({ ...TREE, 'ty.toml': 'a = 1\n' });
+    const inputs = createTyInputs({
+      root,
+      directories: { ...DIRECTORIES, '.': [...DIRECTORIES['.'], 'ty.toml'] },
+      revisions: new Map([['pyproject.toml', sha(PYPROJECT)]]),
+      names: new Set(['lib']),
+      outside: [],
+    });
+    made.push(inputs);
+    expect(await inputs.differs()).toBeUndefined();
+    writeFileSync(join(root, 'ty.toml'), 'a = 2\n');
+    expect(await inputs.differs()).toBe('ty.toml');
+  });
+});
+
 describe('what came and went meanwhile', () => {
   it.each<readonly [string, (root: string) => void, boolean]>([
     ['nothing', () => {}, false],
@@ -276,6 +293,32 @@ describe('what came and went meanwhile', () => {
     expect(await inputs.moved()).toBe(true);
     expect(await inputs.differs()).toBeUndefined();
     touch(join(root, 'pkg/sub.pyi'));
+    expect(await inputs.moved()).toBe(true);
+  });
+
+  it('a folder no import names, with an imported module in it, moved away and back', async () => {
+    const root = folder({ 'src/deep/lib.py': '', 'docs/x.py': '' });
+    const inputs = createTyInputs({
+      root,
+      directories: {
+        '.': ['docs/', 'src/'],
+        docs: ['x.py'],
+        src: ['deep/'],
+        'src/deep': ['lib.py'],
+      },
+      revisions: new Map(),
+      names: new Set(['lib']),
+      outside: [],
+    });
+    made.push(inputs);
+    await inputs.differs();
+    const thereAndBack = (path: string): void => {
+      renameSync(join(root, path), join(root, 'away'));
+      renameSync(join(root, 'away'), join(root, path));
+    };
+    thereAndBack('docs');
+    expect(await inputs.moved()).toBe(false);
+    thereAndBack('src');
     expect(await inputs.moved()).toBe(true);
   });
 

@@ -12,6 +12,7 @@ import {
 } from '@cpg/resolve';
 import { CHECKER_PER_FILE_MS, CHECKER_PER_SITE_MS } from '../checker';
 import { fillAdapter } from '../fill-adapter';
+import { createTyInputs, type TyInputs } from '../ty-inputs';
 import {
   failedFileWarnings,
   passFailure,
@@ -46,6 +47,16 @@ const pythonImports = (files: readonly ExtractedFile[]): PythonImports =>
 const pythonFiles = (files: readonly ExtractedFile[]): PythonFiles =>
   new Map(files.flatMap((file) => (/\.pyi?$/.test(file.path) ? [[file.path, file] as const] : [])));
 
+/** Every part of every module and name that an import of the pass says. */
+const namesSaid = (files: readonly ExtractedFile[]): ReadonlySet<string> =>
+  new Set(
+    files.flatMap(({ refSites }) =>
+      refSites.flatMap(({ importBinding: said }) =>
+        said === undefined ? [] : [...said.module.split('.'), said.imported ?? ''],
+      ),
+    ),
+  );
+
 /**
  * `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). It is on by
  * default (decision 696), so it is looked for only when the pass extracted a `.py` or `.pyi` file: a workspace
@@ -56,10 +67,10 @@ async function withTy(
   ctx: IndexContext,
   base: CreateLinks,
   files: readonly ExtractedFile[],
-): Promise<CreateLinks> {
+): Promise<{ readonly links: CreateLinks; readonly inputs?: TyInputs }> {
   const { root, resolve } = ctx.req.config;
-  if (resolve?.python?.checker !== 'fill') return base;
-  if (!files.some(({ path }) => /\.pyi?$/.test(path))) return base;
+  if (resolve?.python?.checker !== 'fill') return { links: base };
+  if (!files.some(({ path }) => /\.pyi?$/.test(path))) return { links: base };
   const location = await deps.locateTy({
     signal: ctx.signal,
     download: ctx.req.download !== false,
@@ -69,13 +80,23 @@ async function withTy(
     ctx.warnings.push(
       `ty unavailable: ${location.reason}; Python resolves with python-path. Install it with \`uv tool install ty==${TY_VERSION}\`, or set CPG_TY to its path`,
     );
-    return base;
+    return { links: base };
   }
   const { command, how, note } = location;
   if (note !== undefined) ctx.warnings.push(note);
   const at = how === undefined ? {} : { at: `${command} (${how})` };
   deps.recordChecker('python', { state: 'on', withoutChecker: [], ...at });
-  return (options) => {
+  const { texts } = ctx;
+  const inputs =
+    texts &&
+    createTyInputs({
+      root,
+      directories: texts.indexed().directories,
+      revisions: texts.revisions(),
+      names: namesSaid(files),
+      outside: await deps.outsideOfTy(root),
+    });
+  const links: CreateLinks = (options) => {
     const { extraPaths, misread } = tySearch(root, options, pythonImports(files));
     const link = deps.createTy({
       command,
@@ -84,10 +105,13 @@ async function withTy(
       outsideExternal: true,
       search: { extraPaths: extraPaths.map((path) => join(root, path)), misread },
       files: pythonFiles(files),
+      ...(texts === undefined ? {} : { readText: texts.readText, indexed: texts.indexed }),
+      ...(inputs === undefined ? {} : { surroundings: inputs }),
       onWarning: (message) => ctx.warnings.push(message),
     });
     return [...base(options), fillAdapter(link)];
   };
+  return { links, ...(inputs === undefined ? {} : { inputs }) };
 }
 
 /** `base` with the run's TypeScript checker filling what the others left, if there is one. */
@@ -131,12 +155,8 @@ export async function resolveFiles(
   const { config } = ctx.req;
   const sourceRoots: SourceRootsSetting = config.resolve?.python?.sourceRoots ?? 'auto';
   deps.resetCheckers();
-  const createLinks = withTsChecker(
-    deps,
-    ctx,
-    ts,
-    await withTy(deps, ctx, deps.createLinks, extractedFiles),
-  );
+  const { inputs, links } = await withTy(deps, ctx, deps.createLinks, extractedFiles);
+  const createLinks = withTsChecker(deps, ctx, ts, links);
   const pass = await runResolvePass(extractedFiles, {
     rootPath: config.root,
     sourceRoots,
@@ -144,7 +164,7 @@ export async function resolveFiles(
     tsProject: configuration.tsProject,
     createLinks,
     ambient: configuration.ambient,
-  });
+  }).finally(() => inputs?.close());
   ctx.warnings.push(...passWarnings(pass));
   return pass;
 }
