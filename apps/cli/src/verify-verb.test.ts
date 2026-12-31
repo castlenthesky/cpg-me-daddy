@@ -382,6 +382,8 @@ describe('cpg verify wiring', () => {
     expect(f.indexed).toHaveLength(1);
     expect(f.indexed[0]?.session).toBe(f.sessions[0]);
     expect(f.indexed[0]?.resumeFrom).toBeNull();
+    // Sprint 15D (C1.6): verify says which ty there is, and downloads none.
+    expect(f.indexed[0]?.download).toBe(false);
     expect(f.indexed[0]?.config).toMatchObject({ root: w });
     expect(f.calls).toHaveLength(1);
     expect(f.calls[0]?.session).toBe(f.sessions[1]);

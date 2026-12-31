@@ -32,6 +32,7 @@ import {
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type TyAsk,
   type TyLinkOptions,
   type WarmResolver,
 } from './checker';
@@ -178,10 +179,12 @@ export interface EngineDeps {
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
    * Loop 15 decision 677: where ty is, asked once per index pass while resolve.python.checker is fill
-   * and the pass extracted a Python file. A host passes `locateTy` over its environment. Default:
+   * and the pass extracted a Python file. The hosts pass one `tyFinder` over their environment, which
+   * downloads the pinned release when there is none (sprint 15D); the pass waits for it. A found one's
+   * `note` is a warning of the index, its `how` is resolution-health's. It must not reject. Default:
    * unavailable, `this host does not look for ty`.
    */
-  readonly locateTy?: () => CheckerLocation;
+  readonly locateTy?: (ask: TyAsk) => CheckerLocation | Promise<CheckerLocation>;
   /** Builds the ty link for one index pass. Default: `createTy` (TyResolver on `[command, 'server']`). */
   readonly createTy?: (options: TyLinkOptions) => Resolver;
   /**
@@ -676,7 +679,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
     async connect(
       target: StoreTarget,
-      opts: { readonly readOnly: boolean },
+      // SEAT (sprint 15D): rebuild is not looked at.
+      opts: { readonly readOnly: boolean; readonly rebuild?: boolean },
     ): Promise<EngineSession> {
       // REAL. consumers.store 'falkor': FalkorDB opens first (the call most likely to fail, so a
       // refusal opens no sink); a write session composes it into the sinks writeAll writes, after

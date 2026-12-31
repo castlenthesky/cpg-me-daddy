@@ -119,7 +119,7 @@ function standIn(over: Partial<HostEngine> = {}) {
 }
 
 /** The host's end of a channel `serveEngine` serves: `next()` is the worker's next message. */
-function channel(create: (config: EngineConfig, backend: WatchBackend) => HostEngine) {
+function channel(create: Parameters<typeof serveEngine>[1]) {
   const { port1, port2 } = new MessageChannel();
   ports.push(port1, port2);
   serveEngine(port2, create);
@@ -213,6 +213,35 @@ describe('serveEngine: create and connect', () => {
         error: { ...error, fields: { failure: FAILURE } },
       });
     expect(asked).toBe(1);
+  });
+});
+
+// Sprint 15D: what the worker's search for ty hears of the host, and tells it.
+describe('serveEngine: ty', () => {
+  it("create gets the host's earlier failure, or none; what it says and why it failed are posted", async () => {
+    const seen: (string | undefined)[] = [];
+    const ask = (tyFailed?: string) => {
+      const c = channel((config, backend, ty) => {
+        seen.push(ty.failed);
+        ty.say('downloading ty');
+        ty.onFailed('its download failed: offline');
+        return standIn().create(config, backend);
+      });
+      c.send({
+        type: 'create',
+        config: CONFIG,
+        watch: CAPS,
+        ...(tyFailed === undefined ? {} : { tyFailed }),
+      });
+      return c;
+    };
+    const c = ask();
+    expect([await c.next(), await c.next()]).toStrictEqual([
+      { type: 'say', line: 'downloading ty' },
+      { type: 'ty-failed', why: 'its download failed: offline' },
+    ]);
+    await ask('it failed before').next();
+    expect(seen).toEqual([undefined, 'it failed before']);
   });
 });
 

@@ -206,15 +206,18 @@ const tick = (): Promise<void> =>
   });
 
 /** A new engine on a FakeWorker, that worker, and the host backend it was given. */
-function fake(host = hostBackend()) {
+function fake(host = hostBackend(), ty: { failed?: string } = {}) {
+  const said: string[] = [];
   const engine = createWorkerEngine(CONFIG, {
     Worker: FakeWorker,
     entry: ENTRY,
     backend: host.backend,
+    say: (line) => said.push(line),
+    ty,
   });
   const worker = made.at(-1);
   if (worker === undefined) throw new Error('no worker was made');
-  return { engine, worker, subscriptions: host.subscriptions };
+  return { engine, worker, subscriptions: host.subscriptions, said, ty };
 }
 
 /** connect, answered with OPENED. */
@@ -257,6 +260,31 @@ describe('createWorkerEngine: the worker', () => {
     expect(worker.posted).toStrictEqual([{ type: 'create', config: CONFIG, watch: CAPS }]);
     fake();
     expect(made).toHaveLength(2);
+  });
+});
+
+// Sprint 15D: the worker finds ty and may download it. Its lines go to the extension's log, and a failed
+// download is remembered for the host's life, since each watch has a worker of its own.
+describe('createWorkerEngine: ty', () => {
+  it("the worker's say goes to say, as it is, and to nobody else", () => {
+    const { worker, said } = fake();
+    worker.answer({ type: 'say', line: 'downloading ty' });
+    expect(said).toEqual(['downloading ty']);
+    expect(worker.posted).toHaveLength(1);
+  });
+
+  it('create names no failure until there is one', () => {
+    expect(fake().worker.posted[0]).toStrictEqual({ type: 'create', config: CONFIG, watch: CAPS });
+  });
+
+  it("a worker's ty-failed is told to the next worker's create", () => {
+    const { worker, ty } = fake();
+    worker.answer({ type: 'ty-failed', why: 'its download failed: offline' });
+    const next = fake(hostBackend(), ty);
+    expect(next.worker.posted[0]).toMatchObject({
+      type: 'create',
+      tyFailed: 'its download failed: offline',
+    });
   });
 });
 
@@ -675,7 +703,13 @@ describe('createWorkerEngine: the worker ends unasked (no hang)', () => {
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const entry = join(dir, 'throws.js');
     writeFileSync(entry, "throw new Error('no engine here');\n");
-    const engine = createWorkerEngine(CONFIG, { Worker, entry, backend: hostBackend().backend });
+    const engine = createWorkerEngine(CONFIG, {
+      Worker,
+      entry,
+      backend: hostBackend().backend,
+      say: () => {},
+      ty: {},
+    });
     const reason = await reasonOf(engine.connect(ASKED, { readOnly: false }));
     expect(reason).toHaveProperty('message', 'the engine worker stopped: no engine here');
   });
@@ -752,6 +786,8 @@ describe('createWorkerEngine with serveEngine (loopback)', () => {
       Worker: loopback(engineSide),
       entry: ENTRY,
       backend: host.backend,
+      say: () => {},
+      ty: {},
     });
     const session = await engine.connect(ASKED, { readOnly: false });
     expect(session.target).toStrictEqual({ ...ASKED, graph: 'opened' });

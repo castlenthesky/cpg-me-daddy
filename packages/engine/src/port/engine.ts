@@ -51,7 +51,17 @@ export interface CpgEngine {
     readonly version: string;
     readonly languages: readonly string[];
   };
-  connect(target: StoreTarget, opts: { readonly readOnly: boolean }): Promise<EngineSession>;
+  /**
+   * `rebuild` (sprint 15D, `cpg index --rebuild`): the FalkorDB graph key is dropped and created again,
+   * whatever it holds; engine-rejected with `readOnly` or without the falkor store. A graph that connect
+   * creates or rebuilds is marked unfinished until `index` has written all of it: verify, inspect,
+   * inspectShared and read refuse it until then (engine-rejected), so a stopped index is never read as a
+   * whole graph.
+   */
+  connect(
+    target: StoreTarget,
+    opts: { readonly readOnly: boolean; readonly rebuild?: boolean },
+  ): Promise<EngineSession>;
   index(
     req: IndexRequest,
     onProgress: (progress: IndexProgress) => void,

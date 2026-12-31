@@ -20,9 +20,22 @@ export interface ServerPort {
   on(event: 'message', listener: (message: ToWorker) => void): unknown;
 }
 
+/** What the worker's search for ty takes from the extension host, and tells it (sprint 15D). */
+export interface TyHost {
+  /** `create.tyFailed`. */
+  readonly failed: string | undefined;
+  /** Posts `say`. */
+  readonly say: (line: string) => void;
+  /** Posts `ty-failed`. */
+  readonly onFailed: (why: string) => void;
+}
+
+/** SEAT (sprint 15D): it hears and tells nothing. */
+const NO_TY: TyHost = { failed: undefined, say: () => {}, onFailed: () => {} };
+
 /**
  * Serves one engine on `port`.
- * - `create`: `create(config, backend)` makes the engine, once. When it throws, every later call is
+ * - `create`: `create(config, backend, ty)` makes the engine, once. When it throws, every later call is
  *   `failed` with what it threw. `backend` is the watch backend proxy below; its `capabilities` are
  *   `create.watch`.
  * - `connect`: `engine.connect(target, { readOnly })`; `connected` with the session's target, and the
@@ -54,7 +67,7 @@ export interface ServerPort {
  */
 export function serveEngine(
   port: ServerPort,
-  create: (config: EngineConfig, backend: WatchBackend) => HostEngine,
+  create: (config: EngineConfig, backend: WatchBackend, ty: TyHost) => HostEngine,
 ): void {
   const post = (message: FromWorker): void => {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- MessagePort.postMessage takes no targetOrigin (Window's does).
@@ -139,7 +152,7 @@ export function serveEngine(
       case 'create':
         if (engine !== undefined) return;
         try {
-          const made = create(message.config, makeBackend(message.watch));
+          const made = create(message.config, makeBackend(message.watch), NO_TY);
           engine = () => made;
         } catch (thrown: unknown) {
           engine = () => {

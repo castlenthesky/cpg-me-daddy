@@ -40,6 +40,7 @@ import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp } from '@cpg/store';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { openHost, streamOf } from '../test/support/folding-host';
 import { ANALYZE_DEFAULTS } from './analyze/types';
 import { unusedFunctions } from './analyze/unused-function';
@@ -262,7 +263,7 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
         store: {
           ...followed,
           graphName: graph,
-          read: async () => ({ data: [], wallMs: 1, serverMs: 1, meta: [], columns: [] }),
+          read: wholeRead,
           schemaVersion: () => Promise.resolve(undefined),
         },
         bootstrapReport: undefined,

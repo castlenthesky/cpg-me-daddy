@@ -32,7 +32,8 @@ export {
   locateTypescript,
   nodeProcessHost,
 } from './checker';
-export type { CheckerLinkOptions, CheckerLocation, TyLinkOptions } from './checker';
+export type { CheckerLinkOptions, CheckerLocation, TyAsk, TyLinkOptions } from './checker';
+export { tyFinder } from './ty/find';
 export {
   CHECK_BUDGET_MS,
   createPythonValidator,

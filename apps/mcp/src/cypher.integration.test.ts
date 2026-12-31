@@ -116,6 +116,8 @@ async function fixture(label: string, cypher: string): Promise<Fixture> {
   const graph = await openTestGraph(label);
   await bootstrapSchema(graph.client);
   await graph.client.query(cypher);
+  // As the end of an index leaves it (sprint 15D): the engine reads no graph before that.
+  await graph.client.query('MATCH (m:META_DATA) SET m.unfinished = false');
   const client = sharedClient(graph.client);
   const openFalkor = async (config: CpgStoreConfig): Promise<OpenedCpgStore> => {
     const store = createFalkorStore({ client, queryTimeoutMs: config.queryTimeoutMs });
@@ -623,6 +625,7 @@ describe.skipIf(!available)(
         // The CODE write makes the key again; bootstrap then creates META_DATA anew (write_seq 0).
         await graph.client.query(CODE);
         await bootstrapSchema(graph.client);
+        await graph.client.query('MATCH (m:META_DATA) SET m.unfinished = false');
       });
       const envelope = await queryCypher(source, { query: QUERY });
       expect(envelope.partial).toBe(true);
@@ -637,17 +640,24 @@ describe.skipIf(!available)(
       );
     });
 
-    it('a graph with no META_DATA (no bootstrap): no-write-counter, partial, both readings null', async () => {
-      f = await fixture('mcp cypher counter none', CODE);
-      await f.graph.client.query('MATCH (m:META_DATA) DELETE m');
-      const envelope = await queryCypher(f.source, { query: QUERY });
-      expect(envelope.partial).toBe(true);
-      expect(resultOf(envelope)['trust']).toMatchObject({
-        counted: 'no-write-counter',
-        write_seq: { before: null, after: null },
-        created_at: null,
-      });
-    });
+    // Sprint 15D (C1.7): the engine reads no graph an index has not finished. Before it, the first of these
+    // two was answered, as partial with no-write-counter.
+    it.each([
+      ['with no META_DATA (no bootstrap)', 'DELETE m'],
+      ['whose index was stopped', 'SET m.unfinished = true'],
+    ])(
+      'a graph %s: read-failed, no rows, and it says the graph is not whole',
+      async (_which, change) => {
+        f = await fixture('mcp cypher counter none', CODE);
+        await f.graph.client.query(`MATCH (m:META_DATA) ${change}`);
+        const envelope = await queryCypher(f.source, { query: QUERY });
+        expect(envelope).toMatchObject({ partial: true, result: null });
+        expect(envelope.error).toMatchObject({
+          code: 'read-failed',
+          message: expect.stringContaining('not whole'),
+        });
+      },
+    );
 
     it('an empty result still names its columns, in the query order', async () => {
       f = await fixture('mcp cypher columns empty', CODE);

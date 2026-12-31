@@ -44,6 +44,10 @@ export interface WorkerEngineOptions {
   readonly entry: string;
   /** The watch backend the worker's engine watches through, on this thread (decision 179). */
   readonly backend: WatchBackend;
+  /** Takes each line the worker has for the log (its `say`). SEAT (sprint 15D). */
+  readonly say: (line: string) => void;
+  /** Shared by every engine of this host: why the download of ty failed (`ty-failed`), once it did. SEAT. */
+  readonly ty: { failed?: string };
 }
 
 const WORKER_STOPPED = 'the engine worker was stopped';
@@ -160,7 +164,7 @@ export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOp
   worker.on('message', (message: FromWorker) => {
     if (endedMessage !== undefined) return;
     if ('id' in message) pending.get(message.id)?.onMessage(message);
-    else watchHost.hear(message);
+    else if (message.type !== 'say' && message.type !== 'ty-failed') watchHost.hear(message);
   });
   worker.on('error', (error: Error) => {
     endEngine(`the engine worker stopped: ${error.message}`, false);

@@ -456,6 +456,59 @@ describe('bootstrapSchema: META_DATA.write_seq (INV-28)', () => {
   });
 });
 
+// Sprint 15D (loop 15 decision 712; the controller's point C1.7).
+describe('bootstrapSchema: a rebuild that was asked for', () => {
+  it('drops and recreates a graph that matches, in the order of any rebuild; the counter goes on', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [{ schema_version: CPG_SCHEMA.version, tiers: ['cfg'], write_seq: 5 }];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep, rebuild: true });
+    expect(report.schemaVersion).toEqual({
+      expected: CPG_SCHEMA.version,
+      found: CPG_SCHEMA.version,
+      action: 'rebuilt',
+    });
+    expect(report.indexesCreated).toEqual(ALL_INDEXES);
+    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+    const drop = at(calls, (c) => c.kind === 'dropGraph');
+    const ret = at(calls, (c) => c.kind === 'query' && c.cypher === 'RETURN 1');
+    const firstIndex = at(calls, (c) => c.kind === 'query' && c.cypher.startsWith('CREATE INDEX'));
+    expect([drop < ret, ret < firstIndex]).toEqual([true, true]);
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(6);
+  });
+
+  it('drops a graph with no META_DATA too: whatever the key holds goes', async () => {
+    const state = bootstrappedState();
+    state.metaRows = [];
+    const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+    const report = await bootstrapSchema(client, { sleep, rebuild: true });
+    expect(report.schemaVersion).toMatchObject({ found: undefined, action: 'rebuilt' });
+    expect(calls.filter((c) => c.kind === 'dropGraph')).toHaveLength(1);
+    expect(onlyMetaWrite(calls).params?.writeSeq).toBe(0);
+  });
+
+  it('rebuild false drops nothing that matches', async () => {
+    const { client, calls, sleep } = fakeClient(bootstrappedState());
+    const report = await bootstrapSchema(client, { sleep, rebuild: false });
+    expect(report.schemaVersion.action).toBe('matched');
+    expect(calls.some((c) => c.kind === 'dropGraph')).toBe(false);
+  });
+
+  it.each([
+    ['new', freshState(), {}],
+    ['rebuilt', bootstrappedState(), { rebuild: true }],
+    ['of another schema version', bootstrappedState(CPG_SCHEMA.version - 1), {}],
+  ])(
+    'a graph that is %s is marked unfinished by the statement that makes its META_DATA',
+    async (_which, state, opts) => {
+      const { client, calls, sleep } = fakeClient(state, { seededStatus: 'OPERATIONAL' });
+      await bootstrapSchema(client, { sleep, ...opts });
+      const [, onCreate = ''] = onlyMetaWrite(calls).cypher.split('ON CREATE SET');
+      expect(onCreate).toContain('m.unfinished = true');
+    },
+  );
+});
+
 describe('bootstrapSchema: META_DATA.schema_version', () => {
   it('creates the singleton with the current version when absent, values as parameters', async () => {
     const state = bootstrappedState();

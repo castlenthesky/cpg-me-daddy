@@ -101,7 +101,14 @@ export function activate(context: vscode.ExtensionContext): void {
     grammarDir,
     runtimeDir: grammarDir,
     createEngine: (config) =>
-      createWorkerEngine(config, { Worker, entry: join(__dirname, 'engine-worker.js'), backend }),
+      createWorkerEngine(config, {
+        Worker,
+        entry: join(__dirname, 'engine-worker.js'),
+        backend,
+        // SEAT (sprint 15D)
+        say: () => {},
+        ty: {},
+      }),
     fileSystem: workspaceFileSystem(uriOf),
     opener: createSourceOpener(uriOf),
     theme: panelTheme(vscode.window.activeColorTheme.kind),
