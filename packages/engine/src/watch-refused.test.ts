@@ -20,7 +20,7 @@
 // got no answer and the store's next answer about the same file leaves open whether it had landed:
 // - a replace-file, then another: the same rows unchanged, or other rows applied. The same rows applied prove
 //   that it had not landed; so does "unchanged" (the store holds this revision with these resolver edges, C-STORE
-//   INV-26), unless the unanswered one had both too, as when the text changed between two attempts;
+//   INV-26) when the unanswered one had another of either;
 // - a replace-file, then a delete-file that deletes something. Nothing to delete proves that it had not landed;
 // - a delete-file: nothing left to delete, or a replace-file applied;
 // - any two unanswered in a row that differ, or a mark-stale since, itself answered or not;
@@ -312,7 +312,16 @@ async function watching(
     if (ends !== 'lost') refusing.isBehind = false;
     await make(step);
     if (ends === undefined) return;
-    await until(() => ENDINGS[ends](events) > before, `the step to be ${ends}`);
+    const batches = (): number => ENDINGS[ends](events) - before;
+    await until(() => batches() > 0, `the step to be ${ends}`);
+    if (rewrites !== undefined || vanishes !== undefined) {
+      // The file changed or went after it was delivered: the watch takes it up again by itself, in one batch more
+      // (loop 15 decision 711).
+      await until(() => batches() > 1, 'the watch to take the file up again by itself');
+      // Many windows of 2 ms.
+      await pause(50);
+      if (batches() !== 2) throw new Error(`it took the file up ${String(batches() - 1)} times`);
+    }
     refusing.now = undefined;
   };
   /** What each host has beside the store, and lacks, now that the watch is quiet. */
@@ -402,16 +411,21 @@ async function problemsOf(
   const watch = await watching(root, createMemoryStore(), budget, await falkorOf(via), sink);
   const { engine, session, events, refusing, own, follow } = watch;
   const seen: string[] = [];
+  let wasLost = false;
   /* oxlint-disable no-await-in-loop -- one step after the other */
   for (const [at, step] of steps.entries()) {
     await watch.take(step);
     if (step.refuse === undefined && step.ends === undefined) continue;
+    // The first save taken after a loss brings the rescan `redelivered` counts (loop 15 decision 707): were the
+    // next step's save made while it runs, that rescan could deliver it too, and the count would be of both.
+    if (wasLost && step.ends === 'taken') await watch.settled();
     const problems = await follow(`after step ${String(at + 1)}`);
     const isLost = step.refuse !== undefined && step.ends === undefined;
     // The one limit: when no later attempt came, the hosts lack what landed with no answer until the store
     // answers about its file again. A lost save made five attempts, a drain step that halted one.
     const isLimit = refusing.isBehind && (isLost || step.ends === 'halted');
     if (!isLimit) seen.push(...problems);
+    wasLost ||= isLost;
     if (isLost) await watch.openAnother();
   }
   /* oxlint-enable no-await-in-loop */
@@ -984,14 +998,13 @@ const refusedOnceRows = (): readonly Row[] => [
     halted(the('c.py'), late(save('a.py', G))),
     taken(save('a.py', `${G}\n`)),
   ],
-  // The store has G, and answers the retry, which has H's rows with G's revision, "unchanged".
+  // The store answered G's write, then H's at the retry: each is told.
   [
     'a reader, the text saved anew before the retry',
     undefined,
     0,
     PY,
     { ...taken(save('a.py', G), once(the('b.py'))), rewrites: ['a.py', H] },
-    taken(save('a.py', H)),
   ],
   // The same delete-file three times: that the third still finds nodes says that neither had landed.
   ['a deletion, refused twice', undefined, 0, PY, taken(remove('a.py'), twice(deletion))],
@@ -1028,16 +1041,15 @@ const replyLostRows = (): readonly Row[] => [
     halted(unansweredFor('c.py'), late(save('a.py', G))),
     taken(save('a.py', `${G}\n`)),
   ],
-  // "Unchanged" again, but the first G may be what the store has: it is, and swept f.
+  // H's rows are applied, and G, which got no answer, may have landed before them: it had, and swept f.
   [
     'the text saved anew before the retry',
     undefined,
     1,
     { 'a.py': F },
     { ...taken(save('a.py', G), once(unansweredFor('a.py'))), rewrites: ['a.py', H] },
-    taken(save('a.py', H)),
   ],
-  // G landed and was told; then the retry, with H's rows, changed nothing, and nobody heard. The store has G.
+  // G landed and was told; then H at the retry, and nobody heard. The third attempt, H again, is "unchanged".
   [
     'a reader refused, the text saved anew, then the reply lost',
     undefined,
@@ -1047,16 +1059,15 @@ const replyLostRows = (): readonly Row[] => [
       ...taken(save('a.py', G), oneAfterTheOther(the('b.py'), unansweredFor('a.py'))),
       rewrites: ['a.py', H],
     },
-    taken(save('a.py', H)),
   ],
-  // Two that differ got no answer, so the third's says nothing of which landed: the next save skips as well.
+  // G and H got no answer, so the third's, H "unchanged", leaves open what landed: one skip. It leaves nothing else
+  // open: the store has H's rows, for their revision is H's (C-WATCH INV-26), so no later save skips.
   [
     'the text saved anew, the reply lost again',
     undefined,
-    2,
+    1,
     { 'a.py': F },
     { ...taken(save('a.py', G), twice(unansweredFor('a.py'))), rewrites: ['a.py', H] },
-    taken(save('a.py', H)),
     taken(save('a.py', F)),
   ],
   // No filesystem op, for no FILE changed: the reader's own delta is the one that skips.
@@ -1170,7 +1181,6 @@ const plainRows = (): readonly Row[] => [
     0,
     { ...PROJECT, 'a.ts': 'export const a = 1;\n', 'b.ts': TWICE },
     { ...taken(saveBoth(['a.ts', TWICE], ['b.ts', `${TWICE}\n`])), vanishes: 'b.ts' },
-    taken({ edits: [], events: [['deleted', 'b.ts']] }),
   ],
   [
     'twin: a file takes up a package as its last importer drops it',

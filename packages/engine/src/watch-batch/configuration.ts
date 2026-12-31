@@ -14,11 +14,11 @@ import {
   isTsProjectFile,
   tsProjectWarnings,
   unreadLinkerFiles,
-  type LinkerWalk,
 } from '../ts-project';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from '../walker/defaults';
-import { lookLinkerFile, type NodeWatchProbe } from '../watch-probe';
+import { lookLinkerFile } from '../watch-probe';
 import {
+  readText,
   recordCodeWrite,
   removedPathOf,
   type BatchContext,
@@ -31,20 +31,19 @@ import { parentOf } from './ops';
  * After a configuration change (decisions 470 (e) and 473): builds with a fresh `wanted` set and
  * reads into `texts` each wanted path the texts lack that is a file the walk admits and does not
  * ignore, until none is new (a refused path is looked at once). Returns the final wanted set;
- * undefined when `stopped()` holds after an await.
+ * undefined when a stop began.
  */
 async function readNewExtends(
+  run: BatchRun,
+  ctx: BatchContext,
   texts: Map<WorkspacePath, string | undefined>,
-  root: string,
   unread: ReadonlyMap<WorkspacePath, string>,
-  probe: NodeWatchProbe,
-  walk: LinkerWalk,
-  stopped: () => boolean,
 ): Promise<ReadonlySet<WorkspacePath> | undefined> {
+  const { config, probe, linkerWalk: walk, stopped } = run;
   const tried = new Set<WorkspacePath>();
   for (;;) {
     const wanted = new Set<WorkspacePath>();
-    buildTsProject(texts, root, unread, wanted);
+    buildTsProject(texts, config.root, unread, wanted);
     const fresh = [...wanted].filter((path) => !texts.has(path) && !tried.has(path));
     if (fresh.length === 0) return wanted;
     for (const path of fresh) {
@@ -57,7 +56,7 @@ async function readNewExtends(
       let text: string | undefined;
       try {
         // oxlint-disable-next-line no-await-in-loop -- as above
-        text = decodeConfigText(await probe.read(path));
+        text = decodeConfigText((await readText(run, ctx, path)).bytes);
       } catch {
         text = undefined;
       }
@@ -85,7 +84,7 @@ export async function readPythonProjects(run: BatchRun, ctx: BatchContext): Prom
     }
     let pyText: string | undefined;
     try {
-      pyText = decodeConfigText(await run.probe.read(change.path));
+      pyText = decodeConfigText((await readText(run, ctx, change.path)).bytes);
     } catch {
       pyText = undefined;
     }
@@ -129,7 +128,7 @@ export async function readConfiguration(run: BatchRun, ctx: BatchContext): Promi
     ) {
       let text: string | undefined;
       try {
-        text = decodeConfigText(await probe.read(change.path));
+        text = decodeConfigText((await readText(run, ctx, change.path)).bytes);
       } catch {
         text = undefined;
       }
@@ -149,7 +148,7 @@ export async function readConfiguration(run: BatchRun, ctx: BatchContext): Promi
     }
   }
   if (ctx.changedConfig) {
-    const wanted = await readNewExtends(texts, config.root, unread, probe, linkerWalk, run.stopped);
+    const wanted = await readNewExtends(run, ctx, texts, unread);
     if (wanted === undefined) return 'stopped';
     for (const path of texts.keys()) {
       if (!isTsProjectFile(path) && !wanted.has(path)) texts.delete(path);
@@ -200,7 +199,7 @@ export async function readAmbientChannels(run: BatchRun, ctx: BatchContext): Pro
     if (change.kind === 'deleted') continue;
     let channel: FileAugmentation | undefined;
     try {
-      const bytes = await run.probe.read(change.path);
+      const { bytes } = await readText(run, ctx, change.path);
       channel =
         bytes.length > (run.config.maxFileSizeBytes ?? DEFAULT_MAX_FILE_SIZE_BYTES)
           ? DAMAGED_AUGMENTATION
@@ -223,6 +222,14 @@ export async function readAmbientChannels(run: BatchRun, ctx: BatchContext): Pro
 }
 
 /**
+ * The revision a manifest of the batch carries: that of the text it was made from. One that could not be read has
+ * `''`, no text's: at the change's own, the store would keep it when the file reads again, for it compares a
+ * manifest's revision and edges, not its status (C-STORE INV-26).
+ */
+const manifestRevision = (ctx: BatchContext, path: WorkspacePath): string =>
+  ctx.read.get(path) ?? '';
+
+/**
  * Schema version 15 (ND-17): on a configuration change, each held package.json's manifest at its
  * revision; the store applies those whose rows or links changed.
  */
@@ -237,13 +244,8 @@ export async function writeNpmManifests(run: BatchRun, ctx: BatchContext): Promi
         if (key === dropAt || key.startsWith(`${dropAt}/`)) manifests.delete(key);
       }
     }
-    if (
-      change.kind !== 'deleted' &&
-      change.entry === 'file' &&
-      change.revision_id !== undefined &&
-      isNpmManifest(change.path)
-    ) {
-      manifests.set(change.path, change.revision_id);
+    if (change.kind !== 'deleted' && change.entry === 'file' && isNpmManifest(change.path)) {
+      manifests.set(change.path, manifestRevision(ctx, change.path));
     }
   }
   ctx.nextManifests = manifests;
@@ -275,12 +277,7 @@ export async function writeNpmManifests(run: BatchRun, ctx: BatchContext): Promi
 export async function writePypiManifests(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
   const { deps } = run;
   for (const change of ctx.batch.changes) {
-    if (
-      change.kind === 'deleted' ||
-      change.entry !== 'file' ||
-      change.revision_id === undefined ||
-      !isPyprojectFile(change.path)
-    ) {
+    if (change.kind === 'deleted' || change.entry !== 'file' || !isPyprojectFile(change.path)) {
       continue;
     }
     const build = await deps.extractBuild();
@@ -288,7 +285,7 @@ export async function writePypiManifests(run: BatchRun, ctx: BatchContext): Prom
     const writeSeq = deps.nextWriteSeq();
     const pyOp = pypiManifestOp(
       change.path,
-      change.revision_id,
+      manifestRevision(ctx, change.path),
       ctx.nextPyprojectTexts.get(change.path),
       writeSeq,
       build,

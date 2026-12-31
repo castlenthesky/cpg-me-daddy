@@ -14,6 +14,7 @@ import type {
   ListedEntry,
   NormalizedChange,
   RawWatchEvent,
+  ReadRevisions,
   TimerApi,
   WatchError,
   WatchProbe,
@@ -31,9 +32,12 @@ interface MappedEvent {
   readonly observedAt: number;
 }
 
+/** `'again'`: no event, but a window for the paths the session takes up again by itself (`takeUpAgain`). */
+type WindowItem = RawWatchEvent | 'again';
+
 type QueueJob =
   | { readonly kind: 'initial' }
-  | { readonly kind: 'live'; readonly events: readonly RawWatchEvent[] }
+  | { readonly kind: 'live'; readonly items: readonly WindowItem[] }
   | { readonly kind: 'rescan' };
 
 interface ReconcileResult {
@@ -51,6 +55,7 @@ type StatResult = Awaited<ReturnType<WatchProbe['stat']>>;
 
 const defaultAdmit: Admit = () => true;
 const noop = (): void => {};
+const NOTHING_READ: ReadRevisions = new Map();
 
 function createSignal(): Signal {
   let resolve: () => void = noop;
@@ -183,7 +188,18 @@ function rootMissingError(root: string): Error & WatchError {
  * (`fromPath` included) and the last rejection; nothing advances and the seq is reused (INV-20,
  * INV-22). The sink may hold any part of such a batch, so its paths are then UNSURE (loop 14 decision
  * 660), `fromPath` included, and so is every path known under a directory it deleted: each until a
- * confirmed batch names it, or deletes a directory above it. A probe or `admit` that throws reaches
+ * confirmed batch names it, or deletes a directory above it.
+ *
+ * The sink reads a file after the session digested it, and may find another text, or none. It answers with
+ * the revision of what it read (`ReadRevisions`). A confirmed batch whose answer has a file at another
+ * revision than the known one, or unread, leaves that file UNSURE too, in the batch or not, and is taken up
+ * again by the session itself (loop 15 decision 711): the next window to run, one already closed or one opened
+ * for it, looks at it before its events, as a changed when it is there and as a deleted when it is gone. So
+ * the last text is delivered though its event came while the batch ran, no other save is delivered over the
+ * text that was not, and a file that changes at every read is delivered once per window. A path neither known
+ * nor admitted is left alone.
+ *
+ * A probe or `admit` that throws reaches
  * `onDegraded` too: with every workspace path the window's raw events named, or with
  * `[WORKSPACE_ROOT]` for a rescan.
  *
@@ -215,6 +231,8 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   const dirs = new Set<WorkspacePath>(options.seed?.directories);
   /** The UNSURE paths, each with what the refused batch or the known state had it as. */
   const unsure = new Map<WorkspacePath, EntryKind>();
+  /** What the next window looks at before its events, each since when (`takeUpAgain`). */
+  const again = new Map<WorkspacePath, number>();
   let nextSeq = 0;
   let closed = false;
   let rescanPending = false;
@@ -266,6 +284,32 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
       for (const dir of dirs) if (dir.startsWith(prefix)) unsure.set(dir, 'directory');
       for (const file of files.keys()) if (file.startsWith(prefix)) unsure.set(file, 'file');
     }
+  }
+
+  /** Whether the session may deliver this file: it holds it, or would admit it. */
+  function isOurs(path: WorkspacePath): boolean {
+    if (files.has(path) || unsure.has(path)) return true;
+    try {
+      return !isExcludedPath(path, 'file', admit);
+    } catch {
+      // The window that looks at it asks again, and reports the error.
+      return true;
+    }
+  }
+
+  /**
+   * REAL (INV-22, loop 15 decision 711): a file changed between its digest and the sink's read, so the sink holds
+   * another text than the one known here, or none. Its last event may have come and gone, so it is UNSURE and the
+   * session takes it up again by itself, with the next window: no more often than a file saved without end.
+   */
+  function takeUpAgain(read: ReadRevisions): void {
+    for (const [path, revision] of read) {
+      if (revision !== undefined && revision === files.get(path)) continue;
+      if (!isOurs(path)) continue;
+      unsure.set(path, 'file');
+      again.set(path, readNow());
+    }
+    if (again.size > 0) batcher.add('again');
   }
 
   /** A confirmed change's paths, and what was under a deleted one. */
@@ -403,6 +447,7 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   }
 
   async function buildChanges(
+    lookAgain: ReadonlyMap<WorkspacePath, number>,
     mapped: readonly MappedEvent[],
   ): Promise<readonly NormalizedChange[]> {
     const stats = new Map<WorkspacePath, Promise<StatResult>>();
@@ -441,7 +486,14 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
       };
     }
 
-    for (const event of mapped) {
+    // First: what a path was taken up again for is older than any event of the window.
+    const lookedAt: MappedEvent[] = [];
+    for (const [path, observedAt] of lookAgain) {
+      // oxlint-disable-next-line no-await-in-loop -- one path at a time, as the events below
+      const stat = await memo(stats, path, (p) => options.probe.stat(p));
+      lookedAt.push({ kind: stat === undefined ? 'deleted' : 'changed', path, observedAt });
+    }
+    for (const event of [...lookedAt, ...mapped]) {
       // oxlint-disable-next-line no-await-in-loop -- events classify in arrival order before coalescing
       const change = await classify(event);
       if (change === undefined) continue;
@@ -502,10 +554,14 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   ): Promise<boolean> {
     if (closed) return false;
     const batch: ChangeBatch = { seq: nextSeq, cause, changes, clock };
-    await withRetry(() => (closed ? Promise.resolve() : options.sink.onBatch(batch)), { timers });
+    const read = await withRetry(
+      () => (closed ? Promise.resolve(NOTHING_READ) : options.sink.onBatch(batch)),
+      { timers },
+    );
     if (closed) return false;
     nextSeq += 1;
     advanceKnownState(changes);
+    takeUpAgain(read);
     return true;
   }
 
@@ -569,21 +625,26 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
     }
   }
 
-  async function processLive(events: readonly RawWatchEvent[]): Promise<void> {
+  async function processLive(items: readonly WindowItem[]): Promise<void> {
     const settledAt = readNow();
+    const lookAgain = new Map(again);
+    again.clear();
+    const events = items.filter((item) => item !== 'again');
     let firstEventAt = Number.POSITIVE_INFINITY;
-    for (const event of events) {
-      if (event.observedAt < firstEventAt) firstEventAt = event.observedAt;
+    for (const at of [...lookAgain.values(), ...events.map((event) => event.observedAt)]) {
+      if (at < firstEventAt) firstEventAt = at;
     }
 
     const mapped = mapRawEvents(options.root, events);
 
     let changes: readonly NormalizedChange[];
     try {
-      changes = await buildChanges(mapped);
+      changes = await buildChanges(lookAgain, mapped);
     } catch (error) {
       if (!closed) {
-        const windowPaths = [...new Set(mapped.map((event) => event.path))];
+        const windowPaths = [
+          ...new Set([...lookAgain.keys(), ...mapped.map((event) => event.path)]),
+        ];
         options.onDegraded?.(windowPaths, error);
       }
       return;
@@ -595,7 +656,7 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
   async function processJob(job: QueueJob): Promise<void> {
     if (job.kind === 'initial') return runInitial();
     if (job.kind === 'rescan') return runRescan();
-    return processLive(job.events);
+    return processLive(job.items);
   }
 
   const queue = new SerialQueue<QueueJob>(processJob, { onError: noop });
@@ -606,8 +667,8 @@ export async function createWatchSession(options: WatchSessionOptions): Promise<
     ...(options.timers !== undefined ? { timers: options.timers } : {}),
   };
 
-  const batcher = new ChangeBatcher<RawWatchEvent>((items) => {
-    queue.enqueue({ kind: 'live', events: items });
+  const batcher = new ChangeBatcher<WindowItem>((items) => {
+    queue.enqueue({ kind: 'live', items });
   }, batcherOptions);
 
   function close(): Promise<void> {

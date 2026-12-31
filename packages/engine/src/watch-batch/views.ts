@@ -107,8 +107,7 @@ function resolvedOf({ nodes, edges }: ReplaceFileOp): Set<string> {
  * Whether the store's answer to `op` proves that `silent`, the last write of its file, never landed.
  * - A delete-file finds nodes, so no delete was there; or none, so no replace-file that has any was.
  * - A replace-file is applied though `silent` has the same rows. Or it is `revision-unchanged`: the store holds
- *   its revision and what its resolve pass gave (C-STORE INV-26), and `silent` has another of either. Its other
- *   rows say nothing: when the text changed between two attempts, both have the revision the batch names.
+ *   its revision and what its resolve pass gave (C-STORE INV-26), and `silent` has another of either.
  */
 function neverLanded(silent: CodeOp | undefined, op: CodeOp, receipt: WriteReceipt): boolean {
   if (silent === undefined) return false;
@@ -133,9 +132,9 @@ function loseProof({ silentCode }: ViewFeed, file: WorkspacePath): void {
 /**
  * The store answered `op`. A code op is noted when it was applied; a filesystem op once for all the attempts
  * of its batch, a second one changing nothing. When an earlier write of the same file got no answer and may
- * have landed, the hosts read again: no receipt says what that write swept. "Unchanged" then means that the
- * store has that write's rows, not those of `op`; where several may have landed, the file's next write has the
- * hosts read once more, for no one knows which rows it replaces.
+ * have landed, the hosts read again: no receipt says what that write swept. After the answer nothing is open:
+ * applied or "unchanged", the store has the rows of `op`, whose revision is that of the text they came from
+ * (C-WATCH INV-26, loop 15 decision 711).
  */
 function noteAnswer(
   feed: ViewFeed,
@@ -150,10 +149,9 @@ function noteAnswer(
     const silent = silentCode.get(op.file);
     const mayHaveLanded = silentCode.has(op.file) && !neverLanded(silent, op, receipt);
     if (mayHaveLanded) feed.owesReread = true;
-    if (receipt.applied || !mayHaveLanded || silent !== undefined) silentCode.delete(op.file);
+    silentCode.delete(op.file);
     if (receipt.applied || mayHaveLanded) {
-      const landed = receipt.applied ? op : (silent ?? op);
-      feed.untold.push({ kind: 'code', op: landed, receipt, at, delivered });
+      feed.untold.push({ kind: 'code', op, receipt, at, delivered });
     }
     return;
   }

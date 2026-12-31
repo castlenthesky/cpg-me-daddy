@@ -18,8 +18,9 @@ import {
 import { createAdmission } from '../walker/admission';
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from '../walker/defaults';
 import type { WalkedFile, WalkResult } from '../walker/walker';
-import { createWatchProbe, lookLinkerFile, type NodeWatchProbe } from '../watch-probe';
+import { createWatchProbe, lookLinkerFile, revisionOf, type NodeWatchProbe } from '../watch-probe';
 import type { IndexContext, IndexDeps } from './context';
+import type { WalkedWorkspace } from './walk';
 
 export interface ProjectConfiguration {
   /** REAL (BMO-237, decision 428): each source .d.ts's augmentation channel, no node. */
@@ -31,31 +32,43 @@ export interface ProjectConfiguration {
   /** Schema version 15 (ND-17): each walked package.json and pyproject.toml, one replace-file each. */
   readonly manifestFiles: readonly WalkedFile[];
   readonly packageScope: PackageScope;
+  /**
+   * Each extends target that was another text, or none, when it was read again after the walk: the revision its
+   * FILE carries, the second text's, or the walk's when there was none.
+   */
+  readonly readOtherwise: ReadonlyMap<WorkspacePath, string>;
 }
 
 /**
  * Reads, into `texts`, every extends target `buildTsProject` names (its `wanted` set) that the walk
  * admitted and `texts` lacks, until none is new (decisions 470 (e) and 473): a target may itself
- * extend another. A file the probe cannot read is held as `undefined`.
+ * extend another. A file the probe cannot read is held as `undefined`. Resolves with `readOtherwise`: the
+ * file may have changed since the walk hashed it (C-WATCH INV-26).
  */
 async function readExtendsTargets(
   texts: Map<WorkspacePath, string | undefined>,
   root: string,
   unread: ReadonlyMap<WorkspacePath, string>,
-  admitted: ReadonlySet<WorkspacePath>,
+  walked: ReadonlyMap<WorkspacePath, string>,
   probe: NodeWatchProbe,
-): Promise<void> {
+): Promise<ReadonlyMap<WorkspacePath, string>> {
+  const readOtherwise = new Map<WorkspacePath, string>();
   for (;;) {
     const wanted = new Set<WorkspacePath>();
     buildTsProject(texts, root, unread, wanted);
-    const fresh = [...wanted].filter((path) => !texts.has(path) && admitted.has(path));
-    if (fresh.length === 0) return;
+    const fresh = [...wanted].filter((path) => !texts.has(path) && walked.has(path));
+    if (fresh.length === 0) return readOtherwise;
     // oxlint-disable-next-line no-await-in-loop -- each round's reads name the next round's targets
     const read = await Promise.all(
       fresh.map(async (path) => {
+        const first = walked.get(path) ?? '';
         try {
-          return decodeConfigText(await probe.read(path));
+          const bytes = await probe.read(path);
+          const revision = revisionOf(bytes);
+          if (revision !== first) readOtherwise.set(path, revision);
+          return decodeConfigText(bytes);
         } catch {
+          readOtherwise.set(path, first);
           return undefined;
         }
       }),
@@ -91,11 +104,11 @@ export async function readConfiguration(
     (path) => lookLinkerFile(linkerProbe, path),
     linkerWalk,
   );
-  await readExtendsTargets(
+  const readOtherwise = await readExtendsTargets(
     configTexts,
     config.root,
     configUnread,
-    new Set(walkResult.files.map((file) => file.path)),
+    new Map(walkResult.files.map((file) => [file.path, file.revision_id])),
     linkerProbe,
   );
   const tsProject = buildTsProject(configTexts, config.root, configUnread);
@@ -104,5 +117,29 @@ export async function readConfiguration(
     (file) => isNpmManifest(file.path) || isPyprojectFile(file.path),
   );
   const packageScope = packageScopeOf(tsProject, pyprojectTexts);
-  return { ambient, ambientRevisions, configUnread, tsProject, manifestFiles, packageScope };
+  return {
+    ambient,
+    ambientRevisions,
+    configUnread,
+    tsProject,
+    manifestFiles,
+    packageScope,
+    readOtherwise,
+  };
+}
+
+/**
+ * REAL (C-WATCH INV-26, loop 15 decision 711): the walk with each file that was read again as another text at
+ * the revision of that text, the one its links come from. A code file's own facts are of the walk's text and at
+ * its revision, so verify finds them stale and the next index or watch rebuilds them.
+ */
+export function atReadRevisions(
+  walked: WalkedWorkspace,
+  { readOtherwise }: Pick<ProjectConfiguration, 'readOtherwise'>,
+): WalkedWorkspace {
+  const files = walked.result.files.map((file) => ({
+    ...file,
+    revision_id: readOtherwise.get(file.path) ?? file.revision_id,
+  }));
+  return { ...walked, result: { ...walked.result, files } };
 }

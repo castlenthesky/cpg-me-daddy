@@ -139,6 +139,7 @@ export function interruptedRun(
     failedFiles: [],
     configTexts: new Map(),
     configUnread: new Map(),
+    readOtherwise: new Map(),
     pyprojectTexts: new Map(),
     // REAL (BMO-237, decision 428): an interrupted run reads no ambient file.
     ambient: new Map(),
@@ -234,6 +235,7 @@ export function finishedRun(
     configTexts: ctx.configTexts,
     // REAL (sprint W1, round two): unreadLinkerFiles' result.
     configUnread: configuration.configUnread,
+    readOtherwise: configuration.readOtherwise,
     // REAL (schema version 15, ND-17, U5b)
     pyprojectTexts: ctx.pyprojectTexts,
     // REAL (BMO-237, decision 428)

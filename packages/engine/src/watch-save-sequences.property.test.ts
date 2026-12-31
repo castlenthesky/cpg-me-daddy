@@ -25,13 +25,17 @@
 // that ends every second lost save, lands with its reply lost; the hosts lack what a lost save, or a
 // drain step that halted, landed so until the store answers about that file again (the limit of C-WATCH INV-35). A delta may skip a seq, which has a host read again, no more often
 // than a write went unanswered: a read again would hide a wrong delta.
+//
+// The watch asks for rescans by itself, and one may run while the next save is made (loop 15 decision 707). It
+// then delivers a file as it found it, before the save or after, so a save has been delivered once a batch
+// names each file at the text that save wrote, not once a batch names the file.
 
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { serialize } from 'node:v8';
-import { isWorkspacePath, type GraphPayload, type WorkspacePath } from '@cpg/model';
+import type { GraphPayload, WorkspacePath } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { WriteOp } from '@cpg/store';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
@@ -42,6 +46,29 @@ import { unusedFunctions } from './analyze/unused-function';
 import { createEngine } from './engine';
 import type { CpgEngine, EngineSession, StoreTarget, WatchEvent } from './port';
 import { PassWorkspace } from './resolve-stages/workspace';
+import type * as WatchProbeModule from './watch-probe';
+
+/** By root, who is told of each digest its session takes: no batch event names an ambient .d.ts. */
+const onDigest = vi.hoisted(
+  () => new Map<string, (path: string, revision: string | undefined) => void>(),
+);
+vi.mock('./watch-probe', async (importOriginal) => {
+  const original = await importOriginal<typeof WatchProbeModule>();
+  return {
+    ...original,
+    createWatchProbe: (...args: Parameters<typeof original.createWatchProbe>) => {
+      const probe = original.createWatchProbe(...args);
+      return {
+        ...probe,
+        digest: async (path: WorkspacePath) => {
+          const revision = await probe.digest(path);
+          onDigest.get(args[0])?.(path, revision);
+          return revision;
+        },
+      };
+    },
+  };
+});
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
@@ -89,11 +116,7 @@ async function until(cond: () => boolean | Promise<boolean>, what: string): Prom
   }
 }
 
-function wp(s: string): WorkspacePath {
-  if (!isWorkspacePath(s)) throw new Error(`not a WorkspacePath: ${s}`);
-  return s;
-}
-
+const revisionOf = (text: string): string => createHash('sha256').update(text).digest('hex');
 const byText = (a: string, b: string): number => Number(a > b) - Number(a < b);
 const entries = (data: Readonly<Record<string, unknown>> = {}): string =>
   JSON.stringify(Object.entries(data).toSorted(([x], [y]) => byText(x, y)));
@@ -251,6 +274,11 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
   );
   const session = await engine.connect(TARGET, { readOnly: false });
   const events: WatchEvent[] = [];
+  /** The session's digests of the ambient .d.ts, each with how many events there were by then. */
+  const ambientReads: { readonly revision: string | undefined; readonly at: number }[] = [];
+  onDigest.set(root, (path, revision) => {
+    if (path === AMBIENT) ambientReads.push({ revision, at: events.length });
+  });
   const controller = new AbortController();
   controllers.push(controller);
   running.push(
@@ -278,6 +306,22 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     events
       .slice(since)
       .some((e) => e.kind === 'warning' && e.message.startsWith('cascade drain failed'));
+  /**
+   * Waits for the drain of a save since `before` to leave no file stale and, after a lost save, for the watch to
+   * say that it recovered, so that no rescan meets the next save; for neither when the drain halts.
+   */
+  const quiet = async (before: number): Promise<void> => {
+    await until(async () => isHalted(before) || (await isSettled()), 'the drain');
+    const hasRecovered = (): boolean =>
+      events
+        .slice(lostAt)
+        .some((e) => e.kind === 'warning' && e.message.startsWith('the store takes writes again'));
+    if (lostAt !== undefined) {
+      await until(() => isHalted(before) || hasRecovered(), 'the recovery');
+      if (hasRecovered()) lostAt = undefined;
+      await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
+    }
+  };
   const deliver = async (files: readonly Saved[]): Promise<void> => {
     for (const { path, text } of files) {
       // oxlint-disable-next-line no-await-in-loop -- in order: the .d.ts, which no batch names, is first
@@ -316,6 +360,8 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     losing = undefined;
     const wasLost = isLost();
     if (wasLost) lostAt = events.length;
+    // Written after all, it was a save as any other.
+    else await quiet(before);
     const views = await follow();
     if (!wasLost) return [false, views];
     store.lost += 1;
@@ -323,10 +369,29 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     return [true, store.repliesLost > unanswered ? [] : views];
   };
   /**
-   * Writes the files, fires their events, and waits for each to be delivered (a rescan a refused write
-   * asked for may deliver it before its event does), then for the drain to leave no file stale and, after a
-   * lost save, for the watch to say that it recovered, so that no rescan meets the next save; no picture when
-   * the drain halts. With it, what the hosts then have wrong.
+   * Whether a batch since `before` brought the file as this save left it. One digested before the save was made
+   * names the file too, at the text it had. The batch of an ambient .d.ts is the one after its digest.
+   */
+  const isDelivered = ({ path, text }: Saved, before: number): boolean => {
+    const revision = text === undefined ? undefined : revisionOf(text);
+    if (path === AMBIENT) {
+      const read = ambientReads.find((r) => r.at >= before && r.revision === revision);
+      return read !== undefined && events.slice(read.at).some(isOwnBatch);
+    }
+    return events
+      .slice(before)
+      .filter(isOwnBatch)
+      .flatMap((e) => e.changes)
+      .some((c) =>
+        revision === undefined
+          ? c.fromPath === path || (c.path === path && c.kind === 'deleted')
+          : c.path === path && c.revision_id === revision,
+      );
+  };
+  /**
+   * Writes the files, fires their events, and waits for each to be delivered as written (a rescan the watch
+   * asked for may deliver it before its event does), then for the watch to be quiet; no picture when the drain
+   * halts. With it, what the hosts then have wrong.
    */
   const save = async (
     files: readonly Saved[],
@@ -336,21 +401,8 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     for (const path of current) earlier.add(path);
     current = new Set(files.map(({ path }) => path));
     await deliver(files);
-    await until(() => {
-      const own = events.slice(before).filter(isOwnBatch);
-      const paths = new Set(own.flatMap((e) => e.changes.flatMap((c) => [c.path, c.fromPath])));
-      return own.length > 0 && files.every(({ path }) => path === AMBIENT || paths.has(wp(path)));
-    }, 'the batch');
-    await until(async () => isHalted(before) || (await isSettled()), 'the drain');
-    const hasRecovered = (): boolean =>
-      events
-        .slice(lostAt)
-        .some((e) => e.kind === 'warning' && e.message.startsWith('the store takes writes again'));
-    if (lostAt !== undefined) {
-      await until(() => isHalted(before) || hasRecovered(), 'the recovery');
-      if (hasRecovered()) lostAt = undefined;
-      await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
-    }
+    await until(() => files.every((file) => isDelivered(file, before)), 'the batch');
+    await quiet(before);
     const views = await follow();
     if (isHalted(before)) return [undefined, store.repliesLost > unanswered ? [] : views];
     const graph = await followed.readAll();

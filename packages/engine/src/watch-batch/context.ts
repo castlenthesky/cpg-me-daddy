@@ -12,7 +12,7 @@ import type { PackageScope } from '../package-imports';
 import type { WatchEvent, WatchRequest } from '../port';
 import type { ResolvePassOutcome } from '../resolve-pass';
 import type { LinkerWalk } from '../ts-project';
-import type { NodeWatchProbe } from '../watch-probe';
+import { revisionOf, type NodeWatchProbe } from '../watch-probe';
 import type { WatchDeps } from './deps';
 import type { WatchState } from './held';
 import type { DeleteFileOp } from './ops';
@@ -85,6 +85,8 @@ export interface BatchContext {
   readonly batch: ChangeBatch;
   /** BMO-237 (decision 428): the changes of ambient `.d.ts` files, which no graph write sees. */
   readonly sideChanges: readonly NormalizedChange[];
+  /** What this attempt read from the disk, for the session: `readText` notes it. */
+  readonly read: Map<WorkspacePath, string | undefined>;
 
   /** Every receipt of the batch but the cascade's. */
   readonly write: WriteTotals;
@@ -179,6 +181,7 @@ export function startBatch(
     attempt: { delivered: rawBatch, changes: graphChanges },
     batch: { ...rawBatch, changes: graphChanges },
     sideChanges,
+    read: new Map(),
     write: { nodesWritten: 0, edgesWritten: 0, statementCount: 0 },
     cascadeWrite: { nodesWritten: 0, edgesWritten: 0, statementCount: 0 },
     cascadeWrote: false,
@@ -211,6 +214,25 @@ export function startBatch(
     redeliver: [],
     newStale: new Map(),
   };
+}
+
+/**
+ * REAL (C-WATCH INV-26, loop 15 decision 711): the file as it is now, with the revision its facts carry, noted in
+ * `ctx.read`. A batch reads through this alone. Rejects as the probe does, the file then noted as unread; one
+ * read twice as two texts is noted so too, for its facts are of neither.
+ */
+export async function readText(
+  { probe }: Pick<BatchRun, 'probe'>,
+  { read }: Pick<BatchContext, 'read'>,
+  path: WorkspacePath,
+): Promise<{ readonly bytes: Uint8Array; readonly revision: string }> {
+  const isSecond = read.has(path);
+  const first = read.get(path);
+  read.set(path, undefined);
+  const bytes = await probe.read(path);
+  const revision = revisionOf(bytes);
+  if (!isSecond || first === revision) read.set(path, revision);
+  return { bytes, revision };
 }
 
 /** The path a change takes away: a deleted change's own, a moved one's `fromPath`; else none. */

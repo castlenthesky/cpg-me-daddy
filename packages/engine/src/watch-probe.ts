@@ -27,9 +27,15 @@ export interface NodeWatchProbe extends WatchProbe {
   /**
    * The file's bytes, `readFile(join(root, path))`: the engine's one read of a live change for the
    * code tier (controller decision 102; 03-architecture §4). Rejects, with the read's error, when the
-   * file cannot be read (gone, a directory, no permission). Never hashes (C-WATCH INV-26).
+   * file cannot be read (gone, a directory, no permission). The bytes may be another text than the one
+   * `digest` hashed, so their facts carry `revisionOf(bytes)` (C-WATCH INV-26).
    */
   read(path: WorkspacePath): Promise<Uint8Array>;
+}
+
+/** The revision of a file with these bytes: their lowercase hex sha256 (C-WATCH INV-26). */
+export function revisionOf(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
 }
 
 /**
@@ -102,8 +108,7 @@ export function createWatchProbe(root: string, options: WatchProbeOptions = {}):
 
   async function digest(path: WorkspacePath): Promise<string | undefined> {
     try {
-      const bytes = await readFile(join(root, path));
-      return createHash('sha256').update(bytes).digest('hex');
+      return revisionOf(await readFile(join(root, path)));
     } catch {
       return undefined;
     }

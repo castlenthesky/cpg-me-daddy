@@ -219,7 +219,7 @@ revision_property:
   cardinality: one
   golden: exclude          # it is the file's sha256 and changes with every edit of the fixture
   carried_by: every node with cpg_co_label true, plus FILE (where it is the same value as content_hash)
-  minted_by: WATCH stage (the walker on a cold index, the watcher live); every downstream stage carries it, never recomputes it
+  minted_by: WATCH stage (the walker on a cold index, the watcher live); a stage that reads the file again hashes what it read (C-WATCH INV-26), every other carries it
   not_on: [edges, SYMBOL, TAG, COMMUNITY, META_DATA, DIRECTORY, PACKAGE]
   reconciliation_rule: >
     For every :CPG node n: n.revision_id == FILE{path: n.file}.revision_id, else n is stale.
