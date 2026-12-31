@@ -18,9 +18,9 @@ import {
 } from '@cpg/engine';
 
 /**
- * Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too: on PATH, or
- * the one installed with cpg, which this process's own binary runs; under Electron that binary is
- * node only with ELECTRON_RUN_AS_NODE=1, so the installed one is offered only then.
+ * basedpyright, where the configuration asks for it (loop 15 decision 696), is the one on PATH or the
+ * one installed with cpg, which this process's own binary runs; under Electron that binary is node only
+ * with ELECTRON_RUN_AS_NODE=1, so the installed one is offered only then.
  */
 const runsAsNode =
   process.versions['electron'] === undefined || process.env['ELECTRON_RUN_AS_NODE'] === '1';

@@ -103,7 +103,8 @@ function configuration(directory, { pin, fixture, launchArgs, env, timeout, ...r
       `--user-data-dir=${profile}`,
       `--extensions-dir=${join(directory, 'e')}`,
     ],
-    env: { ...env, CPG_HOST_PIN: pin, CPG_HOST_VSCODE: PINS[pin] },
+    // The tests index Python files: nothing may download ty by accident.
+    env: { ...env, CPG_TY_DOWNLOAD: 'off', CPG_HOST_PIN: pin, CPG_HOST_VSCODE: PINS[pin] },
     mocha: { failZero: true, forbidOnly: true, timeout },
   };
 }

@@ -137,7 +137,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
     createEngine: (config) =>
       engine.createEngine(config, {
-        // Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too.
+        // Asked only where the configuration turns ty off and basedpyright on (loop 15 decision 696).
         locateChecker: () =>
           engine.locateBasedpyright(process.env, engine.isFileSync, engine.bundledBasedpyright()),
         locateTy: findTy,

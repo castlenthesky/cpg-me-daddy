@@ -92,8 +92,8 @@ async function withTy(
 
 /**
  * `base` with basedpyright, first (`auto`) or filling what the others left (`fill`), if it is there.
- * Since basedpyright is on by default (owner decision 2026-12-22), it is looked for only when the
- * pass extracted a `.py` or `.pyi` file: a workspace with no Python neither starts it nor warns.
+ * A checker is on by default (ty since loop 15 decision 696), so one is looked for only when the pass
+ * extracted a `.py` or `.pyi` file: a workspace with no Python neither starts it nor warns.
  */
 async function withPythonChecker(
   deps: IndexDeps,

@@ -90,14 +90,14 @@ export interface ResolvedConfig {
       /**
        * The basedpyright checker (sprint 91a, controller decision 301): `'off'` or `'auto'`,
        * first in an index pass's chain when the server is found; `'fill'` (BMO-161, decision 323),
-       * last in that chain, asked only for the sites the shipped links leave open: the default since
-       * owner decision 2026-12-22 (was `'off'`).
+       * last in that chain, asked only for the sites the shipped links leave open. Default `'off'`
+       * (loop 15 decision 696), and not used while `checker` is `'fill'`.
        */
       readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
       /**
-       * ty (loop 15 decision 676): `'off'` (default) or `'fill'`, last in an index pass's chain when ty is
-       * found, asked only for the sites the shipped links leave open. While it is `'fill'`, basedpyright
-       * is neither looked for nor started, whatever `basedpyright` says.
+       * ty (loop 15 decisions 676 and 696): `'fill'` (default), last in an index pass's chain, asked only
+       * for the sites the shipped links leave open, or `'off'`. While it is `'fill'`, basedpyright is
+       * neither looked for nor started, whatever `basedpyright` says.
        */
       readonly checker: Provenanced<'off' | 'fill'>;
     };
