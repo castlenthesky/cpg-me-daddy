@@ -690,8 +690,9 @@ describe('Python: a name written as a type is a `type` site', () => {
       'type L[T] = list[T | «Box]',
       'type M = dict[str, «T]',
       'async def later[T](x: T) -> «Box: ...',
+      // The def's own parameters alone: the class's U is a site as before, `boundLocally` (decision 350d).
       'class Two[U]:',
-      '    def m[T](self, x: T, y: U) -> «Box: ...',
+      '    def m[T](self, x: T, y: «U) -> «Box: ...',
       'class Tree: ...',
       'def near[T](x: «Tree) -> T: ...',
       'def plain(x: «T) -> «Box: ...',
