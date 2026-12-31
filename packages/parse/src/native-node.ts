@@ -1,11 +1,20 @@
 // REAL (BMO-154 unit 1): the SyntaxNode adapter over the native addon's flat node table
 // (packages/parse/native/src/lib.rs documents the layout). Every access makes a fresh object, as
 // web-tree-sitter does: cached node objects outlive a file's extraction, get promoted out of V8's
-// young generation and raised the index peak by ~80 MB (spike 66 finding 4).
+// young generation and raised the index peak by ~80 MB (spike 66 finding 4). The one exception is a
+// wide node (`WIDE`), whose lists and field answers its table keeps: a reader that asks for them once per
+// child is square in the children (loop 15, sprint 15I).
 import type { SyntaxNode, SyntaxPoint } from './contract';
 
 /** u32 per row of the table. */
 export const STRIDE = 11;
+
+/**
+ * A node with more children than this is walked once for each list and field, and the table keeps the answer.
+ * Few nodes are so wide: keeping theirs showed no peak on django, rich and vite, and keeping every node's
+ * cost rich and vite about 40 MB in most runs (sprint 15I).
+ */
+const WIDE = 64;
 
 const NONE = 0xff_ff_ff_ff;
 const ERROR_KIND = 0xff_ff;
@@ -119,8 +128,10 @@ class FlatSyntaxNode implements NativeSyntaxNode {
  * `text` is sliced from the source on every read, never truncated (I21).
  */
 export class NativeTable {
-  /** (row * FIELD_KEY_SCALE + field id) to the answer's row, or NONE for null. */
-  readonly #overrides = new Map<number, number>();
+  /** (row * FIELD_KEY_SCALE + field id) to the answer's row, or NONE for null: the overrides, then the wide nodes'. */
+  readonly #answers = new Map<number, number>();
+  /** The lists of the wide nodes read so far, by row * 2, plus 1 for the named list. */
+  readonly #wide = new Map<number, readonly NativeSyntaxNode[]>();
 
   constructor(
     readonly source: string,
@@ -133,7 +144,7 @@ export class NativeTable {
   ) {
     for (let i = 0; i + 2 < overrides.length; i += 3) {
       const key = (overrides[i] ?? 0) * FIELD_KEY_SCALE + (overrides[i + 1] ?? 0);
-      if (!this.#overrides.has(key)) this.#overrides.set(key, overrides[i + 2] ?? NONE);
+      if (!this.#answers.has(key)) this.#answers.set(key, overrides[i + 2] ?? NONE);
     }
   }
 
@@ -148,19 +159,31 @@ export class NativeTable {
   }
 
   /** `row`'s children in order (first child, column 3, then next siblings, column 4): all, or the named. */
-  children(row: number, namedOnly: boolean): NativeSyntaxNode[] {
+  children(row: number, namedOnly: boolean): readonly NativeSyntaxNode[] {
+    const key = row * 2 + (namedOnly ? 1 : 0);
+    const kept = this.#wide.get(key);
+    if (kept !== undefined) return kept;
     const out: NativeSyntaxNode[] = [];
-    for (let c = this.at(row, 3); c !== NONE; c = this.at(c, 4))
+    let count = 0;
+    for (let c = this.at(row, 3); c !== NONE; c = this.at(c, 4)) {
+      count += 1;
       if (!namedOnly || (this.at(c, 0) & FLAG_NAMED) !== 0) out.push(this.node(c));
+    }
+    if (count > WIDE) this.#wide.set(key, out);
     return out;
   }
 
   /** The override for (row, field) when there is one, else the first child carrying the field. */
   childForField(row: number, field: number): NativeSyntaxNode | null {
-    const answer = this.#overrides.get(row * FIELD_KEY_SCALE + field);
-    if (answer !== undefined) return answer === NONE ? null : this.node(answer);
-    for (let c = this.at(row, 3); c !== NONE; c = this.at(c, 4))
-      if (this.at(c, 1) === field) return this.node(c);
-    return null;
+    const key = row * FIELD_KEY_SCALE + field;
+    let answer = this.#answers.get(key);
+    if (answer === undefined) {
+      let count = 0;
+      answer = this.at(row, 3);
+      for (; answer !== NONE && this.at(answer, 1) !== field; answer = this.at(answer, 4))
+        count += 1;
+      if (count > WIDE) this.#answers.set(key, answer);
+    }
+    return answer === NONE ? null : this.node(answer);
   }
 }

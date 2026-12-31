@@ -230,11 +230,7 @@ function blocked(region: SyntaxNode, lo: number, hi: number): boolean {
 }
 
 function lastNonComment(node: SyntaxNode): SyntaxNode | undefined {
-  for (let i = node.namedChildren.length - 1; i >= 0; i--) {
-    const child = node.namedChildren[i]!;
-    if (child.type !== 'comment') return child;
-  }
-  return undefined;
+  return node.namedChildren.findLast(({ type }) => type !== 'comment');
 }
 
 /** M2 to M5 at `node`: each point found is pushed. */

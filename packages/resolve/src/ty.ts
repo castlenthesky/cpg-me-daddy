@@ -25,16 +25,18 @@ import {
   type PlaceSources,
 } from './lsp/link';
 import type { PythonFiles } from './python-scripts';
-import {
-  basesToCut,
-  withoutBases,
-  withSupers,
-  type BaseAnswer,
-  type Cut,
-  type SuperAsk,
-} from './ty-bases';
+import { basesToCut, withSupers, type BaseAnswer, type Cut, type SuperAsk } from './ty-bases';
 import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
+import {
+  namesOf,
+  parameterImports,
+  perFileOf,
+  safely,
+  textsOf,
+  type TextFacts,
+  type Texts,
+} from './ty-text';
 
 /** The release every rule here was read off; another one runs, and the user is told (loop 15 decision 677). */
 export const TY_VERSION = '1.5.0';
@@ -95,6 +97,12 @@ const isUnknown = (types: readonly string[]): boolean =>
     ),
   );
 
+/** What the second look is shown: the files, without the bases of `cuts`; a file with none may be there too. */
+interface Look {
+  readonly texts: Texts;
+  readonly cuts: ReadonlyMap<WorkspacePath, readonly Cut[]>;
+}
+
 /**
  * id `ty`, precision `checker`; extensions `['.py', '.pyi']`, kinds `['call', 'import', 'base',
  * 'reference', 'type']`, host `headless`, maxConcurrentFiles 1. Which definers an answer reaches is
@@ -112,6 +120,9 @@ const isUnknown = (types: readonly string[]): boolean =>
  * declares it. The first server is not: it goes past a base it does not know to the declaring one after it.
  * In the seven projects of the benchmark it links 188 calls so, which stay as they were, and the second look
  * refuses 16 of the same kind.
+ *
+ * CODE THAT ty MISJUDGES though the source settles it is shown to it another way (ty-text.ts), in one look or in
+ * both. The second look also starts when it is shown a file otherwise than ty is.
  *
  * Known limits, each a site left open and never a wrong link, but for the first two and the last:
  * 1. A property that returns something callable is its getter, never what the getter gives.
@@ -141,6 +152,14 @@ export class TyResolver extends LspCheckerLink {
   private readonly said = new Set<string>();
   /** The misread files that could not be read yet, each with its absolute path: ty has them empty. */
   private readonly unread = new Map<WorkspacePath, string>();
+  /** A rule that throws on a file costs that file alone, which ty is then shown as it is written. */
+  private readonly perFile = perFileOf((filePath, error) => {
+    this.warn(
+      `${filePath} is shown to ty as it is written, since cpg could not read it (${String(error)}); links in it may be missing`,
+    );
+  });
+  /** What ty is shown in place of what it misjudges; absent until it has said what the bases are. */
+  private texts: Texts | undefined;
   /** The second look: another server, shown the same files without what `cuts` names. */
   private second: TyResolver | undefined;
   /** The sites of a member that ty has nothing for, of the file being resolved, by `refId`. */
@@ -152,10 +171,10 @@ export class TyResolver extends LspCheckerLink {
   /** Whether ty left a base unsaid, so that the second look may lack a class. */
   private isPartial = false;
 
-  /** `cuts`: this is the second look, at files without those bases; it says nothing of its own. */
+  /** `look`: this is the second look; it says nothing of its own. */
   constructor(
     private readonly ty: TyOptions,
-    private readonly cuts?: ReadonlyMap<WorkspacePath, readonly Cut[]>,
+    private readonly look?: Look,
   ) {
     super(ty);
   }
@@ -198,13 +217,14 @@ export class TyResolver extends LspCheckerLink {
   /**
    * Opens every file ty would misread an import of before the first question, so no other file's answer
    * rests on it either (loop 15 decision 686), and every file the second look is shown otherwise. Then asks
-   * ty about the bases of the classes, and starts the second look when it knows nothing of one.
+   * ty about the bases of the classes, gives it each file that it misjudges written another way, and starts
+   * the second look when ty knows nothing of a base, or when that look is shown a file otherwise.
    */
   override async open(workspace: ResolverWorkspace): Promise<void> {
     await super.open(workspace);
     for (const filePath of new Set([
       ...this.ty.search.misread.keys(),
-      ...(this.cuts?.keys() ?? []),
+      ...(this.look?.cuts.keys() ?? []),
     ])) {
       const path = absPath(workspace.rootPath, filePath);
       const text = await this.textOf(path);
@@ -214,20 +234,51 @@ export class TyResolver extends LspCheckerLink {
       this.unread.set(filePath, path);
       this.warn(`${filePath} could not be read; what other files use of it stays unresolved by ty`);
     }
-    const cuts = await this.unknownBases(workspace.rootPath);
-    if (cuts.size === 0) return;
-    const second = new TyResolver({ ...this.ty, onWarning: (message) => this.warn(message) }, cuts);
+    const { files } = this.ty;
+    if (files === undefined || this.look !== undefined) return;
+    const written = new Map<WorkspacePath, string>();
+    await Promise.all(
+      [...files.keys()].map(async (filePath) => {
+        const text = await this.textOf(absPath(workspace.rootPath, filePath));
+        if (text !== undefined) written.set(filePath, text);
+      }),
+    );
+    const facts = await this.factsOf(files, written);
+    const texts = safely(textsOf(files, facts), this.perFile);
+    this.texts = texts;
+    const cuts = new Map(basesToCut(files, facts.answerOf));
+    let isOther = cuts.size > 0;
+    // Every file first: a rule may read another one and throw on it, and ty is to have that one as written.
+    const shown = [...written].map(([filePath, text]) => ({
+      filePath,
+      text,
+      looks: [texts.first(filePath, text), texts.second(filePath, text)] as const,
+    }));
+    for (const { filePath, looks, text } of shown) {
+      const [first, again] = looks;
+      if (first !== text) await this.fileChanged(filePath, text);
+      if (again === first && again === text) continue;
+      if (!cuts.has(filePath)) cuts.set(filePath, []);
+      isOther ||= again !== first;
+    }
+    if (!isOther) return;
+    const onWarning = (message: string): void => this.warn(message);
+    const second = new TyResolver({ ...this.ty, onWarning }, { cuts, texts });
     await second.open(workspace);
     this.second = second;
   }
 
-  /** The bases the second look leaves out (`basesToCut`), as ty says what each base of the workspace is. */
-  private async unknownBases(
-    rootPath: string,
-  ): Promise<ReadonlyMap<WorkspacePath, readonly Cut[]>> {
-    const { files } = this.ty;
-    if (files === undefined || this.cuts !== undefined) return new Map();
+  /** What ty says of each base of the workspace and of each import that gives a class a parameter. */
+  private async factsOf(
+    files: PythonFiles,
+    written: ReadonlyMap<WorkspacePath, string>,
+  ): Promise<TextFacts> {
     const answers = new Map<string, BaseAnswer>();
+    const unknown = new Set<string>();
+    const facts: TextFacts = Object.assign(namesOf(written, this.perFile), {
+      answerOf: (filePath: WorkspacePath, id: string) => answers.get(`${filePath}\0${id}`),
+      isUnknown: (filePath: WorkspacePath, id: string) => unknown.has(`${filePath}\0${id}`),
+    });
     const bases = [...files].flatMap(([filePath, { refSites }]) =>
       refSites.flatMap(({ builtin, id, kind, nameParts, position }) => {
         if (kind !== 'base') return [];
@@ -236,19 +287,28 @@ export class TyResolver extends LspCheckerLink {
         return [];
       }),
     );
-    if (bases.length === 0) return new Map();
-    // Every file first: ty drops the questions it is at when it is given another.
-    await Promise.all(
-      [...new Set(bases.map(({ filePath }) => filePath))].map(async (filePath) => {
-        if (this.ty.search.misread.has(filePath)) return;
-        const text = await this.textOf(absPath(rootPath, filePath));
-        if (text !== undefined) await this.fileChanged(filePath, text);
-      }),
+    const imports = [...files].flatMap(([filePath, file]) =>
+      this.perFile(filePath, () => parameterImports(file, written.get(filePath) ?? ''), []).map(
+        (site) => ({ ...site, filePath }),
+      ),
     );
+    if (bases.length + imports.length === 0) return facts;
+    // Every file first: ty drops the questions it is at when it is given another.
+    for (const filePath of new Set([...bases, ...imports].map((site) => site.filePath))) {
+      const text = written.get(filePath);
+      if (text !== undefined && !this.ty.search.misread.has(filePath))
+        await this.fileChanged(filePath, text);
+    }
     const said = await this.askAll([
       ...bases.map((base) => ({ ...base, method: 'textDocument/hover' as const })),
       ...bases.map((base) => ({ ...base, method: 'textDocument/definition' as const })),
+      ...imports.map((site) => ({ ...site, method: 'textDocument/hover' as const })),
     ]);
+    for (const [i, { filePath, id }] of imports.entries()) {
+      const hover = said[i + 2 * bases.length];
+      if (hover === undefined) this.isPartial = true;
+      else if (isUnknown(typesOf(hover))) unknown.add(`${filePath}\0${id}`);
+    }
     const unplaced: { readonly key: string; readonly at: (typeof bases)[number] }[] = [];
     for (const [i, base] of bases.entries()) {
       const { filePath, id } = base;
@@ -272,7 +332,7 @@ export class TyResolver extends LspCheckerLink {
       if (isOpen && found.length === 0) unplaced.push({ key, at: base });
     }
     await this.placeByFirstName(unplaced, answers);
-    return basesToCut(files, (filePath, id) => answers.get(`${filePath}\0${id}`));
+    return facts;
   }
 
   /**
@@ -330,11 +390,19 @@ export class TyResolver extends LspCheckerLink {
   /** Every text ty is given, at any time, is without the modules it would misread. */
   protected override shown(filePath: WorkspacePath, text: string): string {
     const misread = this.ty.search.misread.get(filePath);
-    const shown = misread === undefined ? text : withoutModules(text, misread.modules);
+    const written =
+      this.look?.texts.second(filePath, text, this.look.cuts.get(filePath)) ??
+      this.texts?.first(filePath, text) ??
+      text;
+    const shown = misread === undefined ? written : withoutModules(written, misread.modules);
     const file = this.ty.files?.get(filePath);
-    if (this.cuts !== undefined) return withoutBases(shown, this.cuts.get(filePath) ?? []);
+    if (this.look !== undefined) return shown;
     if (file === undefined) return shown;
-    const copies = withSupers(shown, file);
+    const asWritten = misread === undefined ? text : withoutModules(text, misread.modules);
+    const copies = this.perFile(filePath, () => withSupers(shown, file), {
+      asks: new Map<string, SuperAsk>(),
+      text: asWritten,
+    });
     this.supers.set(filePath, copies.asks);
     return copies.text;
   }
@@ -350,7 +418,7 @@ export class TyResolver extends LspCheckerLink {
 
   /** Says once what the pass did not get from ty, and why, before its servers end. */
   override async close(): Promise<void> {
-    if (this.cuts !== undefined) return super.close();
+    if (this.look !== undefined) return super.close();
     this.sayLost('ty', 'python-path');
     if (this.missed > 0) {
       this.warn(
@@ -439,6 +507,6 @@ export class TyResolver extends LspCheckerLink {
     const answer = await (misread === undefined
       ? placeTy(ref, result, ctx, sources)
       : placeBlanked(ref, result, ctx, sources, misread));
-    return this.cuts === undefined ? answer : placeKnown(ref, answer, ctx, sources);
+    return this.look === undefined ? answer : placeKnown(ref, answer, ctx, sources);
   }
 }

@@ -46,7 +46,8 @@ interface Known {
   readonly cut: number;
 }
 
-const keyOf = (filePath: WorkspacePath, { row, column }: Position): string =>
+/** A class, by the place of its name. */
+export const keyOf = (filePath: WorkspacePath, { row, column }: Position): string =>
   `${filePath}\0${String(row)}\0${String(column)}`;
 
 /** Bases that declare nothing a program calls by name, and that the bases beside them need. */
@@ -302,7 +303,7 @@ interface Span {
   readonly to: number;
 }
 
-const startsOf = (text: string): readonly number[] => {
+export const startsOf = (text: string): readonly number[] => {
   const starts = [0];
   for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) starts.push(at + 1);
   return starts;
@@ -413,7 +414,7 @@ export interface SuperAsk {
 }
 
 /**
- * `text` with, after its last line, a copy of each module-level class that calls `super().m()`: a class with
+ * `text` with, after its last line, a copy of each module-level class that reads `super().m`: a class with
  * the same bases and nothing of its own, and `m` read of it. ty gives no definition for `super().m` when `m`
  * is not a plain function (`@contextmanager`); it gives the one the copy inherits, which is what `super()`
  * reaches. Nothing above the copies changes, and no name of the file is bound again.
@@ -426,8 +427,8 @@ export function withSupers(
   const offsetOf = ({ row, column }: Position): number => (starts[row] ?? text.length) + column;
   const calls = new Map<string, RefSite[]>();
   for (const site of refSites) {
-    if (site.kind !== 'call' || site.computedReceiver !== true || site.nameParts.length !== 1)
-      continue;
+    if (site.kind !== 'call' && site.kind !== 'reference') continue;
+    if (site.computedReceiver !== true || site.nameParts.length !== 1) continue;
     if (readsSuper(text, offsetOf(site.position)))
       calls.set(site.scope, [...(calls.get(site.scope) ?? []), site]);
   }

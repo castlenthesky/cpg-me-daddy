@@ -268,7 +268,8 @@ export interface OracleOptions {
  *
  * `ask(site)`: `textDocument/typeDefinition` for a `receiver-type` site, else
  * `textDocument/definition`, with `{ textDocument: { uri }, position: { line: row, character:
- * column } }`.
+ * column } }`. An import site with a dotted name (`import a.b`) is asked at its last part: it names a/b.py
+ * (decision 303), and at the first part the server names the package a.
  * - ok: `locations` from the result: null -> []; one object or an array of them; each a LocationLink
  *   (`targetUri`, `targetSelectionRange ?? targetRange`) or a Location (`uri`, `range`), LSP's
  *   `{ line, character }` read as row and column.
@@ -300,10 +301,11 @@ export async function openOracle(options: OracleOptions): Promise<Oracle> {
     const method =
       site.kind === 'receiver-type' ? 'textDocument/typeDefinition' : 'textDocument/definition';
     const uri = pathToFileURL(join(options.root, site.file)).href;
+    const lastPart = site.kind === 'import' ? site.name.lastIndexOf('.') + 1 : 0;
     return withTimeout(
       conn.request(method, {
         textDocument: { uri },
-        position: { line: site.row, character: site.column },
+        position: { line: site.row, character: site.column + lastPart },
       }),
       options.timeoutMs,
     );
