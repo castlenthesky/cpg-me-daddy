@@ -35,7 +35,7 @@
     "dataflow": { "value": "yes", "evidence": "REACHING_DEF, LOADS edges" },
     "cfg": { "value": "yes", "evidence": "CFG, CDG edges" },
     "callGraph": { "value": "yes", "evidence": "CALLS edges with status/confidence/resolvedBy" },
-    "typeResolution": { "value": "yes", "evidence": "TS checker tier + basedpyright for Python" },
+    "typeResolution": { "value": "yes", "evidence": "TS checker tier + ty for Python" },
     "community": { "value": "yes", "evidence": "analyze rule community (Louvain)" },
     "cyclomatic": {
       "value": "yes",

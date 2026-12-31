@@ -26,12 +26,7 @@ export interface IndexConfig {
     readonly checker?: { readonly perFileMs?: number; readonly perSiteMs?: number };
     readonly python?: {
       readonly sourceRoots?: 'auto' | readonly string[];
-      /**
-       * Sprint 91a (decision 301): `'auto'` puts the checker first in index passes when found;
-       * BMO-161 (decision 323): `'fill'` puts it last, after the shipped links.
-       */
-      readonly basedpyright?: 'off' | 'auto' | 'fill';
-      /** Loop 15 decision 676: `'fill'` puts ty last, and basedpyright is then not used. */
+      /** Loop 15 decision 676: `'fill'` puts ty last, after the shipped links. */
       readonly checker?: 'off' | 'fill';
     };
     /** U9.1.3 (decision 542): `'fill'` puts the TypeScript checker last in index passes when found. */

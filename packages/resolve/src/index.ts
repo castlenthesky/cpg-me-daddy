@@ -1,8 +1,7 @@
 // @cpg/resolve. REAL (U6c.1a): ChainResolver, NullResolver (a PASSTHROUGH control by design),
 // createDefinitionLookup, applyResolutions, unresolved, and the LSP stdio transport (framing +
 // JSON-RPC connection over ProcessHost, the first piece of the U8 driver). REAL (U6c.1b):
-// PythonPathResolver. REAL (U8.1.1): BasedpyrightResolver, the headless checker link, not in the
-// engine's default chain yet (decision 174b).
+// PythonPathResolver. REAL (loop 15 decision 676): TyResolver, the headless Python checker link.
 // Not `export type *`: the pinned grammar reads it as damaged (C-PARSE decision 345; self-index.test.ts).
 export * from './contract';
 export { applyFile, applyResolutions, reportOf, sumTallies } from './apply';
@@ -27,8 +26,6 @@ export type {
   TsPathsSetting,
   TsProjectConfig,
 } from './ts-project';
-export { BasedpyrightResolver, pythonOutside } from './basedpyright';
-export type { BasedpyrightOptions } from './basedpyright';
 export { TsCheckerResolver, tsOutside } from './ts-checker';
 export type { TsCheckerOptions } from './ts-checker';
 export { tySearch, type PythonImports, type TySearch } from './ty-search';

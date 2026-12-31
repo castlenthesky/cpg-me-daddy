@@ -9,6 +9,8 @@ export default defineConfig({
       'test/**/*.test.ts',
     ],
     environment: 'node',
+    // Fails the run when a test asks the internet for something, such as a download of ty.
+    globalSetup: 'tools/no-download.mjs',
     // Explicit (it is also the default): a glob that matches nothing must FAIL,
     // so a moved/renamed test dir can never turn the suite silently green.
     passWithNoTests: false,

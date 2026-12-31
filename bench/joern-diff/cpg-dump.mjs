@@ -10,21 +10,14 @@
 //   <out-dir>/cpg-analyze.json  the cpg.analyze.report document (findings)
 //   <out-dir>/cpg-phases.json   wall-clock ms per phase (index, inspect, analyze+write), warnings, and
 //                               the Python checker: its name, version, answers by kind and status
-// CPG_BENCH_PYTHON=ty | basedpyright chooses the checker that fills Python (default: the config's).
+// CPG_BENCH_PYTHON=ty | off says whether ty fills Python (default: the config's).
 // Whole-process wall clock and peak RSS come from the caller's /usr/bin/time -v.
 
 import { execFileSync } from 'node:child_process';
-import {
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs';
+import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { finished } from 'node:stream/promises';
 
 const [cpgRepo, workspace, outDir, ...rest] = process.argv.slice(2);
@@ -45,38 +38,23 @@ const t0 = performance.now();
 let payload;
 
 const chosen = process.env['CPG_BENCH_PYTHON'];
-if (chosen !== undefined && chosen !== 'ty' && chosen !== 'basedpyright') {
-  process.stderr.write(`cpg-dump.mjs: CPG_BENCH_PYTHON is ${chosen}, not ty or basedpyright\n`);
+if (chosen !== undefined && chosen !== 'ty' && chosen !== 'off') {
+  process.stderr.write(`cpg-dump.mjs: CPG_BENCH_PYTHON is ${chosen}, not ty or off\n`);
   process.exit(2);
 }
 /** The request with the chosen checker in its config: nothing is written in the project. */
 function withChecker([request, ...others]) {
   if (chosen === undefined) return [request, ...others];
   const { config } = request;
-  const python = {
-    ...config.resolve?.python,
-    checker: chosen === 'ty' ? 'fill' : 'off',
-    basedpyright: chosen === 'basedpyright' ? 'fill' : 'off',
-  };
+  const python = { ...config.resolve?.python, checker: chosen === 'ty' ? 'fill' : 'off' };
   return [{ ...request, config: { ...config, resolve: { ...config.resolve, python } } }, ...others];
 }
 
-/** The release of the checker at `command`: ty and an installed basedpyright say it; the bundled one's is in its package. */
-function versionOf(name, command) {
-  const says = name === 'ty' ? command : join(dirname(realpathSync(command)), 'basedpyright');
-  if (existsSync(says)) return execFileSync(says, ['--version'], { encoding: 'utf8' }).trim();
-  for (let dir = dirname(realpathSync(command)); dir !== dirname(dir); dir = dirname(dir)) {
-    const manifest = join(dir, 'package.json');
-    if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
-  }
-  return undefined;
-}
-
 /** `link`, counting its answers in the run record, and the time and timeouts of its batches. */
-function counted(name, command, link) {
+function counted(command, link) {
   const seen = {
-    name,
-    version: versionOf(name, command),
+    name: 'ty',
+    version: execFileSync(command, ['--version'], { encoding: 'utf8' }).trim(),
     command,
     ms: 0,
     timedOutSites: 0,
@@ -160,22 +138,9 @@ const code = await run(['analyze', '--format=json', ...extra, resolve(workspace)
   createEngine: (config) =>
     wrap(
       engineMod.createEngine(config, {
-        // The CLI's own locators (apps/cli/src/main.ts): basedpyright from CPG_BASEDPYRIGHT, PATH,
-        // then the bundled dependency; typescript from CPG_TYPESCRIPT or the workspace's node_modules.
-        locateChecker: () =>
-          engineMod.locateBasedpyright(
-            process.env,
-            engineMod.isFileSync,
-            engineMod.bundledBasedpyright(),
-          ),
-        createChecker: (options) =>
-          counted('basedpyright', options.command, engineMod.createBasedpyright(options)),
-        ...(engineMod.locateTy === undefined
-          ? {}
-          : {
-              locateTy: () => engineMod.locateTy(process.env, engineMod.isFileSync),
-              createTy: (options) => counted('ty', options.command, engineMod.createTy(options)),
-            }),
+        // The CLI's own locators (apps/cli/src/main.ts), but ty is never downloaded: a run says which it is.
+        locateTy: () => engineMod.locateTy(process.env, engineMod.isFileSync),
+        createTy: (options) => counted(options.command, engineMod.createTy(options)),
         locateTypescript: (root) =>
           engineMod.locateTypescript(process.env, root, engineMod.isFileSync),
         locatePython: engineMod.locateCpython(

@@ -1,25 +1,43 @@
-// BasedpyrightResolver (U8.1.1) on scripted servers. Expected values come from basedpyright.ts's doc
-// comments, the archive's nine behaviours and C-RESOLVE (INV-1..23, may_not), never from running it.
+// LspCheckerLink (U8.1.1, U9.1.2), the body every checker link shares, on scripted servers: opening, the budgets,
+// the readiness gate, restarts, cancellation, placeAnswer. Expected values come from link.ts's doc comments, the
+// archive's nine behaviours and C-RESOLVE (INV-1..23, may_not), never from running it. What a link adds of its own
+// is tested in ty.test.ts and ts-checker.test.ts.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspacePath } from '@cpg/model';
-import { wsPath } from '../test/chain-contract';
-import { askedAt, fakeLsp, link, loc, settle, type FakeLsp, type Handler } from '../test/fake-lsp';
+import { wsPath } from '../../test/chain-contract';
+import {
+  askedAt,
+  fakeLsp,
+  link,
+  loc,
+  settle,
+  type FakeLsp,
+  type Handler,
+} from '../../test/fake-lsp';
 import {
   HELPER_FQN,
   MAIN_FQN,
   SUITE_DEFINITIONS,
   suiteFixture,
   verifyResolverContract,
-} from '../test/resolver-contract';
+} from '../../test/resolver-contract';
+import type {
+  DefinitionLookup,
+  RefKind,
+  RefSite,
+  Resolution,
+  ResolutionReason,
+  ResolveBudget,
+  ResolverCapabilities,
+} from '../contract';
 import {
-  BasedpyrightResolver,
   canonicalPath,
   DEFAULT_BUDGET,
+  LspCheckerLink,
   placeAnswer,
-  pythonOutside,
-  type BasedpyrightOptions,
-} from './basedpyright';
-import type { DefinitionLookup, RefKind, RefSite, Resolution, ResolveBudget } from './contract';
+  type LspLinkOptions,
+  type OutsideKind,
+} from './link';
 
 const M = wsPath('m.py');
 const UTIL = 'file:///ws/util.py';
@@ -41,14 +59,46 @@ const LOOKUP: DefinitionLookup = {
       : SUITE_DEFINITIONS.symbolAt(p, row, column),
 };
 
-const made: BasedpyrightResolver[] = [];
+const STDLIB_STUB = 'file:///opt/typeshed/stdlib/builtins.pyi';
+const SITE_PACKAGE = 'file:///opt/homebrew/lib/python3.12/site-packages/bs4/element.py';
+
+/** The least a link must say: it reads Python files, leaves whole-module imports, and names two places outside. */
+class PlainLink extends LspCheckerLink {
+  readonly id = 'plain';
+  readonly capabilities: ResolverCapabilities = {
+    extensions: ['.py', '.pyi'],
+    kinds: ['call', 'import', 'receiver', 'receiver-type', 'base'],
+    host: 'headless',
+    maxConcurrentFiles: 1,
+  };
+
+  protected reads(filePath: WorkspacePath): boolean {
+    return /\.pyi?$/.test(filePath);
+  }
+
+  protected override outside(uri: string): OutsideKind | undefined {
+    return new Map([
+      [STDLIB_STUB, 'builtin' as const],
+      [SITE_PACKAGE, 'library' as const],
+    ]).get(uri);
+  }
+
+  protected before({ importBinding }: RefSite): ResolutionReason | undefined {
+    return importBinding !== undefined && importBinding.imported === undefined
+      ? 'module-binding'
+      : undefined;
+  }
+}
+
+const made: PlainLink[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   for (const r of made.splice(0)) await r.close();
 });
 
-function resolver(fake: FakeLsp, extra: Partial<BasedpyrightOptions> = {}): BasedpyrightResolver {
-  const r = new BasedpyrightResolver({
+function resolver(fake: FakeLsp, extra: Partial<LspLinkOptions> = {}): PlainLink {
+  const r = new PlainLink({
+    onWarning: () => {},
     host: fake.host,
     command: ['bp', '--stdio'],
     readText: async (path) => `# ${path}\n`,
@@ -59,7 +109,7 @@ function resolver(fake: FakeLsp, extra: Partial<BasedpyrightOptions> = {}): Base
   return r;
 }
 
-async function opened(fake: FakeLsp, extra: Partial<BasedpyrightOptions> = {}, root = '/ws') {
+async function opened(fake: FakeLsp, extra: Partial<LspLinkOptions> = {}, root = '/ws') {
   const r = resolver(fake, extra);
   await r.open({ rootPath: root, definitions: LOOKUP });
   return r;
@@ -132,7 +182,7 @@ const rootRefused = async (p: string) =>
   p === '/tmp/ws' ? Promise.reject(new Error('EACCES')) : p;
 
 /** One hanging site under fake timers: the batch's elapsedMs is the per-site budget it ran under. */
-async function timedAt(r: BasedpyrightResolver, ctxBudget?: ResolveBudget): Promise<number> {
+async function timedAt(r: PlainLink, ctxBudget?: ResolveBudget): Promise<number> {
   const pending = r.resolve(
     M,
     [site(4, 4)],
@@ -162,10 +212,10 @@ const SUITE_ANSWERS = table({
 describe('verifyResolverContract (C-RESOLVE suite) on a scripted server', () => {
   it('conforms', async () => {
     const fake = fakeLsp(SUITE_ANSWERS);
-    expect(await verifyResolverContract('basedpyright', () => resolver(fake))).toEqual([]);
+    expect(await verifyResolverContract('plain', () => resolver(fake))).toEqual([]);
   });
 
-  it('answers the suite fixture as basedpyright.ts says (the cases are not vacuous)', async () => {
+  it('answers the suite fixture as link.ts says (the cases are not vacuous)', async () => {
     const f = suiteFixture();
     const r = resolver(fakeLsp(SUITE_ANSWERS));
     await r.open(f.workspace);
@@ -199,37 +249,26 @@ describe('verifyResolverContract (C-RESOLVE suite) on a scripted server', () => 
       MAIN_FQN,
       HELPER_FQN,
     ]);
-    expect(new Set(resolutions.map((x) => x.resolvedBy))).toEqual(new Set(['basedpyright']));
+    expect(new Set(resolutions.map((x) => x.resolvedBy))).toEqual(new Set(['plain']));
   });
 });
 
 describe('the link', () => {
-  it('id, precision and capabilities', () => {
-    const r = resolver(fakeLsp());
-    expect([r.id, r.precision, r.capabilities]).toEqual([
-      'basedpyright',
-      'checker',
-      {
-        extensions: ['.py', '.pyi'],
-        kinds: ['call', 'import', 'receiver', 'receiver-type', 'base'],
-        host: 'headless',
-        maxConcurrentFiles: 1,
-      },
-    ]);
+  it('the budget it has when nobody gives one', () => {
     expect(DEFAULT_BUDGET).toEqual({ perSiteMs: 250, perFileMs: 900, warmupMs: 4000 });
   });
 
   it('open starts the server through the host (INV-18); status follows it; close stops it', async () => {
     const fake = fakeLsp();
     const r = resolver(fake);
-    expect(r.status()).toEqual({ resolverId: 'basedpyright', state: 'stopped', restarts: 0 });
+    expect(r.status()).toEqual({ resolverId: 'plain', state: 'stopped', restarts: 0 });
     await expect(r.resolve(M, [site(4, 4)])).rejects.toThrow('workspace-not-open');
     await expect(r.resolve(M, [])).rejects.toThrow('workspace-not-open');
     await r.open({ rootPath: '/ws/', definitions: LOOKUP });
     expect(fake.servers.map((s) => [s.command, s.args])).toEqual([['bp', ['--stdio']]]);
     await settle();
     expect(fake.requests[0]?.params).toMatchObject({ rootUri: 'file:///ws' });
-    expect(r.status()).toEqual({ resolverId: 'basedpyright', state: 'ready', restarts: 0 });
+    expect(r.status()).toEqual({ resolverId: 'plain', state: 'ready', restarts: 0 });
     await r.close();
     expect(r.status().state).toBe('stopped');
     expect(fake.events).toEqual(['kill 0']);
@@ -244,7 +283,7 @@ describe('the link', () => {
     fake.servers[0]?.exit(1);
     await settle();
     expect(r.status()).toEqual({
-      resolverId: 'basedpyright',
+      resolverId: 'plain',
       state: 'degraded',
       restarts: 0,
       lastError: { message: 'language server exited with code 1' },
@@ -256,7 +295,7 @@ describe('the link', () => {
     const r = await opened(fakeLsp(table({ '4:4': [loc(UTIL, 0, 4)] })));
     const { diagnostics: d } = await r.resolve(M, [site(4, 4), site(5, 4)]);
     expect({ ...d, elapsedMs: 0 }).toEqual({
-      resolverId: 'basedpyright',
+      resolverId: 'plain',
       filePath: 'm.py',
       siteCount: 2,
       backend: 'ready',
@@ -285,6 +324,9 @@ describe('before asking', () => {
       'unsupported-language',
       'unsupported-language',
     ]);
+    // A site nobody asked the server about is not one it left without an answer.
+    expect(ts.diagnostics.degraded).toBe(false);
+    expect((await r.resolve(M, sites, { token })).diagnostics.degraded).toBe(false);
     expect([read, methods(fake), fake.notifications.map((n) => n.method)]).toEqual([
       [],
       ['initialize -'],
@@ -403,8 +445,9 @@ describe('before asking', () => {
   it('a read that rejects: every site provider-error, nothing asked', async () => {
     const fake = fakeLsp(table({ '4:4': [loc(UTIL, 0, 4)] }));
     const r = await opened(fake, { readText: () => Promise.reject(new Error('EACCES')) });
-    const { resolutions } = await r.resolve(M, [site(4, 4), site(5, 4)]);
+    const { resolutions, diagnostics } = await r.resolve(M, [site(4, 4), site(5, 4)]);
     expect(resolutions.map((x) => x.reason)).toEqual(['provider-error', 'provider-error']);
+    expect(diagnostics.degraded).toBe(true);
     expect(methods(fake)).toEqual(['initialize -']);
   });
 });
@@ -570,7 +613,7 @@ const placeContext = (warming: boolean) => ({
   isIndexed: (p: WorkspacePath) => INDEXED.has(p),
   symbolAt: pointAt,
   warming,
-  resolvedBy: 'basedpyright',
+  resolvedBy: 'plain',
 });
 const warmLine = async (result: unknown) =>
   placed(await placeAnswer(AT, result, placeContext(true)));
@@ -586,7 +629,7 @@ describe('placeAnswer', () => {
       status: 'resolved',
       definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
       target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
-      resolvedBy: 'basedpyright',
+      resolvedBy: 'plain',
       confidence: 1,
     });
     expect(
@@ -601,7 +644,7 @@ describe('placeAnswer', () => {
         { fqn: '`other.py`/h().', filePath: 'other.py' },
         { fqn: '`util.py`/helper().', filePath: 'util.py' },
       ],
-      resolvedBy: 'basedpyright',
+      resolvedBy: 'plain',
       confidence: 0.5,
     });
   });
@@ -623,7 +666,7 @@ describe('placeAnswer', () => {
       status: 'ambiguous',
       definition: { filePath: 'util.py', position: { row: 0, column: 4 } },
       target: { fqn: '`util.py`/helper().', filePath: 'util.py' },
-      resolvedBy: 'basedpyright',
+      resolvedBy: 'plain',
       confidence: 0.5,
     });
   });
@@ -952,9 +995,9 @@ describe('budgets (INV-19) and the readiness gate', () => {
     await vi.advanceTimersByTimeAsync(4000);
     const { resolutions, diagnostics } = await pending;
     expect(resolutions.map((x) => x.reason)).toEqual(['not-warm', 'not-warm']);
-    expect(diagnostics).toMatchObject({ backend: 'starting', degraded: false, timedOutSites: 0 });
+    expect(diagnostics).toMatchObject({ backend: 'starting', degraded: true, timedOutSites: 0 });
     expect(r.status()).toEqual({
-      resolverId: 'basedpyright',
+      resolverId: 'plain',
       state: 'starting',
       restarts: 1,
       lastError: { message: 'initialize did not answer within 4000 ms' },
@@ -978,7 +1021,7 @@ describe('budgets (INV-19) and the readiness gate', () => {
     await vi.advanceTimersByTimeAsync(100);
     const { resolutions, diagnostics } = await pending;
     expect(lines(resolutions)).toEqual(['resolved - util.py 0:4 1', 'unresolved not-warm - 0']);
-    expect(diagnostics).toMatchObject({ backend: 'warming', degraded: false });
+    expect(diagnostics).toMatchObject({ backend: 'warming', degraded: true });
   });
 
   it('warming is read as each answer arrives: a token that ends mid-batch leaves no-definition (review r2)', async () => {
@@ -1009,9 +1052,9 @@ describe('every failure is an answer (INV-8, INV-23)', () => {
         : undefined,
     );
     const r = await opened(fake);
-    expect(lines((await r.resolve(M, [site(4, 4)])).resolutions)).toEqual([
-      'unresolved provider-error - 0',
-    ]);
+    const { resolutions, diagnostics } = await r.resolve(M, [site(4, 4)]);
+    expect(lines(resolutions)).toEqual(['unresolved provider-error - 0']);
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: true });
   });
 
   it('a malformed frame from the server: the connection reads on and the site is answered', async () => {
@@ -1050,12 +1093,13 @@ describe('every failure is an answer (INV-8, INV-23)', () => {
       'textDocument/didOpen',
     ]);
     expect(r.status()).toEqual({
-      resolverId: 'basedpyright',
+      resolverId: 'plain',
       state: 'ready',
       restarts: 1,
       lastError: { message: 'language server exited with code 1' },
     });
-    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: false });
+    // The server is up again, and the site it died on is lost all the same (loop 15, sprint 15E).
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: true, timedOutSites: 0 });
   });
 
   it('kill the subprocess 3 times: permanently degraded, every site backend-unavailable (INV-23)', async () => {
@@ -1074,7 +1118,7 @@ describe('every failure is an answer (INV-8, INV-23)', () => {
       expect(diagnostics).toMatchObject({ backend: 'degraded', degraded: true, timedOutSites: 0 });
     }
     expect(r.status()).toEqual({
-      resolverId: 'basedpyright',
+      resolverId: 'plain',
       state: 'degraded',
       restarts: 2,
       lastError: { message: 'language server exited with code 1' },
@@ -1159,7 +1203,7 @@ describe('fileChanged (no position cache until fileChanged carries content)', ()
   });
 });
 
-// Sprint 93a (controller decisions 303, 305): a module is python-path's to answer. basedpyright asks
+// Sprint 93a (controller decisions 303, 305): a module is python-path's to answer. A server is asked
 // for the definition at the start of the dotted name, so `import pkg.m as x` landed on pkg's
 // __init__ (a wrong edge), and `from .keys import keys` where keys.py defines keys answered
 // ambiguous, the module first, stopping the chain before python-path's exact answer.
@@ -1211,7 +1255,7 @@ describe('import sites that name a module (decision 305)', () => {
       'ambiguous - util.py 0:4 0.5',
       'unresolved no-definition - 0',
     ]);
-    expect(resolutions.map((x) => x.resolvedBy)).toEqual(Array(9).fill('basedpyright'));
+    expect(resolutions.map((x) => x.resolvedBy)).toEqual(Array(9).fill('plain'));
     expect(resolutions.slice(0, 2).map((x) => x.target)).toEqual([undefined, undefined]);
     // the whole-module sites (rows 1 and 2) were never asked
     expect(
@@ -1260,7 +1304,7 @@ describe('import sites that name a module (decision 305)', () => {
   });
 });
 
-// BMO-227: switching basedpyright's isRecord to the array-rejecting guard keeps array Location and
+// BMO-227: switching the link's isRecord to the array-rejecting guard keeps array Location and
 // LocationLink answers placed, and keeps nested-array items and array ranges malformed.
 describe('array-shaped definition answers (BMO-227)', () => {
   it('places array Location and LocationLink answers at row 2, column 4 and rejects nested/array ranges as provider-error', async () => {
@@ -1307,34 +1351,6 @@ describe('array-shaped definition answers (BMO-227)', () => {
 
 // ── Outside the workspace (owner request 2026-12-22): a filling checker's answer that lands in the
 // standard library or an installed library is external, not lost ──
-
-const STDLIB_STUB =
-  'file:///x/node_modules/basedpyright/dist/typeshed-fallback/stdlib/builtins.pyi';
-const THIRD_PARTY_STUB =
-  'file:///x/node_modules/basedpyright/dist/typeshed-fallback/stubs/requests/requests/api.pyi';
-const SITE_PACKAGE = 'file:///opt/homebrew/lib/python3.12/site-packages/bs4/element.py';
-
-describe('pythonOutside', () => {
-  it.each([
-    [STDLIB_STUB, 'builtin'],
-    [THIRD_PARTY_STUB, 'library'],
-    [SITE_PACKAGE, 'library'],
-    ['file:///usr/lib/python3/dist-packages/yaml/__init__.py', 'library'],
-    ['file:///venv/lib/python3.12/site-packages/pydantic/main.py', 'library'],
-    ['file:///usr/lib/python3.12/json/__init__.py', 'builtin'],
-    [OUTSIDE, 'builtin'],
-    [
-      'file:///opt/homebrew/Cellar/python@3.12/3.12.14/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/events.py',
-      'builtin',
-    ],
-    // Round two (test review): the bare lib/python3/, and typeshed's own stdlib/ (not the fallback).
-    ['file:///usr/lib/python3/os.py', 'builtin'],
-    ['file:///opt/typeshed/stdlib/os/__init__.pyi', 'builtin'],
-    ['file:///home/u/project/stdlib/x.py', undefined],
-    ['file:///home/u/elsewhere/x.py', undefined],
-    ['untitled:Untitled-1', undefined],
-  ])('%s -> %s', (uri, expected) => expect(pythonOutside(uri)).toBe(expected));
-});
 
 const outsideContext = {
   ...placeContext(false),
@@ -1396,7 +1412,7 @@ describe('placeAnswer with outside', () => {
       refId: AT.id,
       status: 'external',
       reason: 'builtin',
-      resolvedBy: 'basedpyright',
+      resolvedBy: 'plain',
       confidence: 1,
     });
   });

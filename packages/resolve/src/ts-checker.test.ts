@@ -88,6 +88,7 @@ const lines = (rs: readonly Resolution[]): string[] => rs.map(line);
 describe('TsCheckerResolver: identity (decision 546)', () => {
   it('is ts-checker, a headless checker answering call sites in .ts, .tsx, .mts and .cts', () => {
     const r = new TsCheckerResolver({
+      onWarning: () => {},
       host: fakeLsp().host,
       command: ['node'],
       readText: async () => '',
@@ -107,6 +108,7 @@ describe('TsCheckerResolver: identity (decision 546)', () => {
     const fake = fakeLsp(table({}));
     const make = () => {
       const r = new TsCheckerResolver({
+        onWarning: () => {},
         host: fake.host,
         command: ['node', '-e', 'server'],
         readText: async () => '',
@@ -195,6 +197,7 @@ describe('TsCheckerResolver: the kinds it answers', () => {
 
 function link(fake: FakeLsp): TsCheckerResolver {
   const r = new TsCheckerResolver({
+    onWarning: () => {},
     host: fake.host,
     command: ['node', '-e', 'server'],
     readText: async (path) => `// ${path}\n`,
@@ -327,7 +330,124 @@ describe('TsCheckerResolver: settling an answer', () => {
 });
 
 // Not exercised here: the budget, cancellation, readiness and restarts, which are LspCheckerLink's
-// and covered through BasedpyrightResolver (basedpyright.test.ts) on the same code.
+// and lsp/link.test.ts's.
+
+// Loop 15, sprint 15E: what loop 15 decision 677 gave ty holds for this link too. A server that starts again is
+// not `degraded`, and the sites it took with it are lost all the same: the batch is, and the user is told once.
+const linkOf = async (handler: Handler, warnings: string[]) => {
+  const r = new TsCheckerResolver({
+    host: fakeLsp(handler).host,
+    command: ['node'],
+    readText: async () => '',
+    realpath: async (p) => p,
+    concurrency: 1,
+    onWarning: (message) => warnings.push(message),
+  });
+  made.push(r);
+  await r.open({ rootPath: '/ws', definitions: LOOKUP });
+  return r;
+};
+
+describe('TsCheckerResolver: a site the server leaves unanswered is said', () => {
+  it('a server that dies on a site and starts again: the batch is degraded, and the end says how many and why, once', async () => {
+    const warnings: string[] = [];
+    const r = await linkOf((method, params, life) => {
+      if (method !== 'textDocument/definition') return undefined;
+      return life === 0 && askedAt(params) === '3:3' ? 'exit' : { result: [loc(B_TS, 0, 16)] };
+    }, warnings);
+    const file = wsPath('m.ts');
+    const { resolutions, diagnostics } = await r.resolve(file, [
+      site(2, 3),
+      site(3, 3),
+      site(4, 3),
+    ]);
+    expect(resolutions.map((x) => x.reason ?? x.status)).toEqual([
+      'resolved',
+      'backend-unavailable',
+      'resolved',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: true, timedOutSites: 0 });
+    // The next file is answered: its batch is whole, and the count stays.
+    const next = await r.resolve(wsPath('a.ts'), [site(2, 3, 'call', 'a.ts')]);
+    expect(next.diagnostics.degraded).toBe(false);
+    expect(warnings).toEqual([]);
+    await r.close();
+    await r.close();
+    expect(warnings).toEqual([
+      "typescript did not answer 1 site(s) (language server exited with code 1); they keep ts-path's answers",
+    ]);
+  });
+
+  it('an error in place of an answer is one too; what it says of nothing, or was not asked, is not', async () => {
+    const warnings: string[] = [];
+    const r = await linkOf((method, params) => {
+      if (method !== 'textDocument/definition') return undefined;
+      return askedAt(params) === '3:3'
+        ? { error: { code: -32603, message: 'boom' } }
+        : { result: null };
+    }, warnings);
+    const sites = [site(2, 3), site(3, 3), site(0, 0, 'import')];
+    const { resolutions } = await r.resolve(wsPath('m.ts'), sites);
+    expect(resolutions.map((x) => x.reason)).toEqual([
+      'no-definition',
+      'provider-error',
+      'no-resolver',
+    ]);
+    await r.close();
+    expect(warnings).toEqual(["typescript did not answer 1 site(s); they keep ts-path's answers"]);
+  });
+
+  it("a file's first site, asked alone, is counted as any other", async () => {
+    const warnings: string[] = [];
+    const r = await linkOf((method, _params, life) => {
+      if (method !== 'textDocument/definition') return undefined;
+      return life === 0 ? 'exit' : { result: [loc(B_TS, 0, 16)] };
+    }, warnings);
+    const { resolutions, diagnostics } = await r.resolve(wsPath('m.ts'), [site(2, 3), site(3, 3)]);
+    expect(resolutions.map((x) => x.reason ?? x.status)).toEqual([
+      'backend-unavailable',
+      'resolved',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: true, timedOutSites: 0 });
+    await r.close();
+    expect(warnings).toEqual([
+      "typescript did not answer 1 site(s) (language server exited with code 1); they keep ts-path's answers",
+    ]);
+  });
+
+  // C-RESOLVE INV-23 gives every site of a dead server's file one reason; the count is of what it would have
+  // been asked, or the user reads of more links lost than there can be.
+  it('a server dead for good: every site is backend-unavailable, and only the calls are counted', async () => {
+    const warnings: string[] = [];
+    const r = await linkOf(() => 'exit', warnings);
+    const { resolutions, diagnostics } = await r.resolve(wsPath('m.ts'), [
+      site(0, 0, 'import'),
+      site(2, 3),
+      site(3, 3, 'receiver'),
+      site(4, 3),
+    ]);
+    expect(resolutions.map((x) => x.reason)).toEqual([
+      'backend-unavailable',
+      'backend-unavailable',
+      'backend-unavailable',
+      'backend-unavailable',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'degraded', degraded: true });
+    await r.close();
+    expect(warnings).toEqual([
+      "typescript did not answer 2 site(s) (language server exited with code 1); they keep ts-path's answers",
+    ]);
+  });
+
+  it('every site answered: nothing is said', async () => {
+    const warnings: string[] = [];
+    const r = await linkOf(table({ '2:3': [loc(B_TS, 0, 16)] }), warnings);
+    const { diagnostics } = await r.resolve(wsPath('m.ts'), [site(2, 3), site(3, 3)]);
+    expect(diagnostics.degraded).toBe(false);
+    await r.close();
+    expect(warnings).toEqual([]);
+  });
+});
 
 /** Answers other() everywhere, `delays[row]` ms late (0 when absent). */
 const slow =
@@ -372,7 +492,9 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
 
   it('gives a server that never answers the allowance once, not once a file', async () => {
     const fake = fakeLsp((method) => (method === 'textDocument/definition' ? 'hang' : undefined));
+    const warnings: string[] = [];
     const r = new TsCheckerResolver({
+      onWarning: (message) => warnings.push(message),
       host: fake.host,
       command: ['node'],
       readText: async () => '',
@@ -391,6 +513,8 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
     };
     expect(await timed('m.ts')).toBeGreaterThan(190);
     expect(await timed('a.ts')).toBeLessThan(150);
+    await r.close();
+    expect(warnings).toEqual(["typescript did not answer 2 site(s); they keep ts-path's answers"]);
   });
 });
 
@@ -420,6 +544,7 @@ function buildOutside(fake: FakeLsp, outsideExternal: boolean, base = false): Ls
     command: ['node', '-e', 'server'] as const,
     readText: async (path: string) => `// ${path}\n`,
     realpath: async (path: string) => path,
+    onWarning: () => {},
     outsideExternal,
   };
   const r = base ? new PlainOutside(options) : new TsCheckerResolver(options);

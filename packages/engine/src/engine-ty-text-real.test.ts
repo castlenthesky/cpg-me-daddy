@@ -60,7 +60,7 @@ async function unmetOf(project: Project): Promise<readonly string[]> {
           root,
           resolve: {
             checker: { perFileMs: 60_000, perSiteMs: 20_000 },
-            python: { checker: 'fill', basedpyright: 'off' },
+            python: { checker: 'fill' },
           },
         },
         session,

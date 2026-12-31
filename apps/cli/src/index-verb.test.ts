@@ -263,7 +263,7 @@ describe('cpg index --dry-run wiring', () => {
     expect(r.stdout).toEqual([
       'root /w',
       'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'written nodes=4 edges=3 dryRun=true',
+      'node writes=4 edge writes=3 dryRun=true',
     ]);
     expect(r.stderr).toEqual([
       'cpg: warning: w1',
@@ -300,7 +300,7 @@ describe('cpg index --dry-run wiring', () => {
     expect(r.stdout).toEqual([
       'root /w',
       'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'written nodes=4 edges=3 dryRun=true',
+      'node writes=4 edge writes=3 dryRun=true',
       'damaged src/a.py 3:4 error',
       'damaged src/c.ts 1:7 missing-token',
     ]);
@@ -353,7 +353,7 @@ describe('cpg index --dry-run wiring', () => {
     expect(merged).toEqual([
       'out root /w',
       'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'out written nodes=4 edges=3 dryRun=false',
+      'out node writes=4 edge writes=3 dryRun=false',
       'out damaged src/c.ts 2:17 missing-token',
       'out damaged src/a.py 1:0 error',
       'err cpg: warning: w1',
@@ -432,7 +432,7 @@ describe('cpg index --dry-run wiring', () => {
     expect(r.stdout).toEqual([
       'root /w',
       'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'written nodes=4 edges=3 dryRun=true',
+      'node writes=4 edge writes=3 dryRun=true',
       'failed src/d.tsx timeout: the tsx parse passed its 1000 ms budget',
       'damaged src/a.py 3:4 error',
       'failed src/c.py no-tree: planted',
@@ -653,7 +653,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(r.stdout).toEqual([
       `root ${root}`,
       'files seen=2 indexed=1 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'written nodes=6 edges=4 dryRun=false',
+      'node writes=6 edge writes=4 dryRun=false',
       'python default 3.11-3.15 files=1',
     ]);
   });
@@ -1125,7 +1125,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
     expect(merged).toEqual([
       'out root /w',
       'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'out written nodes=4 edges=3 dryRun=false',
+      'out node writes=4 edge writes=3 dryRun=false',
       'out damaged src/c.py 2:17 missing-token',
       'out python pkg/pyproject.toml 3.13-3.15 files=4',
       'out python svc/pyproject.toml 3.12 files=1',
@@ -1153,7 +1153,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
     expect(r.stdout).toEqual([
       'root /w',
       'files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'written nodes=4 edges=3 dryRun=true',
+      'node writes=4 edge writes=3 dryRun=true',
       'python config 3.12-3.13 files=7',
     ]);
   });
@@ -1242,7 +1242,7 @@ describe('cpg index: the Python target and newer-syntax lines (BMO-160 1a R4)', 
     expect(merged).toEqual([
       'out root /w',
       'out files seen=3 indexed=2 excluded=0 unsupported=1 tooLarge=0 failed=0',
-      'out written nodes=4 edges=3 dryRun=false',
+      'out node writes=4 edge writes=3 dryRun=false',
       "out damaged src/c.py 1:0 rejected 3.13 SyntaxError: 'return' outside function",
       'out damaged src/d.py 1:0 unchecked 3.12: no CPython 3.12 found',
       'out python default 3.11-3.15 files=2',

@@ -1,12 +1,10 @@
-// The basedpyright checker's composition pieces (sprint 91a part 1, controller decision 301):
-// where the server is found (decision 141), the production ProcessHost it is spawned through, and
-// the default link factory. REAL.
+// The checkers' composition pieces (sprint 91a part 1, controller decision 301): where ty and TypeScript are
+// found, the production ProcessHost they are spawned through, and the default link factories. REAL.
 import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
-import { BasedpyrightResolver, TsCheckerResolver, TyResolver } from '@cpg/resolve';
+import { TsCheckerResolver, TyResolver } from '@cpg/resolve';
 import type { ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
@@ -29,7 +27,7 @@ export type CheckerLocation =
 export const CHECKER_PER_FILE_MS = 600_000;
 export const CHECKER_PER_SITE_MS = 30_000;
 
-/** What the engine hands `EngineDeps.createChecker` for one index pass. */
+/** What the engine hands `EngineDeps.createTsChecker` for one index pass, and ty's link too. */
 export interface CheckerLinkOptions {
   /** The server's path, as `CheckerLocation.command` found it. */
   readonly command: string;
@@ -45,6 +43,8 @@ export interface CheckerLinkOptions {
    * library or an installed library is `external` (`LspLinkOptions.outsideExternal`). Default false.
    */
   readonly outsideExternal?: boolean;
+  /** Adds a warning to the index's report. */
+  readonly onWarning: (message: string) => void;
 }
 
 /** What the engine says when it asks `EngineDeps.locateTy`. */
@@ -61,60 +61,10 @@ export interface TyLinkOptions extends CheckerLinkOptions {
   readonly search: TySearch;
   /** The pass's Python files, whose classes ty is asked about first (loop 15 decision 715). */
   readonly files?: PythonFiles;
-  /** Adds a warning to the index's report. */
-  readonly onWarning: (message: string) => void;
 }
 
 /** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */
 export type WarmResolver = Resolver & { readonly warm?: (rootPath: string) => void };
-
-/**
- * Decision 141. With `env.CPG_BASEDPYRIGHT` set (non-empty): found at that path when `isFile` says
- * so, else unavailable with reason `CPG_BASEDPYRIGHT is <path>, which is not a file` (never PATH).
- * Otherwise the first `<dir>/basedpyright-langserver` that `isFile` accepts over `env.PATH` split on
- * `:` in order, empty entries skipped. Then (owner decision 2026-12-22: basedpyright is on by
- * default) `bundled`, the server installed with cpg (`bundledBasedpyright()`), when `isFile` accepts
- * it. None: unavailable, `no basedpyright-langserver on PATH` (`..., and none installed with cpg`
- * when `bundled` was given).
- */
-export function locateBasedpyright(
-  env: Readonly<Record<string, string | undefined>>,
-  isFile: (path: string) => boolean,
-  bundled?: string,
-): CheckerLocation {
-  // REAL
-  const override = env['CPG_BASEDPYRIGHT'];
-  if (override !== undefined && override !== '') {
-    return isFile(override)
-      ? { kind: 'found', command: override }
-      : { kind: 'unavailable', reason: `CPG_BASEDPYRIGHT is ${override}, which is not a file` };
-  }
-  for (const dir of (env['PATH'] ?? '').split(':')) {
-    if (dir === '') continue;
-    const candidate = join(dir, 'basedpyright-langserver');
-    if (isFile(candidate)) return { kind: 'found', command: candidate };
-  }
-  if (bundled === undefined)
-    return { kind: 'unavailable', reason: 'no basedpyright-langserver on PATH' };
-  if (isFile(bundled)) return { kind: 'found', command: bundled };
-  return {
-    kind: 'unavailable',
-    reason: 'no basedpyright-langserver on PATH, and none installed with cpg',
-  };
-}
-
-/**
- * The basedpyright language server installed with @cpg/engine (its dependency `basedpyright`):
- * `basedpyright/langserver.index.js` as this module resolves it, or undefined when it cannot.
- */
-export function bundledBasedpyright(): string | undefined {
-  // REAL (owner decision 2026-12-22)
-  try {
-    return createRequire(__filename).resolve('basedpyright/langserver.index.js');
-  } catch {
-    return undefined;
-  }
-}
 
 /** `statSync(path).isFile()`, false when it throws. */
 export function isFileSync(path: string): boolean {
@@ -124,35 +74,6 @@ export function isFileSync(path: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * The default `EngineDeps.locateChecker`: the engine reads no environment (no-env.test), so a host
- * that does not say where the server is gets `this host does not look for basedpyright-langserver`.
- */
-export function hostDoesNotLook(): CheckerLocation {
-  // REAL
-  return { kind: 'unavailable', reason: 'this host does not look for basedpyright-langserver' };
-}
-
-/**
- * The default `EngineDeps.createChecker`: BasedpyrightResolver on `[command, '--stdio']` (a `.js`
- * command `[process.execPath, command, '--stdio']`), its budget.
- */
-export function createBasedpyright(options: CheckerLinkOptions): Resolver {
-  // REAL
-  return new BasedpyrightResolver({
-    host: options.host,
-    // A .js server (the one installed with cpg) is run by this process's node, as the TypeScript
-    // checker's is: a host's PATH may have no node.
-    command: options.command.endsWith('.js')
-      ? [process.execPath, options.command, '--stdio']
-      : [options.command, '--stdio'],
-    readText: (p) => readFile(p, 'utf8'),
-    realpath: (p) => realpath(p),
-    budget: options.budget,
-    ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
-  });
 }
 
 /** Every path `ty` may have on PATH, in its order, empty entries skipped. */
@@ -328,6 +249,7 @@ export function createTsChecker(options: CheckerLinkOptions): WarmResolver {
     readText: (p) => readFile(p, 'utf8'),
     realpath: (p) => realpath(p),
     budget: options.budget,
+    onWarning: options.onWarning,
     ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });
 }

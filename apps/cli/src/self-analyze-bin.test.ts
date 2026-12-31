@@ -51,6 +51,7 @@ const isFinding = (v: unknown): v is Finding =>
 async function analyzeRepo(): Promise<readonly Finding[]> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('CPG_')) delete env[name];
+  env['CPG_TY'] = '/nowhere/ty'; // no download, and no ty of the machine's
   const proc = spawn(process.execPath, [BIN, 'analyze', '--format=json', REPO], {
     cwd: REPO,
     env,

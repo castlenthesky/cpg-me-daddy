@@ -45,6 +45,7 @@ const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
  * - settle: an `ambiguous` answer with no `candidates` (every kept location mapped to one fqn: an
  *   overload set's signatures, a merged declaration) is that fqn's `resolved` answer: same target and
  *   definition, confidence 1, no reason. Every other answer is kept as placed.
+ * - close: first `onWarning` of the sites the server left unanswered, if there are any.
  */
 export class TsCheckerResolver extends LspCheckerLink {
   readonly id = 'ts-checker';
@@ -56,6 +57,12 @@ export class TsCheckerResolver extends LspCheckerLink {
   };
 
   protected override readonly asksCold = true;
+
+  /** Says once what the server left unanswered, then ends it. */
+  override async close(): Promise<void> {
+    this.sayLost('typescript', 'ts-path');
+    await super.close();
+  }
 
   protected override outside(uri: string): OutsideKind | undefined {
     return tsOutside(uri);

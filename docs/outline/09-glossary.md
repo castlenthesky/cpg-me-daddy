@@ -70,7 +70,7 @@ Terms as used throughout `docs/outline/`. Where a term names a thing in code, th
 
 **resolution status** — the five-value enum on `CALLS.status` and `IMPORTS.status` (the same array object): `resolved`, `ambiguous`, `external`, `unresolved`, `dynamic`. Rank ≥ 2 stops a resolver chain; rank ≤ 1 falls through. A chain may raise an answer, never lower it.
 
-**resolver chain** — `ChainResolver` trying links in order. v1 Python: `basedpyright > python-path > null`. A host accelerator (the VS Code definition provider) may be a link only if a headless link in the same chain declares every kind it answers (capability parity).
+**resolver chain** — `ChainResolver` trying links in order. v1 Python: `python-path > ty > null` in an index pass, `python-path > null` on a save. A host accelerator (the VS Code definition provider) may be a link only if a headless link in the same chain declares every kind it answers (capability parity).
 
 **revision_id** — sha256 of a file's raw bytes, minted once by WATCH, carried on every `:CPG` node and on FILE. Answers "is this node derived from the current bytes of its file?" Not ordered. Never in an id. Never on an edge (F-4).
 

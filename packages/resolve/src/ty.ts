@@ -12,9 +12,9 @@ import type {
   ResolverWorkspace,
 } from './contract';
 import { fileURLToPath } from 'node:url';
-import { pythonOutside } from './basedpyright';
 import {
   absPath,
+  isLost,
   LspCheckerLink,
   missOf,
   parseLocations,
@@ -46,14 +46,13 @@ export interface TyOptions extends LspLinkOptions {
   readonly search: TySearch;
   /** The Python files of the pass: their classes are asked about first (the second look). Absent: none are. */
   readonly files?: PythonFiles;
-  /** Each thing the user must hear of, once: a refused server or setting, another version. */
-  readonly onWarning: (message: string) => void;
 }
 
 /**
- * What a `file:` location outside the workspace is: `stdlib/` of the typeshed ty unpacks in its cache
- * (`ty/vendored/typeshed/<commit>/`) `builtin`, its `stubs/` `library`, else as `pythonOutside`. ty's own
- * `ty_extensions` is not named: it is where ty sends a value it knows nothing of.
+ * What a `file:` location outside the workspace is, by its path: `stdlib/` of a typeshed (ty unpacks its own in
+ * its cache, `ty/vendored/typeshed/<commit>/`) `builtin`, its `stubs/`, a `site-packages/` or a `dist-packages/`
+ * `library`, a `lib/python3/` or `lib/python3.N/` (an interpreter's standard library) `builtin`. Anything else is
+ * not named, nor is ty's own `ty_extensions`: it is where ty sends a value it knows nothing of.
  */
 export function tyOutside(uri: string): OutsideKind | undefined {
   if (!uri.startsWith('file:')) return undefined;
@@ -65,20 +64,14 @@ export function tyOutside(uri: string): OutsideKind | undefined {
   }
   const [, part, rest] =
     /\/ty\/vendored\/typeshed\/[0-9a-f]{40}\/(stdlib|stubs)\/(.*)$/.exec(path) ?? [];
-  if (part === undefined) return pythonOutside(uri);
-  if (part === 'stubs') return 'library';
-  return rest?.startsWith('ty_extensions') === true ? undefined : 'builtin';
+  if (part !== undefined) {
+    if (part === 'stubs') return 'library';
+    return rest?.startsWith('ty_extensions') === true ? undefined : 'builtin';
+  }
+  if (path.includes('/typeshed/stdlib/')) return 'builtin';
+  if (/\/typeshed\/stubs\/|\/(?:site|dist)-packages\//.test(path)) return 'library';
+  return /\/lib\/python3(?:\.\d+)?\//.test(path) ? 'builtin' : undefined;
 }
-
-/** The reasons of a site ty was asked and gave no answer to. */
-const LOST: ReadonlySet<ResolutionReason> = new Set([
-  'backend-unavailable',
-  'not-warm',
-  'provider-error',
-  'timeout',
-]);
-
-const isLost = ({ reason }: Resolution): boolean => reason !== undefined && LOST.has(reason);
 
 /** Whether the site names a member of something: `x.m`, `f().m`. */
 const isMember = ({ computedReceiver, kind, nameParts }: RefSite): boolean =>
@@ -131,11 +124,13 @@ interface Look {
  * CODE THAT ty MISJUDGES though the source settles it is shown to it another way (ty-text.ts), in one look or in
  * both. The second look also starts when it is shown a file otherwise than ty is.
  *
- * Known limits, each a site left open and never a wrong link, but for the first two and the last:
+ * Known limits. Each is a site left open, but 1, 2, 3, 8 and 9, which can give a WRONG link that says it is
+ * certain:
  * 1. A property that returns something callable is its getter, never what the getter gives.
  * 2. A value of type `Base | Child` is a `Base` to ty: the answer is Base's method alone, also where Child
  *    declares its own.
- * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only.
+ * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only,
+ *    also where the source says the other: `[f, g][1]()` is a call of `f`.
  * 4. A module cpg does not index (an excluded file) hides nothing: ty may read it where python-path has none.
  * 5. An import hidden from ty leaves open what rests on it: a path a test runner or `sys.path` adds, and
  *    both branches of `try: import / except ImportError:` and of `if TYPE_CHECKING: / else:`.
@@ -146,6 +141,9 @@ interface Look {
  *    copy that is asked there does not exist, or never runs.
  * 8. WRONG, with and without an unknown base: `self.z` that a class and one above it both assign is what
  *    the class's own methods assign, also when only the other's `__init__` has run.
+ * 9. WRONG, not fixed yet (loop 15 decisions 734 and 737): a name that a class body reads before it binds it is
+ *    the class's own later member (`made = dict()` above `def dict`), and `self.__class__()` ends at the
+ *    class's `__init__`, not at the class.
  */
 export class TyResolver extends LspCheckerLink {
   readonly id = 'ty';
@@ -159,8 +157,6 @@ export class TyResolver extends LspCheckerLink {
   private readonly said = new Set<string>();
   /** The misread files that could not be read yet, each with its absolute path: ty has them empty. */
   private readonly unread = new Map<WorkspacePath, string>();
-  /** The sites ty gave no answer to: it died, hung or was late. */
-  private lost = 0;
   /** A rule that throws on a file costs that file alone, which ty is then shown as it is written. */
   private readonly perFile = perFileOf((filePath, error) => {
     this.warn(
@@ -189,9 +185,6 @@ export class TyResolver extends LspCheckerLink {
   }
 
   /**
-   * `resolve`, degraded whenever ty left a site without an answer: a server that is starting again at the
-   * end of a batch is not `degraded`, and the batch's sites are lost all the same.
-   *
    * The second look is asked about the members at the same time; it answers those that ty, shown the whole
    * file, names nothing for.
    */
@@ -211,8 +204,6 @@ export class TyResolver extends LspCheckerLink {
       super.resolve(filePath, refs, ctx),
       members.length === 0 ? undefined : this.second?.resolve(filePath, members, ctx),
     ]);
-    const lost = batch.resolutions.filter(isLost).length;
-    this.lost += lost;
     const seen = new Map(look?.resolutions.map((answer) => [answer.refId, answer]));
     let missed = 0;
     const resolutions = batch.resolutions.map((answer, i) => {
@@ -224,7 +215,7 @@ export class TyResolver extends LspCheckerLink {
       return answer;
     });
     this.missed += missed;
-    const isDegraded = batch.diagnostics.degraded || lost + missed > 0;
+    const isDegraded = batch.diagnostics.degraded || missed > 0;
     return { resolutions, diagnostics: { ...batch.diagnostics, degraded: isDegraded } };
   }
 
@@ -433,19 +424,10 @@ export class TyResolver extends LspCheckerLink {
   /** Says once what the pass did not get from ty, and why, before its servers end. */
   override async close(): Promise<void> {
     if (this.look !== undefined) return super.close();
-    const because = (link: TyResolver | undefined): string => {
-      const why = link?.isSilent === true ? 'it stopped answering' : link?.status().lastError;
-      if (why === undefined) return '';
-      return ` (${typeof why === 'string' ? why : why.message})`;
-    };
-    if (this.lost > 0) {
-      this.warn(
-        `ty did not answer ${String(this.lost)} site(s)${because(this)}; they keep python-path's answers`,
-      );
-    }
+    this.sayLost('ty', 'python-path');
     if (this.missed > 0) {
       this.warn(
-        `ty's second look, at classes with a base it does not know, is short of ${String(this.missed)} site(s)${because(this.isPartial ? this : this.second)}; links to what such a class declares or inherits may be missing`,
+        `ty's second look, at classes with a base it does not know, is short of ${String(this.missed)} site(s)${(this.isPartial ? this : this.second)?.because() ?? ''}; links to what such a class declares or inherits may be missing`,
       );
     }
     // ty unpacks its standard library into its cache, and says nothing when it cannot.

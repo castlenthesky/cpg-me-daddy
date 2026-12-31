@@ -83,14 +83,14 @@ does not read these files.
 [`idle-gate.mjs`](idle-gate.mjs) must pass before every run. It is the full check before each
 (scenario, repo) block, and the quick one before each repetition inside it.
 
-| check                                                                                                                                                                   | full                      | quick                    |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------ |
-| on AC power, Low Power Mode off                                                                                                                                         | yes                       | yes                      |
-| `pmset -g therm` reports no CPU speed limit                                                                                                                             | yes                       | yes                      |
-| system CPU idle in every window                                                                                                                                         | ≥ 97% in 3 windows of 5 s | ≥ 95% in 1 window of 2 s |
-| 1-minute load average                                                                                                                                                   | < 1.5                     | not checked              |
-| no process outside the harness's tree above 10% CPU; none on the heavy list (node, bun, java, basedpyright, vitest, tsc, docker, mds_stores, backupd, cargo …) above 2% | yes                       | yes                      |
-| `memory_pressure` free ≥ 40%, swap not growing                                                                                                                          | yes                       | yes                      |
+| check                                                                                                                                                         | full                      | quick                    |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------------------------ |
+| on AC power, Low Power Mode off                                                                                                                               | yes                       | yes                      |
+| `pmset -g therm` reports no CPU speed limit                                                                                                                   | yes                       | yes                      |
+| system CPU idle in every window                                                                                                                               | ≥ 97% in 3 windows of 5 s | ≥ 95% in 1 window of 2 s |
+| 1-minute load average                                                                                                                                         | < 1.5                     | not checked              |
+| no process outside the harness's tree above 10% CPU; none on the heavy list (node, bun, java, ty, vitest, tsc, docker, mds_stores, backupd, cargo …) above 2% | yes                       | yes                      |
+| `memory_pressure` free ≥ 40%, swap not growing                                                                                                                | yes                       | yes                      |
 
 When a check fails, the gate waits 15 s and tries again, up to `CPG_BENCH_GATE_TIMEOUT_S` (1800 s by
 default). Each result stores the snapshot that let it run. `node bench/perf/idle-gate.mjs` runs the

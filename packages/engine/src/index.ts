@@ -22,16 +22,7 @@ export { createParcelWatchBackend } from '@cpg/watch';
 export { EngineError, engineFailureOf, isNotWhole } from './falkor-session';
 export type { EngineStoreSettings, OpenFalkor } from './falkor-session';
 export type { DoctorProbes } from './doctor';
-export {
-  bundledBasedpyright,
-  createBasedpyright,
-  createTy,
-  isFileSync,
-  locateBasedpyright,
-  locateTy,
-  locateTypescript,
-  nodeProcessHost,
-} from './checker';
+export { createTy, isFileSync, locateTy, locateTypescript, nodeProcessHost } from './checker';
 export type { CheckerLinkOptions, CheckerLocation, TyAsk, TyLinkOptions } from './checker';
 export { tyFinder } from './ty/find';
 export {

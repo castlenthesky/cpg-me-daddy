@@ -457,7 +457,7 @@ async function main(args) {
   const python = result.loners.filter((n) => result.judged.get(n.id) === 'python');
   if (python.length > 0 && !noPython) {
     const { pythonVerdicts } = await import('./loner-oracle-python.mjs');
-    const judged = await pythonVerdicts(REPO, root, python, (done, total) => {
+    const judged = await pythonVerdicts(root, python, (done, total) => {
       if (done % 200 === 0)
         process.stderr.write(`basedpyright: ${String(done)} of ${String(total)}\n`);
     });

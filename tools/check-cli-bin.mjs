@@ -36,6 +36,10 @@ if (build.status !== 0) {
 const env = { ...process.env };
 for (const name of ['CPG_WORKSPACE', 'CPG_HOST', 'CPG_PORT', 'CPG_GRAPH', 'CPG_GRAMMAR_DIR'])
   delete env[name];
+// ty is the Python checker by default (loop 15 decision 696). No program is named, so no case downloads one or
+// depends on the machine's, and every index of a Python file below must say so, once.
+env.CPG_TY = '/nowhere/ty';
+const TY_WARNING = 'ty unavailable: CPG_TY is /nowhere/ty, which is not a file';
 const errors = [];
 // BMO-191 (controller C2, PV1): the bin judges every Python file with a CPython 3.11-3.15 it finds
 // (CPG_PYTHON_3_Y, else python3.Y on PATH, else uv); the cases below expect the files they index to
@@ -109,7 +113,7 @@ try {
   // and two FILEs, two HAS_ENTRY; then b.py's replace-file (U6a.3-2): its MODULE, module SYMBOL and
   // FILE rows, DEFINES and SOURCE_FILE; and (U6a.2-3) Pass A's MEMBER `b`, its SYMBOL, DECLARES and
   // DEFINES. Sprint 84 (U6b.1a): a.ts's replace-file before it, the same rows for the MEMBER `a`.
-  expectRun(['index', ws], 0, 'stdout', /^written nodes=13 edges=10 dryRun=false$/m);
+  expectRun(['index', ws], 0, 'stdout', /^node writes=13 edge writes=10 dryRun=false$/m);
   // The code tier at runtime (U6a.3-2, controller decision 100; BMO-154 unit 2, decision 180): the
   // built bin parses with the native addon beside its own @cpg/parse (the package anchor), every grammar
   // compiled in. CPG_GRAMMAR_DIR feeds nothing since sprint 82: whatever it says, b.py parses. An
@@ -147,20 +151,23 @@ try {
     'code tier: 1 typescript file at the FILE tier only (runtime-unavailable): a.ts: ',
     'code tier: 1 python file at the FILE tier only (runtime-unavailable): b.py: ',
   ];
+  // b.py is Python, so ty is looked for; not when the addon does not load, as nothing was read from b.py.
   const expectCode = (label, got, nodes, edges, missing) => {
-    const warned = got.warnings;
+    const warned = got.warnings.filter((warning) => !warning.startsWith(TY_WARNING));
+    const forTy = got.warnings.length - warned.length;
     const ok =
       got.nodes.length === 2 &&
       got.nodes.every((n) => n === nodes) &&
       got.edges.length === 2 &&
       got.edges.every((n) => n === edges) &&
+      forTy === (missing === undefined ? 1 : 0) &&
       (missing === undefined
         ? warned.length === 0
         : warned.length === 2 &&
           warned.every((w, i) => w.startsWith(unavailable[i]) && w.includes(missing)));
     if (!ok)
       errors.push(
-        `cpg index (${label}): expected a.ts and b.py nodes=${nodes} edges=${edges} and ${missing === undefined ? 'no code-tier warning' : `a warning per language naming ${missing}`}, got ${JSON.stringify(got)}`,
+        `cpg index (${label}): expected a.ts and b.py nodes=${nodes} edges=${edges} and ${missing === undefined ? "ty's warning alone" : `a warning per language naming ${missing}`}, got ${JSON.stringify(got)}`,
       );
   };
   const requireHere = createRequire(import.meta.url);

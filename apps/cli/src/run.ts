@@ -749,7 +749,7 @@ async function runIndex(
       `files seen=${walk.filesSeen} indexed=${walk.filesIndexed} excluded=${walk.filesExcluded} unsupported=${walk.filesUnsupported} tooLarge=${walk.filesTooLarge} failed=${walk.filesFailed}`,
     );
     io.out(
-      `written nodes=${report.nodesWritten} edges=${report.edgesWritten} dryRun=${report.dryRun}`,
+      `node writes=${report.nodesWritten} edge writes=${report.edgesWritten} dryRun=${report.dryRun}`,
     );
     for (const file of report.files) {
       if (file.syntaxError !== undefined) io.out(`damaged ${file.path} ${file.syntaxError}`);

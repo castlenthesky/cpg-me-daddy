@@ -220,7 +220,7 @@ async function indexInspect() {
   const url = await urlOf(run);
   // Round two (review d3): stdout is its own pipe, so wait for it rather than assume it came first.
   // U6a.3-2: the filesystem tier's 3 rows and 2 links, then b.py's replace-file, 3 rows and 2 edges
-  await until(() => /^written nodes=6 edges=4 dryRun=false$/m.test(run.stdout()), 'the report');
+  await until(() => /^node writes=6 edge writes=4 dryRun=false$/m.test(run.stdout()), 'the report');
   return { run, url };
 }
 

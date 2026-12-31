@@ -487,17 +487,16 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
  * watch batch that ran it (when that run wrote none: the previous record's, else -1).
  */
 /**
- * The basedpyright checker as the engine's last index pass found it (sprint 91a, controller decision
+ * A checker as the engine's last index pass found it (sprint 91a, controller decision
  * 301): `unavailable` with why; `on` with `withoutChecker`, the Python files a watch's per-save pass
  * (the shipped chain) resolved since that index pass, so they hold python-path's answers.
  */
 export type CheckerRecord =
   | { readonly state: 'off' }
-  | { readonly state: 'unavailable'; readonly reason: string; readonly name?: 'ty' }
+  | { readonly state: 'unavailable'; readonly reason: string }
   | {
       readonly state: 'on';
       readonly withoutChecker: readonly string[];
-      readonly name?: 'ty';
       /** The server's path and how it was found. */
       readonly at?: string;
     };
@@ -545,12 +544,12 @@ export type ResolveRecord =
  * BODY is `<kinds>; edges CALLS <c>, IMPORTS <i>, INHERITS_FROM <h>; droppedNoSymbol <d>;
  * degradedBatches <g>, timedOutSites <t>; backend <backend>, restarts <backendRestarts>` from the
  * summary and its report, then the checker part from `record.checker` (absent or off: nothing):
- * `; checker basedpyright unavailable: <reason>`; `; checker basedpyright on`; or, when
- * `withoutChecker` has n paths, `; checker basedpyright on, <n> file(s) hold python-path answers
+ * `; checker ty unavailable: <reason>`; `; checker ty on`; or, when
+ * `withoutChecker` has n paths, `; checker ty on, <n> file(s) hold python-path answers
  * until the next index: <paths>` (code-unit order, joined by `, `), `on, <record.checker.at>` in place of
  * `on` when it says where the server is; then the TypeScript checker's part
  * from `record.tsChecker` (U9.1.3, decision 542) in the same three forms, `ts-checker` in place of
- * `basedpyright` and `ts-path` in place of `python-path`. The checker part and
+ * `ty` and `ts-path` in place of `python-path`. The checker part and
  * timedOutSites never change a state; the stale and fail details carry them too. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
  * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
  * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its
@@ -558,11 +557,7 @@ export type ResolveRecord =
  * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
  * kind has sites.
  */
-function checkerPart(
-  checker: CheckerRecord | undefined,
-  name = 'basedpyright',
-  shipped = 'python-path',
-): string {
+function checkerPart(checker: CheckerRecord | undefined, name: string, shipped: string): string {
   if (checker === undefined || checker.state === 'off') return '';
   if (checker.state === 'unavailable') {
     return `; checker ${name} unavailable: ${checker.reason}`;
@@ -572,12 +567,6 @@ function checkerPart(
   if (paths.length === 0) return on;
   return `${on}, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
 }
-
-/** Which Python checker a record is of: `ty` when it says so, else basedpyright. */
-const pythonCheckerName = (checker: CheckerRecord | undefined): string =>
-  checker !== undefined && checker.state !== 'off'
-    ? (checker.name ?? 'basedpyright')
-    : 'basedpyright';
 
 export function resolutionHealth(
   record: ResolveRecord | undefined,
@@ -636,7 +625,7 @@ export function resolutionHealth(
     `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
     `degradedBatches ${String(report.degradedBatches)}, timedOutSites ${String(summary.timedOutSites)}; ` +
     `backend ${summary.backend}, restarts ${String(report.backendRestarts)}` +
-    checkerPart(record.checker, pythonCheckerName(record.checker)) +
+    checkerPart(record.checker, 'ty', 'python-path') +
     checkerPart(record.tsChecker, 'ts-checker', 'ts-path');
   const observed = report.degradedBatches;
 
