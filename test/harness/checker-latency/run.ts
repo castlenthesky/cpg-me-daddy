@@ -146,6 +146,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const callsEdgesOf = (graph: GraphPayload, file: string): number =>
   callsLinks(graph).filter((l) => l.call.startsWith(`file:${file}:`)).length;
 
+const hasStaleFile = (graph: GraphPayload): boolean =>
+  graph.nodes.some((n) => n.type === 'FILE' && n.data?.status === 'stale');
+
 const edgeKeys = (graph: GraphPayload): string[] =>
   graph.edges
     .filter((e) => e.type === 'CALLS' || e.type === 'IMPORTS')
@@ -176,7 +179,8 @@ const edgeKeys = (graph: GraphPayload): string[] =>
  *    a record's from and to are workspace paths.
  * 6. restAfterLoops; abort the watch and await it; dispose the session; closeMs; serversLeft (polled
  *    up to 5 s, as a server's close does not await its exit); load.
- * Every action's timing is matchActions over the watch's events, once the action is done.
+ * Every action's timing is matchActions over the watch's events, once the action is done: no FILE is
+ * stale any more, and quietMs passed without an event.
  */
 export async function runConfig(options: RunOptions, io: RunIo): Promise<RunResult> {
   const { root, config } = options;
@@ -313,17 +317,26 @@ export async function runConfig(options: RunOptions, io: RunIo): Promise<RunResu
 
     // Actions.
     let nextId = 1;
+    /**
+     * Done: the live batch came, no FILE is stale, and quietMs passed since the last event and since a
+     * FILE was last seen stale (the watch rewrites an importer after the batch when the save took the
+     * cascade budget, and tells of it after the write); or 60 s passed.
+     */
     const actionDone = async (action: Action): Promise<ActionTiming> => {
       const limit = Date.now() + 60_000;
+      let lastStaleAt = 0;
       for (;;) {
         if (watchError !== null) throw watchError;
         const timing = matchActions([action], events)[0];
         if (
           timing !== undefined &&
           timing.live !== null &&
-          Date.now() - lastEventAt >= options.quietMs
+          Date.now() - Math.max(lastEventAt, lastStaleAt) >= options.quietMs
         ) {
-          return timing;
+          const eventsBefore = events.length;
+          const isStale = hasStaleFile(await readGraph());
+          if (!isStale && events.length === eventsBefore) return timing;
+          if (isStale) lastStaleAt = Date.now();
         }
         if (Date.now() >= limit) {
           return (

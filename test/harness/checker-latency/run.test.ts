@@ -4,6 +4,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { RefSite } from '@cpg/resolve';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fakeLink, type FakeLink } from './fake-link.test.support';
@@ -193,6 +194,40 @@ describe('runConfig', () => {
       'resolve b.py 5',
     ]);
     expect(result.index.edgesBy['resolved fake-checker']).toBe(1);
+  }, 40_000);
+
+  // On a slow machine the save's file takes the whole cascade budget (1000 ms), so its importer is marked
+  // stale and rewritten in a later step, which takes longer than quietMs.
+  it('an importer rewritten after the save: the action ends with it, and the graph is read after it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg161-run-'));
+    roots.push(root);
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, 'top.py'), 'def t():\n    pass\n\n\nt()\n');
+    await writeFile(join(root, 'user.py'), 'from top import t\n\nt()\n');
+    const slowIo: RunIo = {
+      ...io([]),
+      makeChecker: () => {
+        const link = fakeLink();
+        return {
+          ...link,
+          resolve: async (file, refs, context) => {
+            await sleep(file === 'user.py' ? 900 : 1100);
+            return link.resolve(file, refs, context);
+          },
+        };
+      },
+    };
+    const result = await runConfig(
+      {
+        ...options(root, 'G', false),
+        samples: { saves: [], cascade: [], renames: [row('top.py', 1, 1)] },
+      },
+      slowIo,
+    );
+    expect(result.renames.map((r) => [r.from, r.phase, r.restored, r.timing.drainFiles])).toEqual([
+      ['top.py', 'away', null, 1],
+      ['top_cpg161.py', 'back', true, 1],
+    ]);
   }, 40_000);
 
   it('auto-index: the index alone, the checker first, no session', async () => {
