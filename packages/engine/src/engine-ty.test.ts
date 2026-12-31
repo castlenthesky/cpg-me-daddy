@@ -60,7 +60,12 @@ async function index(
   const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
   roots.push(root);
   await writeFile(join(root, name), source);
-  const seen = { lookedForTy: 0, lookedForOther: 0, made: [] as TyLinkOptions[] };
+  const seen = {
+    lookedForTy: 0,
+    lookedForOther: 0,
+    made: [] as TyLinkOptions[],
+    asked: [] as string[],
+  };
   const deps: Partial<EngineDeps> = {
     memoryStore: createMemoryStore(),
     locateTy: () => {
@@ -74,6 +79,7 @@ async function index(
         ...link,
         resolve: async (filePath, refs, ctx) => {
           for (const warning of says) options.onWarning(`${warning} during`);
+          seen.asked.push(...refs.map(({ nameParts }) => nameParts.join('.')));
           return link.resolve(filePath, refs, ctx);
         },
         close: async () => {
@@ -129,6 +135,13 @@ describe('resolve.python.checker', () => {
     });
     expect(run.warnings).toEqual([]);
     expect(run.health?.detail).toMatch(/; checker ty on$/);
+  });
+
+  it('ty comes last: it is asked only what python-path leaves open', async () => {
+    const source = 'def one(): pass\ndef f(x):\n    one()\n    x.go()\n';
+    const run = await index({ checker: 'fill', basedpyright: 'off' }, FOUND, 'm.py', source);
+    expect(run.asked).toContain('x.go');
+    expect(run.asked).not.toContain('one');
   });
 
   it('what the link says of ty is in the report, also what it says at the end (decision 677: never silent)', async () => {

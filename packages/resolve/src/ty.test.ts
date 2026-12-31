@@ -4,7 +4,7 @@
 import { isRecord } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
-import { fakeLsp, settle, type Handler } from '../test/fake-lsp';
+import { fakeLsp, loc, settle, type Handler, type Handling } from '../test/fake-lsp';
 import { SUITE_DEFINITIONS, verifyResolverContract } from '../test/resolver-contract';
 import type { RefSite } from './contract';
 import { tyOutside, TyResolver, type TyOptions } from './ty';
@@ -301,6 +301,51 @@ describe("ty's own standard library (decision 691)", () => {
       expect(warnings.filter((warning) => warning.includes('standard library'))).toHaveLength(said);
     },
   );
+});
+
+describe('which sites are asked, and how it ends', () => {
+  it('a name imported from a module, and a site of a `.pyi`', async () => {
+    const { fake, link } = await opened();
+    const bound = { module: 'pkg', relativeDepth: 0, imported: 'name', local: 'name' };
+    await link.resolve(USE, [{ ...call, kind: 'import', importBinding: bound }]);
+    const stub = wsPath('b/stub.pyi');
+    await link.resolve(stub, [{ ...call, filePath: stub }]);
+    expect(asked(fake)).toBe(2);
+    await link.close();
+  });
+
+  it('a server that is not up in time: the sites are lost, and the user is told', async () => {
+    const { link, warnings } = await opened(
+      { budget: { perSiteMs: 20, perFileMs: 50, warmupMs: 5 } },
+      (method) =>
+        method === 'initialize'
+          ? new Promise<Handling>((resolve) => setTimeout(() => resolve({ result: {} }), 100))
+          : undefined,
+    );
+    const { diagnostics } = await link.resolve(USE, [call]);
+    expect(diagnostics.degraded).toBe(true);
+    await link.close();
+    expect(warnings).toEqual([expect.stringContaining('ty did not answer 1 site(s)')]);
+  });
+
+  it("the end is the server's end", async () => {
+    const { fake, link } = await opened();
+    await link.resolve(USE, [call]);
+    await link.close();
+    expect(fake.requests.map(({ method }) => method)).toContain('shutdown');
+  });
+
+  it('what lands in the standard library ty ships is a builtin', async () => {
+    const uri = `file:///c/ty/vendored/typeshed/${'0'.repeat(40)}/stdlib/builtins.pyi`;
+    const { link } = await opened({ outsideExternal: true }, (method) =>
+      method === 'textDocument/definition'
+        ? { result: [loc(uri, 3, 4)] }
+        : HANDSHAKE(method, {}, 0),
+    );
+    const { resolutions } = await link.resolve(USE, [call]);
+    expect(resolutions).toMatchObject([{ status: 'external', reason: 'builtin' }]);
+    await link.close();
+  });
 });
 
 describe('C-RESOLVE', () => {

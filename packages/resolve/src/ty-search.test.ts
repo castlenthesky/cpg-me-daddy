@@ -60,6 +60,63 @@ describe('tySearch: which imports are misread', () => {
       ['logging'],
     ],
     ['a standard library name nothing holds', 'b/bb/use.py', whole('logging'), ['a/aa/m.py'], []],
+    [
+      'a module in `python`, where ty looks and python-path does not',
+      'use.py',
+      from('t.fake', 'F'),
+      ['python/t/__init__.py', 'python/t/fake.py'],
+      ['t.fake'],
+    ],
+    [
+      'a module both the root and `src` hold',
+      'use.py',
+      from('t.fake', 'F'),
+      ['t/__init__.py', 't/fake.py', 'src/t/__init__.py', 'src/t/fake.py'],
+      ['t.fake'],
+    ],
+    [
+      'a module in a folder X that holds an X',
+      'use.py',
+      from('pkg.m', 'F'),
+      ['pkg/pkg/__init__.py', 'pkg/pkg/m.py'],
+      ['pkg.m'],
+    ],
+    [
+      'a package beside a module file of its name: both read the package',
+      'b/bb/use.py',
+      from('aa', 'F'),
+      ['a/aa.py', 'a/aa/__init__.py'],
+      [],
+    ],
+    [
+      'a file in a folder above the importing one',
+      'x/y/use.py',
+      from('helper', 'F'),
+      ['x/helper.py'],
+      ['helper'],
+    ],
+    [
+      'the same, where that folder is a package',
+      'x/y/use.py',
+      from('helper', 'F'),
+      ['x/__init__.py', 'x/helper.py'],
+      [],
+    ],
+    ['a standard library name in a folder above', 'x/y/use.py', whole('json'), ['x/json.py'], []],
+    [
+      'a module of a folder with no `__init__.py`, which only ty finds',
+      'b/bb/use.py',
+      from('t', 'fake'),
+      ['a/t/fake.py'],
+      ['t'],
+    ],
+    [
+      'the same, relative, in the second project',
+      'b/t/use.py',
+      from('', 'fake', 1),
+      ['a/t/fake.py', 'b/t/fake.py'],
+      ['.'],
+    ],
     ['a name nothing holds', 'b/bb/use.py', whole('requests'), ['a/aa/m.py'], []],
   ])('%s', (_, file, binding, others, expected) => {
     expect(misreadIn(file, binding, ...others).toSorted()).toEqual([...expected].toSorted());
@@ -105,6 +162,29 @@ describe('tySearch: where ty looks (decisions 678, 686)', () => {
   });
 });
 
+describe('tySearch: a hidden wildcard', () => {
+  it('may bind the names of either copy', () => {
+    const files = ['a/t/__init__.py', 'a/t/fake.py', 'b/t/__init__.py', 'b/t/fake.py'];
+    const { misread } = tySearch(
+      '/ws',
+      {
+        projectPackages: new Map([
+          ['aa', [wsPath('a')]],
+          ['bb', [wsPath('b')]],
+        ]),
+      },
+      new Map([
+        ...files.map((file): [WorkspacePath, ImportBindingRef[]] => [wsPath(file), []]),
+        [wsPath('b/t/use.py'), [from('fake', '*', 1)]],
+      ]),
+    );
+    expect(misread.get(wsPath('b/t/use.py'))?.wildcards.toSorted()).toEqual([
+      'a/t/fake.py',
+      'b/t/fake.py',
+    ]);
+  });
+});
+
 describe('withoutModules: the text ty is given', () => {
   it.each([
     'import a.b',
@@ -120,6 +200,8 @@ describe('withoutModules: the text ty is given', () => {
     'x = 1; import a.b; y()',
     'x = 1;import a.b,json;y()',
     'import a.b, json  # why',
+    'import a.b as x, c;y()',
+    'import a,b;y()',
     '\timport a.b\r',
   ])('%j: the module is gone, every line stays, and what follows on them does not move', (text) => {
     const shown = hide(`${text}\nafter()\n`, 'a', 'a.b');
