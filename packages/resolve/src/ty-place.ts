@@ -80,6 +80,10 @@ const isKnownInPart = (types: readonly string[]): boolean =>
     .map((type) => /^\((.*)\)$/s.exec(type)?.[1] ?? type)
     .some((type) => /& (?:Unknown|Any)$/.test(type) && !/^(?:def|bound method) /.test(type));
 
+/** Whether these types leave open what the thing is. */
+const isDoubtful = (types: readonly string[]): boolean =>
+  types.join('') === '' || types.join() === 'Unknown' || isKnownInPart(types);
+
 /**
  * The types that take in what stands beside them: `Unknown | Unknown` prints as `Unknown`, and `Unknown |
  * object` as `object`. A member of one of these says nothing of what it is read of.
@@ -310,11 +314,13 @@ export async function placeSuper(
   isBehind = false,
 ): Promise<Resolution> {
   const lost = unresolved(ref, ctx.resolvedBy, 'provider-error');
-  const hover = await sources.ask('textDocument/hover', names[1]);
+  let hover = await sources.ask('textDocument/hover', names[1]);
+  // A property prints as what it gives, which may be unknown; on the class it prints as the property.
+  if (isBehind && hover !== undefined && isDoubtful(typesOf(hover)))
+    hover = await sources.ask('textDocument/hover', names[0]);
   if (hover === undefined) return lost;
   const types = typesOf(hover);
-  if (types.join('') === '' || types.join() === 'Unknown' || isKnownInPart(types))
-    return missOf(ref, ctx);
+  if (isDoubtful(types)) return missOf(ref, ctx);
   if (ref.nameParts[0] === '__init__' && types.every((type) => GENERATED.test(type)))
     return missOf(ref, ctx);
   const pairs = await Promise.all(

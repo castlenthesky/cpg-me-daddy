@@ -528,7 +528,7 @@ function readClass(
   let metaclass: PythonClassBase | undefined;
   let splat = false;
   for (const child of supers?.namedChildren ?? []) {
-    if (child.type === 'comment') continue;
+    if (child.type === 'comment' || child.type === 'line_continuation') continue;
     if (child.type === 'dictionary_splat') {
       splat = true;
     } else if (child.type === 'keyword_argument') {

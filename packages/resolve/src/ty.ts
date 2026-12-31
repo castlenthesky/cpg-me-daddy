@@ -234,9 +234,9 @@ export class TyResolver extends LspCheckerLink {
     if (files === undefined || this.cuts !== undefined) return new Map();
     const answers = new Map<string, BaseAnswer>();
     const bases = [...files].flatMap(([filePath, { refSites }]) =>
-      refSites.flatMap(({ builtin, id, kind, position }) => {
+      refSites.flatMap(({ builtin, id, kind, nameParts, position }) => {
         if (kind !== 'base') return [];
-        if (builtin !== 'certain') return [{ filePath, id, position }];
+        if (builtin !== 'certain') return [{ filePath, id, nameParts, position }];
         answers.set(`${filePath}\0${id}`, { isUnknown: false, places: [undefined] });
         return [];
       }),
@@ -254,7 +254,9 @@ export class TyResolver extends LspCheckerLink {
       ...bases.map((base) => ({ ...base, method: 'textDocument/hover' as const })),
       ...bases.map((base) => ({ ...base, method: 'textDocument/definition' as const })),
     ]);
-    for (const [i, { filePath, id }] of bases.entries()) {
+    const unplaced: { readonly key: string; readonly at: (typeof bases)[number] }[] = [];
+    for (const [i, base] of bases.entries()) {
+      const { filePath, id } = base;
       const hover = said[i];
       const definition = said[i + bases.length];
       if (hover === undefined || definition === undefined) {
@@ -265,12 +267,69 @@ export class TyResolver extends LspCheckerLink {
         const place = await this.pathOf(uri);
         return place === undefined ? undefined : { filePath: place, position };
       });
-      answers.set(`${filePath}\0${id}`, {
-        isUnknown: isUnknown(typesOf(hover)),
-        places: await Promise.all(places),
+      const key = `${filePath}\0${id}`;
+      const found = await Promise.all(places);
+      const isOpen = isUnknown(typesOf(hover));
+      answers.set(key, {
+        isUnknown: isOpen,
+        places: isOpen ? found.filter((place) => !this.isLibrary(place)) : found,
+      });
+      if (isOpen && found.length === 0) unplaced.push({ key, at: base });
+    }
+    await this.placeByFirstName(unplaced, answers);
+    return basesToCut(files, (filePath, id) => answers.get(`${filePath}\0${id}`));
+  }
+
+  /**
+   * Whether an unknown base that ty places at `place` is the library's: outside the workspace, or an import
+   * of a module that is not installed. A relative import names a file of the workspace that is not indexed,
+   * and one that is hidden from ty is a module cpg knows: what those give may lead to any class.
+   */
+  private isLibrary(place: BaseAnswer['places'][number]): boolean {
+    if (place === undefined) return true;
+    const misread = this.ty.search.misread.get(place.filePath)?.modules;
+    return (this.ty.files?.get(place.filePath)?.refSites ?? []).some(
+      ({ importBinding, position }) =>
+        importBinding !== undefined &&
+        position.row === place.position.row &&
+        importBinding.relativeDepth === 0 &&
+        !importBinding.module
+          .split('.')
+          .some((_, i, names) => misread?.has(names.slice(0, i + 1).join('.')) === true),
+    );
+  }
+
+  /** ty places no `V` of `lib.V` when it does not find `lib`: then it is asked where `lib` comes from. */
+  private async placeByFirstName(
+    bases: readonly {
+      readonly key: string;
+      readonly at: Pick<RefSite, 'filePath' | 'position' | 'nameParts'>;
+    }[],
+    answers: Map<string, BaseAnswer>,
+  ): Promise<void> {
+    const said = await this.askAll(
+      bases.map(({ at: { filePath, nameParts, position } }) => {
+        const before = nameParts.slice(0, -1).join('.').length;
+        const column = Math.max(0, position.column - before - (before > 0 ? 1 : 0));
+        return {
+          filePath,
+          position: { row: position.row, column },
+          method: 'textDocument/definition' as const,
+        };
+      }),
+    );
+    for (const [i, { key, at }] of bases.entries()) {
+      if (said[i] === undefined) this.isPartial = true;
+      const [first] = parseLocations(said[i]) ?? [];
+      const filePath = first && (await this.pathOf(first.uri));
+      const place = filePath && { filePath, position: first.position };
+      // Nowhere at all: the name itself is unknown, and may be any class.
+      const isKnown = first !== undefined && this.isLibrary(place);
+      answers.set(key, {
+        isUnknown: true,
+        places: isKnown ? [] : [place ?? { filePath: at.filePath, position: at.position }],
       });
     }
-    return basesToCut(files, (filePath, id) => answers.get(`${filePath}\0${id}`));
   }
 
   /** Every text ty is given, at any time, is without the modules it would misread. */

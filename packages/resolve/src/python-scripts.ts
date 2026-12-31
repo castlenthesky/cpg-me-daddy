@@ -39,10 +39,31 @@ const importsOf = ({ refSites }: PythonFile): readonly (readonly Asked[])[] =>
 const firstOf = (module: string): string => module.split('.')[0] ?? '';
 
 /**
+ * Whether the file can run as a module alone (`python -m a.b`), which searches the folder it is started in
+ * and not the file's own: it stops at a relative import when it is run by its path. One with a fallback for
+ * the same name is written to run both ways, and one in a function may never run.
+ */
+const isModuleOnly = ({ refSites }: PythonFile): boolean => {
+  const imports = refSites.filter(({ importBinding }) => importBinding !== undefined);
+  const fallbacks = new Set(
+    imports.flatMap(({ importBinding, importFallback }) =>
+      importFallback === true ? [importBinding?.local] : [],
+    ),
+  );
+  return imports.some(
+    ({ importBinding, importFallback, scope }) =>
+      scope === '$root' &&
+      importFallback !== true &&
+      (importBinding?.relativeDepth ?? 0) > 0 &&
+      !fallbacks.has(importBinding?.local),
+  );
+};
+
+/**
  * The modules that the SCRIPTS of `files` read beside themselves, where python-path finds none. A script
- * is a file with a script-only block (`PythonClasses.script`). What it imports from its folder, at any
- * depth, runs in the script's process, so it reads beside the script too, and not beside itself. python-path
- * searches a file's own folder only when that is no package.
+ * is a file with a script-only block (`PythonClasses.script`) that can be run by its path. What it imports
+ * from its folder, at any depth, runs in the script's process, so it reads beside the script too, and not
+ * beside itself. python-path searches a file's own folder only when that is no package.
  *
  * A name is left out when its first part is a module of the standard library or one python-path finds, or
  * when the file beside imports a module of that first part that is not beside: a script's `openai.py` that
@@ -79,11 +100,15 @@ export function modulesBesideScripts(
     return isLibrary ? undefined : place;
   };
 
-  for (const [script, { pythonClasses }] of files) {
-    const folder = dirOf(script);
-    if (pythonClasses?.script !== true) continue;
-    // A Set gives the files added while it is read.
-    const reached = new Set([script]);
+  const scripts = new Map<string, Set<WorkspacePath>>();
+  for (const [path, file] of files) {
+    if (file.pythonClasses?.script !== true || isModuleOnly(file)) continue;
+    const folder = dirOf(path);
+    scripts.set(folder, (scripts.get(folder) ?? new Set()).add(path));
+  }
+  // What a file reads beside a script rests on the script's folder alone: one walk for all of a folder.
+  // A Set gives the files added while it is read.
+  for (const [folder, reached] of scripts) {
     for (const path of reached) {
       const file = files.get(path);
       for (const names of file === undefined ? [] : importsOf(file)) {

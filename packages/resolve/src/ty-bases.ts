@@ -2,7 +2,7 @@
 // such a base for one that may declare anything, so it names no member of the class, its own fields
 // included. The SECOND LOOK is at a text without that base, and without every base after it.
 import type { WorkspacePath } from '@cpg/model';
-import type { DefinitionSite, LookupPythonClass, RefSite } from './contract';
+import type { DefinitionSite, LookupPythonBase, LookupPythonClass, RefSite } from './contract';
 import type { PythonFile, PythonFiles } from './python-scripts';
 import { UNBOUND } from './ty-search';
 
@@ -14,10 +14,13 @@ export interface BaseAnswer {
   readonly places: readonly (DefinitionSite | undefined)[];
 }
 
-/** The bases of the class named at `position` that the second look leaves out, by their index. */
+/** What the second look leaves out of the class named at `position`. */
 export interface Cut {
   readonly position: Position;
+  /** Its bases, by their index. */
   readonly bases: ReadonlySet<number>;
+  /** The names it declares that ty must not see (`isRestingOnNone`). */
+  readonly names?: readonly string[];
 }
 
 interface Found {
@@ -25,11 +28,22 @@ interface Found {
   readonly entry: LookupPythonClass;
 }
 
-/** How far a class is known: `end`, its first base that is not, and the classes that stand after that one. */
-interface Part {
-  readonly end: number;
-  readonly isWhole: boolean;
-  readonly after: ReadonlySet<string>;
+/** Python's order of the classes a name is looked up in, as far as it is certain. */
+interface Order {
+  readonly list: readonly string[];
+  /** Those of `list` with no class of the library before them, which the unknown base may lead to too. */
+  readonly clear: ReadonlySet<string>;
+  /** Whether something unknown comes next, and then what may stand after it. */
+  readonly isOpen: boolean;
+  readonly rest: ReadonlySet<string>;
+  readonly hasOutside: boolean;
+}
+
+/** What a class is above: Python's order, and the order in the second look, whose bases start at `cut`. */
+interface Known {
+  readonly python: Order;
+  readonly shown: Order;
+  readonly cut: number;
 }
 
 const keyOf = (filePath: WorkspacePath, { row, column }: Position): string =>
@@ -38,22 +52,126 @@ const keyOf = (filePath: WorkspacePath, { row, column }: Position): string =>
 /** Bases that declare nothing a program calls by name, and that the bases beside them need. */
 const BARE: ReadonlySet<string> = new Set(['Generic', 'Protocol', 'ABC', 'object']);
 
+/** `k.__radd__`, which `a + k` runs only when `a` has no `__add__`. */
+const REFLECTED =
+  /^__r(?:add|sub|mul|matmul|truediv|floordiv|mod|divmod|pow|lshift|rshift|and|xor|or)__$/;
+
+/**
+ * Whether Python runs the method `name` only because a name is nowhere above the class: `__getattr__` for a
+ * name that is absent, `__getitem__` in a loop when there is no `__iter__`. An unknown base may have that
+ * name, and ty, shown the class without the base, would take it for absent. `all`: every name the class has.
+ */
+const isRestingOnNone = (name: string, all: ReadonlySet<string>): boolean =>
+  name === '__getattr__' ||
+  name === '__getattribute__' ||
+  (name === '__getitem__' && !all.has('__iter__'));
+
 /** Stands for every class outside the workspace: ty does not say which of them two places are. */
 const OUTSIDE = 'outside';
+/** Stands for any class of the workspace: what a call gave is, or leads to, one that nothing names. */
+const ANY = 'any';
 
+const orderOf = (over: Partial<Order>): Order => ({
+  list: [],
+  clear: new Set(),
+  isOpen: false,
+  rest: new Set(),
+  hasOutside: false,
+  ...over,
+});
+
+/**
+ * The order (C3) of the class `key` whose bases, one after another, are `bases`: `own`, the class itself,
+ * undefined for one that is no class statement of the workspace. It ends where something unknown may come
+ * next: at an open base whose known part is used up, and before a class that may stand after such a base.
+ */
+function merged(
+  key: string,
+  bases: readonly { readonly own: string | undefined; readonly order: Order }[],
+): Order {
+  const owns = bases.map(({ own }, i) => own ?? `?${String(i)}`);
+  const orders = bases.map(({ order }) => order);
+  // Each base's own order, and last the bases as they are listed.
+  const left = [...orders.map(({ list }, i) => (list.length > 0 ? list : [owns[i] ?? ''])), owns];
+  const open = orders.flatMap(({ isOpen }, i) => (isOpen ? [i] : []));
+  const outside = orders.findIndex(({ hasOutside }) => hasOutside);
+  const list = [key];
+  const clear = new Set(list);
+  const isClear = (one: string): boolean =>
+    orders.every((order) => !order.list.includes(one) || order.clear.has(one));
+  /** Whether what is unknown in another base may come before `one`, which base `i` leads to. */
+  const isDoubtful = (one: string, i: number): boolean =>
+    open.some((k) => {
+      if (k === i) return false;
+      const { rest } = orders[k] ?? orderOf({});
+      // A base that is listed before another is never above it: Python refuses such a class.
+      return (
+        rest.has(one) || (rest.has(ANY) && !(owns.indexOf(one) !== -1 && owns.indexOf(one) < k))
+      );
+    }) ||
+    (open.length > 0 && !isClear(one));
+  for (;;) {
+    let next: string | undefined;
+    let isEnd = left.every((one) => one.length === 0);
+    for (const [i, [first]] of left.entries()) {
+      if (first === undefined) {
+        if (orders[i]?.isOpen !== true) continue;
+        isEnd = true;
+        break;
+      }
+      if (left.some((one) => one.indexOf(first) > 0)) continue;
+      const own = bases[owns.indexOf(first)];
+      if (own?.own === undefined && owns.includes(first) && own?.order.isOpen === true)
+        isEnd = true;
+      else if (isDoubtful(first, i)) isEnd = true;
+      else next = first;
+      break;
+    }
+    if (next === undefined || isEnd) break;
+    for (const [i, one] of left.entries()) if (one[0] === next) left[i] = one.slice(1);
+    if (next.startsWith('?')) continue;
+    list.push(next);
+    const last = orders.findLastIndex((order) => order.list.includes(next));
+    if (isClear(next) && (outside === -1 || last <= outside)) clear.add(next);
+  }
+  const rest = new Set([...left.flat(), ...orders.flatMap((order) => [...order.rest])]);
+  const isOpen = open.length > 0 || left.some((one) => one.length > 0);
+  if (isOpen && orders.some(({ hasOutside }, i) => hasOutside && i > (open[0] ?? -1)))
+    rest.add(OUTSIDE);
+  return { list, clear, isOpen, rest, hasOutside: outside !== -1 };
+}
+
+/** Whether the base is one of BARE, the library's own. */
+const isBare = ({ parts }: LookupPythonBase, answer: BaseAnswer | undefined): boolean =>
+  BARE.has(parts?.at(-1) ?? '') &&
+  answer?.isUnknown === false &&
+  answer.places.every((place) => place === undefined);
+
+/** A class above itself, or one whose statement is damaged: anything may stand above it. */
+const openAt = (key: string): Known => {
+  const order = orderOf({
+    list: [key],
+    clear: new Set([key]),
+    isOpen: true,
+    rest: new Set([ANY]),
+  });
+  return { python: order, shown: order, cut: Infinity };
+};
 /**
  * The bases of `files` that the second look leaves out, from what `answerOf` says of each base with a `base`
  * site (undefined: ty did not say); none when ty knows every one.
  *
- * Python looks a name up in the bases from left to right, so an unknown base may hide whatever comes after
- * it. In each class the known part ends at the first base that is unknown, or that is not known to have none
- * above it (a call, a splat and a name that is no class statement are not). An unknown base is left out, and
- * so is every base after that place, but `Generic`, `Protocol`, `ABC` and `object` of the library.
+ * Python looks a name up in one order of all the classes above (C3), and an unknown base may hide whatever
+ * comes after it. So the second look is given as many bases of a class, from the first on, as leave an order
+ * that Python's own starts with. An unknown base is always left out, and so is every base after the first
+ * that is, but `Generic`, `Protocol`, `ABC` and `object` of the library.
  *
- * Python puts a class after every class that is listed before it anywhere (C3), so one that a base left out
- * leads to stands after the unknown one even when an earlier base leads to it too: `class A(Mixin, Unknown,
- * Late)`, `class Mixin(Late)`. The known part then ends before that earlier base. What such a base declares
- * itself is certain, and stays open: a text cannot show it without what is above it.
+ * A base may lead to a class that stands after the unknown one, since another base after it leads there too:
+ * `class A(Mixin, Unknown, Late)`, `class Mixin(Late)`. It is then left out itself. What it declares is
+ * certain all the same, and stays open: a text cannot show it without what is above it.
+ *
+ * An unknown base leads to nothing of the workspace when an import of the library gives it. One that
+ * something else gives, a call or one of two classes, may lead anywhere, or to what those classes do.
  */
 export function basesToCut(
   files: PythonFiles,
@@ -73,96 +191,97 @@ export function basesToCut(
   );
   if (!isAnyUnknown) return new Map();
 
-  const whole = new Map<string, boolean>();
-  /** Whether every class above the one at `key` is a class statement or outside, and none is unknown. */
-  const isWhole = (key: string): boolean => {
-    const known = whole.get(key);
-    if (known !== undefined) return known;
-    // What a class above itself is, until it is known.
-    whole.set(key, false);
+  const known = new Map<string, Known>();
+  /** What a base is, in Python's order and in the second look. */
+  const baseOf = (answer: BaseAnswer | undefined) => {
+    const places = answer?.places ?? [undefined, undefined];
+    const [place, ...others] = places;
+    const keys = places.map((one) => one && keyOf(one.filePath, one.position));
+    if (answer?.isUnknown === false && places.length > 0 && others.length === 0) {
+      const outside = orderOf({ hasOutside: true });
+      if (place === undefined) return { own: undefined, python: outside, shown: outside };
+      const [own] = keys;
+      const above = own !== undefined && classes.has(own) ? knownOf(own) : undefined;
+      if (above !== undefined) return { own, python: above.python, shown: above.shown };
+    }
+    const rest = keys.flatMap((key) => {
+      if (key === undefined) return [answer === undefined ? ANY : OUTSIDE];
+      if (!classes.has(key)) return [ANY];
+      const { python } = knownOf(key);
+      return [...python.list, ...python.rest, ...(python.hasOutside ? [OUTSIDE] : [])];
+    });
+    if (answer?.isUnknown === false) rest.push(ANY);
+    const order = orderOf({ isOpen: true, rest: new Set(rest) });
+    return { own: undefined, python: order, shown: order };
+  };
+  const knownOf = (key: string): Known => {
+    const held = known.get(key);
+    if (held !== undefined) return held;
+    known.set(key, openAt(key));
     const found = classes.get(key);
-    const is = found !== undefined && found.entry.damaged !== true && answers(found).every(isKnown);
-    whole.set(key, is);
+    if (found === undefined || found.entry.damaged === true) return openAt(key);
+    const said = answers(found);
+    const bases = found.entry.bases.flatMap((base, i) =>
+      isBare(base, said[i]) ? [] : [{ i, answer: said[i], ...baseOf(said[i]) }],
+    );
+    const orderWith = (which: 'python' | 'shown', count: number): Order =>
+      merged(
+        key,
+        bases.slice(0, count).map((base) => ({ own: base.own, order: base[which] })),
+      );
+    const python = orderWith('python', bases.length);
+    const firstUnknown = bases.findIndex(({ answer }) => answer?.isUnknown === true);
+    const firstOpen = bases.findIndex((base) => base.shown.isOpen);
+    let count = Math.min(
+      firstUnknown === -1 ? bases.length : firstUnknown,
+      firstOpen === -1 ? bases.length : firstOpen + 1,
+    );
+    let shown = orderWith('shown', count);
+    const isSure = (): boolean => {
+      if (!shown.list.every((one, i) => python.list[i] === one)) return false;
+      // What is open for ty as well shows nothing; with a base after it that is not, it would.
+      if (shown.isOpen) return bases.slice(count).every((base) => !base.python.isOpen);
+      return !(shown.hasOutside && python.rest.has(OUTSIDE));
+    };
+    while (python.isOpen && count > 0 && !isSure()) {
+      count -= 1;
+      shown = orderWith('shown', count);
+    }
+    const is = { python, shown, cut: bases[count]?.i ?? Infinity };
+    known.set(key, is);
     return is;
   };
-  const isKnown = (answer: BaseAnswer | undefined): boolean =>
-    answer !== undefined &&
-    !answer.isUnknown &&
-    answer.places.length > 0 &&
-    answer.places.every(
-      (place) => place === undefined || isWhole(keyOf(place.filePath, place.position)),
-    );
 
-  /** Whether base `i` of the class is one of BARE, the library's own. */
-  const isBare = (found: Found, i: number): boolean => {
-    const answer = answers(found)[i];
-    return (
-      BARE.has(found.entry.bases[i]?.parts?.at(-1) ?? '') &&
-      answer?.isUnknown === false &&
-      answer.places.every((place) => place === undefined)
-    );
+  /** The names to hide, by the class that declares them. */
+  const hidden = new Map<string, Set<string>>();
+  const hide = (key: string, name: string): void => {
+    hidden.set(key, (hidden.get(key) ?? new Set()).add(name));
   };
-  /** The classes that base `i` of the class is. */
-  const classesAt = (found: Found, i: number): readonly string[] =>
-    isBare(found, i)
-      ? []
-      : (answers(found)[i]?.places ?? []).map((place) =>
-          place === undefined ? OUTSIDE : keyOf(place.filePath, place.position),
-        );
-  /** The classes base `i` of the class leads to, itself among them, as far as they are known. */
-  const above = (found: Found, i: number): ReadonlySet<string> => {
-    const reached = new Set(classesAt(found, i));
-    for (const key of reached) {
-      const next = classes.get(key);
-      for (const k of next?.entry.bases.keys() ?? [])
-        for (const one of next === undefined ? [] : classesAt(next, k)) reached.add(one);
-    }
-    return reached;
-  };
-
-  const parts = new Map<string, Part>();
-  /** Where the known part of the class ends, and the classes that stand after an unknown one in it. */
-  const partOf = (key: string, found: Found): Part => {
-    const held = parts.get(key);
-    if (held !== undefined) return held;
-    const said = answers(found);
-    const unknown = said.findIndex((answer) => !isKnown(answer));
-    let end = unknown === -1 ? said.length : unknown;
-    const after = new Set<string>();
-    // What a class above itself has after it is nothing, until it is known.
-    parts.set(key, { end, isWhole: unknown === -1, after });
-    if (unknown === -1) return { end, isWhole: true, after };
-    for (const one of classesAt(found, end)) {
-      const open = classes.get(one);
-      if (open !== undefined) for (const late of partOf(one, open).after) after.add(late);
-    }
-    const leaves = (i: number): void => above(found, i).forEach((one) => after.add(one));
-    for (let i = end + 1; i < said.length; i += 1) leaves(i);
-    for (let i = 0; i < end; i += 1) {
-      if (![...above(found, i)].some((one) => after.has(one))) continue;
-      // Each base from here on is left out, so that the ones before it are looked at again.
-      for (let k = i; k < end; k += 1) leaves(k);
-      end = i;
-      i = -1;
-    }
-    const part = { end, isWhole: false, after };
-    parts.set(key, part);
-    return part;
-  };
+  const namesIn = (key: string): readonly string[] =>
+    classes.get(key)?.entry.members.map(({ name }) => name) ?? [];
+  for (const key of classes.keys()) {
+    for (const name of namesIn(key)) if (REFLECTED.test(name)) hide(key, name);
+    const { python, shown } = knownOf(key);
+    if (!python.isOpen) continue;
+    const all = new Set(shown.list.flatMap(namesIn));
+    for (const one of shown.list)
+      for (const name of namesIn(one)) if (isRestingOnNone(name, all)) hide(one, name);
+  }
 
   const cuts = new Map<WorkspacePath, Cut[]>();
   for (const [key, found] of classes) {
-    const { end, isWhole: isAllKnown } = partOf(key, found);
-    if (isAllKnown) continue;
+    const { cut } = knownOf(key);
     const { filePath, entry } = found;
+    const names = [...(hidden.get(key) ?? [])];
     const said = answers(found);
     const bases = new Set(
-      [...said.keys()].filter((i) =>
-        i === end ? said[i]?.isUnknown === true || isKnown(said[i]) : i > end && !isBare(found, i),
+      [...entry.bases.entries()].flatMap(([i, base]) =>
+        i >= cut && !isBare(base, said[i]) ? [i] : [],
       ),
     );
-    if (bases.size === 0) continue;
-    cuts.set(filePath, [...(cuts.get(filePath) ?? []), { position: entry.position, bases }]);
+    if (bases.size === 0 && names.length === 0) continue;
+    const own = { position: entry.position, bases, ...(names.length > 0 ? { names } : {}) };
+    cuts.set(filePath, [...(cuts.get(filePath) ?? []), own]);
   }
   return cuts;
 }
@@ -235,7 +354,10 @@ function basesAt(text: string, offset: number): readonly (Span & { readonly next
   return bases;
 }
 
-/** `text` with each of `cuts` left out: their characters are spaces, so no other token moves. */
+/**
+ * `text` with each of `cuts` left out, so that no other token moves: the bases are spaces, and the names
+ * are others of their length, in the whole file.
+ */
 export function withoutBases(text: string, cuts: readonly Cut[]): string {
   const starts = startsOf(text);
   let shown = text;
@@ -251,6 +373,8 @@ export function withoutBases(text: string, cuts: readonly Cut[]): string {
       if (next > to && text.charAt(next - 1) === ',') blank({ from: next - 1, to: next });
     }
   }
+  for (const name of new Set(cuts.flatMap(({ names = [] }) => names)))
+    shown = shown.replace(new RegExp(String.raw`\b${name}\b`, 'g'), UNBOUND + name.slice(1));
   return shown;
 }
 
