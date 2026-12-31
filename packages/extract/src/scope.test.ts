@@ -194,13 +194,6 @@ a nonlocal statement of several names            | def f():\n    nonlocal a, g\n
 a module-level comprehension's walrus binds the module | [(g := y) and g() for y in x]
 `);
 
-const IMPORT_ONLY = rows(String.raw`
-a from-import alone                              | def f():\n    from m import g\n    g()
-an import alone                                  | def f():\n    import g\n    g()
-an aliased import alone                          | def f():\n    import m as g\n    g()
-a global import                                  | def f():\n    global g\n    import g\n    g()
-`);
-
 describe('boundLocally: a bare name bound in an enclosing function scope (decision 147b)', () => {
   it.each(BOUND)('%s', async (_what, source) => {
     const file = await extractOk(`def g(): pass\n${source}\n`);
@@ -214,7 +207,7 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
 
   it('the tables hold every row they were written with', () => {
     // Sprint 61 moved 'a class-body call is not in a function scope' to CLASS_BOUND (decision 154(3)).
-    expect([BOUND.length, NOT_BOUND.length, IMPORT_ONLY.length]).toEqual([68, 27, 4]);
+    expect([BOUND.length, NOT_BOUND.length]).toEqual([68, 27]);
   });
 
   it('marks each call by its own place: before a comprehension and inside it', async () => {
@@ -242,13 +235,6 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
     // `x = (g := 1))`: the grammar's recovery wraps the walrus in an ERROR and reads the next
     // line's g() as the assignment's right side, so only the ERROR can bind g here.
     const file = await extractOk('def g(): pass\ndef f():\n    x = (g := 1))\n    g()\n');
-    expect(marks(file, 'g')).toBe('+');
-  });
-
-  // An import alone keeps the METHOD's own import binding (decisions 129/133): no mark, so decision
-  // 150 takes no edge away and the extractor's CALLS stays as it was.
-  it.each(IMPORT_ONLY)('%s: no mark', async (_what, source) => {
-    const file = await extractOk(`def g(): pass\n${source}\n`);
     expect(marks(file, 'g')).toBe('+');
   });
 
@@ -394,10 +380,35 @@ a class-level comprehension's body               | class K:\n    g = 1\n    xs =
 an outer class body in a nested class            | class K:\n    g = 1\n    class J:\n        g()
 a nested class body in its own method            | class K:\n    class J:\n        g = 1\n        def f(self):\n            g()
 a global name in a class body                    | class K:\n    global g\n    g = 1\n    g()
-a class-level import alone                       | class K:\n    from m import g\n    g()
 a class body after the class                     | class K:\n    g = 1\ng()
 a class's body in its decorator                  | @g\nclass K:\n    g = 1
 `);
+
+// `g` is a def of the module in every row, and `f` or `K` imports the name again. `-`: Python calls the
+// import, so there is no CALLS edge to the module's def; the import keeps its own binding (decisions
+// 129/133), so there is no boundLocally mark either. `+`: Python's class scope does not give the import to
+// that place (before the import runs, in a method, in a comprehension's body), so the def is called.
+const IMPORTED_AGAIN = rows(String.raw`
+a from-import in a function                      | def f():\n    from m import g\n    g()                                    | -
+an import in a function                          | def f():\n    import g\n    g()                                           | -
+an aliased import in a function                  | def f():\n    import m as g\n    g()                                      | -
+a global import in a function                    | def f():\n    global g\n    import g\n    g()                            | -
+a class-level import                             | class K:\n    from m import g\n    g()                                    | -
+a call before the class-level import             | class K:\n    g()\n    from m import g                                    | +
+a method of the class that imports it            | class K:\n    from m import g\n    def f(self):\n        g()             | +
+a comprehension's body in that class             | class K:\n    from m import g\n    xs = [g() for y in z]                  | +
+`);
+
+describe("a call of a name imported again has no edge to the module's def (loop 15 decision 699)", () => {
+  it.each(IMPORTED_AGAIN)('%s', async (_what, source, expected) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe(expected);
+  });
+
+  it('the table holds every row it was written with', () => {
+    expect(IMPORTED_AGAIN.length).toBe(8);
+  });
+});
 
 describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', () => {
   it.each(BOUND_154)('%s', async (_what, source) => {
@@ -411,7 +422,7 @@ describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', (
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 23]);
+    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 22]);
   });
 
   // The row tables split on `|`, so the two union patterns are written out here.
