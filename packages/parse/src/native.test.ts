@@ -8,7 +8,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   loadNativeParser,
   NATIVE_ADDONS,
@@ -313,7 +313,7 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     expect([first.length > 30, shape()]).toEqual([true, first]);
   });
 
-  it('makes a fresh node object, and a fresh array, on every access (spike 66 finding 4)', () => {
+  it('makes a fresh node object, and a fresh array, on every access of a node that is not wide (spike 66 finding 4)', () => {
     const tree = parser.parse('python', 'x = 1\n');
     const root = tree?.root;
     expect(root?.namedChildren).not.toBe(root?.namedChildren);
@@ -323,6 +323,61 @@ describe("the built addon on this host (bun run build:native's output)", () => {
     expect(statement?.childForFieldName('left')?.text).toBe('x');
     expect(root?.children).not.toBe(root?.children);
     expect(root?.children[0]).not.toBe(root?.children[0]);
+    tree?.release();
+  });
+
+  // Loop 15, sprint 15I, decision 758: a reader that asks a node once for each of its children is square in
+  // them when each answer walks them all. So a node of more than 64 children is walked once, and keeps it.
+  it('builds the lists of a node with more than 64 children once, each its own', () => {
+    // 40 items: 81 children with the brackets and commas, 40 of them named.
+    const tree = parser.parse('python', `[${'0, '.repeat(39)}0]\n`);
+    const list = tree?.root.namedChildren[0]?.namedChildren[0];
+    const again = tree?.root.namedChildren[0]?.namedChildren[0];
+    expect([list?.type, list?.children.length, list?.namedChildren.length]).toEqual([
+      'list',
+      81,
+      40,
+    ]);
+    // Two objects of one node: the list is the node's, not the object's.
+    expect(again).not.toBe(list);
+    expect(again?.children).toBe(list?.children);
+    expect(again?.namedChildren).toBe(list?.namedChildren);
+    tree?.release();
+  });
+
+  it('keeps no list of a node with 64 children', () => {
+    const [most, wide] = [64, 65].map((count) => parser.parse('python', 'x\n'.repeat(count)));
+    expect(most?.root.children).toHaveLength(64);
+    expect(most?.root.children).not.toBe(most?.root.children);
+    expect(wide?.root.children).toHaveLength(65);
+    expect(wide?.root.children).toBe(wide?.root.children);
+    most?.release();
+    wide?.release();
+  });
+
+  it('walks a wide node once for each field: the answer is kept, null too', () => {
+    // 200 children with the commas and the word `import`; a statement with no field `body`.
+    const names = Array.from({ length: 100 }, (_, i) => `a${String(i)}`).join(', ');
+    const tree = parser.parse('python', `import ${names}\n`);
+    const statement = tree?.root.namedChildren[0];
+    const read = vi.spyOn(NativeTable.prototype, 'at');
+    try {
+      const ask = (field: string): [string | undefined, number] => {
+        read.mockClear();
+        const answer = statement?.childForFieldName(field);
+        const reads = read.mock.calls.length;
+        return [answer?.text, reads];
+      };
+      const [none, first] = ask('body');
+      const [noneAgain, second] = ask('body');
+      expect([none, noneAgain]).toEqual([undefined, undefined]);
+      expect(first).toBeGreaterThan(200);
+      expect(second).toBe(0);
+      expect(ask('name')[0]).toBe('a0');
+      expect(ask('name')[0]).toBe('a0');
+    } finally {
+      read.mockRestore();
+    }
     tree?.release();
   });
 

@@ -198,6 +198,23 @@ describe('openOracle', () => {
     await oracle.close();
   });
 
+  // Decision 303: `import a.b.c` names a/b/c.py. basedpyright answers for the part it is asked at, so the
+  // first one would name the package a. Only an import's own dotted name is one word after another on the page.
+  it.each<[RefKind, string, number]>([
+    ['import', 'a.bc.d', 9 + 'a.bc.'.length],
+    ['import', 'd', 9],
+    ['call', 'a.bc.d', 9],
+    ['base', 'a.d', 9],
+  ])('asks a %s site named %s at column %i', async (kind, name, column) => {
+    const fake = fakeLsp(withDefaults(answerB));
+    const oracle = await openOracle(options(fake));
+    await oracle.ask({ ...site(kind, 7, 9, 'pkg/b.py'), name });
+    expect(definitions(fake).map(({ params }) => params)).toStrictEqual([
+      { textDocument: { uri: 'file:///w/pkg/b.py' }, position: { line: 7, character: column } },
+    ]);
+    await oracle.close();
+  });
+
   it.each<[string, unknown, unknown[]]>([
     ['null', null, []],
     ['an empty array', [], []],

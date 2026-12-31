@@ -123,14 +123,18 @@ export function scopeModel(root: SyntaxNode, readers: DottedReaders) {
     return scope;
   };
 
-  /** A scope whose names come from a region's own statements (plus given extras). */
+  /**
+   * A scope whose names come from a region's own statements, plus the extras: read once a scope, as `chainOf`
+   * asks for the scopes around every name.
+   */
   const regionScope = (
     kind: Kind,
     node: SyntaxNode,
     region: SyntaxNode | null,
-    extras: readonly string[],
+    extrasOf: () => readonly string[],
   ): Scope =>
     cached(keyOf(kind, node), () => {
+      const extras = extrasOf();
       const nonImport = new Set<string>(extras);
       const imported = new Set<string>();
       const valueless = new Set<string>();
@@ -151,21 +155,21 @@ export function scopeModel(root: SyntaxNode, readers: DottedReaders) {
       return { kind, node, nonImport, imported, globals, nonlocals, valueless };
     });
 
-  const moduleScope = regionScope('module', root, root, []);
+  const moduleScope = regionScope('module', root, root, () => []);
 
   const functionScope = (node: SyntaxNode): Scope =>
-    regionScope('function', node, node.childForFieldName('body'), [
+    regionScope('function', node, node.childForFieldName('body'), () => [
       ...readers.typeParameterNames(node.childForFieldName('type_parameters')),
       ...readers.parameterNames(node.childForFieldName('parameters')),
     ]);
   const lambdaScope = (node: SyntaxNode): Scope =>
-    regionScope('lambda', node, node.childForFieldName('body'), [
+    regionScope('lambda', node, node.childForFieldName('body'), () => [
       ...readers.parameterNames(node.childForFieldName('parameters')),
     ]);
   const classScope = (node: SyntaxNode): Scope =>
-    regionScope('class', node, node.childForFieldName('body'), []);
+    regionScope('class', node, node.childForFieldName('body'), () => []);
   const typeParamsScope = (node: SyntaxNode): Scope =>
-    regionScope('typeParams', node, null, [
+    regionScope('typeParams', node, null, () => [
       ...readers.typeParameterNames(node.childForFieldName('type_parameters')),
     ]);
   const comprehensionScope = (node: SyntaxNode): Scope =>
