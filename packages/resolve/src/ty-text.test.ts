@@ -402,32 +402,51 @@ describe('a parameter of Generic[..] that ty knows nothing of', () => {
   });
 
   const DEFINED = ';from typing import TypeVar as \u01c3T;T=\u01c3T("T")';
-  it.each<readonly [string, readonly string[], RefSite, number, string]>([
-    ['at the end of its line', ['from gone import T'], T, 1, `from gone import T${DEFINED}`],
-    ['before a comment', ['from gone import T  # t'], T, 1, `from gone import T${DEFINED}  # t`],
+  // The import binds a name of its own: read late, an annotation would have both values (decision 757).
+  it.each<readonly [string, readonly string[], RefSite, Readonly<Record<number, string>>]>([
+    [
+      'at the end of its line',
+      ['from gone import T'],
+      T,
+      { 1: `from gone import \u01c3${DEFINED}` },
+    ],
+    [
+      'before a comment',
+      ['from gone import T  # t'],
+      T,
+      { 1: `from gone import \u01c3${DEFINED}  # t` },
+    ],
     [
       'after what else stands on the line',
       ['from gone import T; READY = 1  # t'],
       T,
-      1,
-      `from gone import T; READY = 1${DEFINED}  # t`,
+      { 1: `from gone import \u01c3; READY = 1${DEFINED}  # t` },
     ],
     [
       'after the bracket',
       ['from gone import (', '    T,  # (t', ')  # u'],
       importAt(2, 4, 'gone', 'T'),
-      3,
-      `)${DEFINED}  # u`,
+      { 2: '    \u01c3,  # (t', 3: `)${DEFINED}  # u` },
     ],
-    ['after the line that goes on', ['from gone import T, \\', '    U'], T, 2, `    U${DEFINED}`],
-    ['before a carriage return', ['from gone import T\r'], T, 1, `from gone import T${DEFINED}\r`],
-  ])('the second text defines it %s', (_, statement, site, row, expected) => {
+    [
+      'after the line that goes on',
+      ['from gone import T, \\', '    U'],
+      T,
+      { 1: 'from gone import \u01c3, \\', 2: `    U${DEFINED}` },
+    ],
+    [
+      'before a carriage return',
+      ['from gone import T\r'],
+      T,
+      { 1: `from gone import \u01c3${DEFINED}\r` },
+    ],
+  ])('the second text defines it %s', (_, statement, site, changed) => {
     const lines = ['from typing import Generic', ...statement, 'class A(Generic[T]): pass'];
     const { first, second } = shownOf(lines, fileOf([site]), {
       isUnknown: (_file, id) => id === site.id,
     });
     expect(first).toEqual(lines);
-    expect(second).toEqual(lines.map((line, i) => (i === row ? expected : line)));
+    expect(second).toEqual(lines.map((line, i) => changed[i] ?? line));
   });
 
   it('one that ty knows stays as it is', () => {
