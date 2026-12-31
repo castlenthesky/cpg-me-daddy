@@ -1096,7 +1096,16 @@ describe('the second look, at classes with a base ty does not know', () => {
 // Sprint 15C2-1. The texts themselves are ty-text.test.ts's; here is which server is given which, and when.
 describe('code that ty misjudges is shown to it another way', () => {
   const { computedReceiver: _computed, ...plain } = call;
-  const go: RefSite = { ...plain, position: { row: 1, column: 24 }, nameParts: ['x', 'y', 'go'] };
+  const go: RefSite = { ...plain, position: { row: 3, column: 4 }, nameParts: ['x', 'y', 'go'] };
+  const FINAL = ['from typing import final', '@final', 'class A[T]: pass', 'x.y.go()'];
+  const final: RefSite = {
+    ...plain,
+    id: 'final',
+    kind: 'import',
+    position: { row: 0, column: 19 },
+    nameParts: ['final'],
+    importBinding: { module: 'typing', relativeDepth: 0, imported: 'final', local: 'final' },
+  };
   const PART = { result: [loc('file:///ws/m.py', 5, 4)] };
   const definitions = { ...SUITE_DEFINITIONS, symbolAt: () => '`m.py`/Part#go().' };
   /** A link over one file of `lines`, open; the second server alone names what `go` is. */
@@ -1138,14 +1147,61 @@ describe('code that ty misjudges is shown to it another way', () => {
   });
 
   it('what the second look alone is shown starts it, with no unknown base there', async () => {
-    const lines = ['def f(x: int = None):', '    if x is None:         x.y.go()'];
-    const { fake, link } = await shownOf(lines);
-    expect(textsOf(fake, 0).every((text) => text === lines.join('\n'))).toBe(true);
-    expect(textsOf(fake, 1).at(-1)).toBe(lines.join('\n').replace('x is None', 'x @  None'));
-    const { resolutions } = await link.resolve(USE, [{ ...go, nameParts: ['x', 'y', 'go'] }]);
+    const { fake, link } = await shownOf(FINAL, [final]);
+    const written = FINAL.join('\n');
+    expect(textsOf(fake, 0).every((text) => text === written)).toBe(true);
+    expect(textsOf(fake, 1).at(-1)).toBe(written.replace('@final', '      '));
+    const { resolutions } = await link.resolve(USE, [go]);
     expect(resolutions).toMatchObject([
       { status: 'resolved', target: { fqn: '`m.py`/Part#go().' } },
     ]);
+    await link.close();
+  });
+
+  it('a file with a base that is left out keeps what else it is shown', async () => {
+    const lines = [
+      ...FINAL.slice(0, 2),
+      'class A[T](Unres):',
+      '    def f(self): hasattr(self, "x")',
+    ];
+    const base: RefSite = {
+      ...plain,
+      id: 'base',
+      kind: 'base',
+      position: { row: 2, column: 11 },
+      nameParts: ['Unres'],
+    };
+    const { fake, link } = await shownOf(
+      lines,
+      [],
+      (_, params) => (placeOf(params) === '2:11' ? typed('Unknown') : undefined),
+      {
+        files: new Map([
+          [
+            USE,
+            fileWith(
+              [final, base],
+              [
+                {
+                  name: 'A',
+                  position: { row: 2, column: 6 },
+                  container: 'module',
+                  decorators: [{ parts: ['final'], call: false }],
+                  bases: [{ parts: ['Unres'], subscript: false, site: 'base' }],
+                  members: [],
+                  writes: [],
+                },
+              ],
+            ),
+          ],
+        ]),
+      },
+    );
+    expect(textsOf(fake, 1).at(-1)).toBe(
+      [lines[0], '      ', 'class A[T](     ):', '    def f(self): \u01c3      (self, "x")'].join(
+        '\n',
+      ),
+    );
     await link.close();
   });
 

@@ -72,8 +72,9 @@ export function unmetIn(
         const uses = { reads: 'REFERENCES', types: 'USES_TYPE' }[name];
         const found = uses === undefined ? called(path, row, name) : usedOn(path, row, uses);
         marks += 1;
+        // A line with no such call, or with two, meets nothing.
         const isMet = wanted.startsWith('!')
-          ? !found.split(' | ').includes(wanted.slice(1))
+          ? !/^\d+ calls of /.test(found) && !found.split(' | ').includes(wanted.slice(1))
           : found === wanted;
         if (isMet) continue;
         const code = line.replace(MARK, '').trim();

@@ -160,7 +160,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         expect(await unmetOf(inM(rows))).toEqual([]);
       });
 
-      // The object's own value is read, and never the method's.
+      // The object's own value is read there, or may be: what the method gives is not the one answer.
       it.each<Case>([
         [
           'the class writes the name',
@@ -190,7 +190,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             BY_NAME,
             'class A:',
             ...P,
-            `${USE}  #= go: !Value#go`,
+            `${USE}  #= go: open`,
             'class Mid(A): pass',
             'class B(Mid):',
             '    def __init__(self): self.p = other()',
@@ -216,6 +216,39 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ],
         ],
         [
+          'a base beside it writes it, in a class below both',
+          [
+            BY_NAME,
+            'class A:',
+            ...P,
+            `${USE}  #= go: open`,
+            'class W:',
+            '    def __init__(self): self.p = other()',
+            'class B(A, W): pass',
+            'B().u()',
+          ],
+        ],
+        [
+          'it is written through another name than `self`: outside, and in the class',
+          [
+            BY_NAME,
+            'class A:',
+            ...P,
+            `${USE}  #= go: open`,
+            'a = A()',
+            'a.p = other()',
+            'a.p.go()  #= go: !Value#go',
+            'class B:',
+            '    @cached_property',
+            '    def q(self): return make()',
+            '    def copy(self):',
+            '        new = B()',
+            '        new.q = other()',
+            '        return new',
+            '    def u(self): self.q.go()  #= go: open',
+          ],
+        ],
+        [
           'a decorator of that name that is not the one of functools',
           ['def cached_property(f): return other()', 'class A:', ...P, `${USE}  #= go: !Value#go`],
         ],
@@ -233,7 +266,49 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         expect(await unmetOf(inM(rows))).toEqual([]);
       });
 
-      it('`property` means something else there: nothing wrong is linked', async () => {
+      // A limit: `del self.p` makes the next read run the method again, and counts as a write (`writes`).
+      it('a method that only deletes the kept value: left open', async () => {
+        expect(
+          await unmetOf(
+            inM([
+              BY_NAME,
+              'class A:',
+              ...P,
+              '    def reset(self): del self.p',
+              `${USE}  #= go: open`,
+            ]),
+          ),
+        ).toEqual([]);
+      });
+
+      // What a class declares itself is certain under a base that is not known (decision 715).
+      it('under a base that nothing is known of, and under one of the library', async () => {
+        expect(
+          await unmetOf(
+            inM([
+              BY_NAME,
+              'from absent import Unres',
+              'class A(Unres):',
+              ...P,
+              `${USE}  #= go: Value#go`,
+              'class B(dict):',
+              ...P,
+              `${USE}  #= go: Value#go`,
+            ]),
+          ),
+        ).toEqual([]);
+      });
+
+      it.each<Case>([
+        ['a def of the module', [BY_NAME, 'def property(f): return other()']],
+        ['an import', [BY_NAME, 'from mine import property']],
+      ])('`property` is %s: nothing wrong is linked', async (_, rows) => {
+        const project = inM([...rows, 'class A:', ...P, `${USE}  #= go: !Other#go`]);
+        const mine = ['from lib import other', 'def property(f): return other()'];
+        expect(await unmetOf({ ...project, 'mine.py': mine })).toEqual([]);
+      });
+
+      it('`property` is a method of the class: nothing wrong is linked', async () => {
         expect(
           await unmetOf(
             inM([
@@ -301,6 +376,16 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             'c().go()  #= go: !Value#go',
           ],
         ],
+        [
+          'the name of functools bound again',
+          [
+            'from functools import cache',
+            'def cache(f): return other',
+            '@cache',
+            'def c(): return make()',
+            'c().go()  #= go: !Value#go',
+          ],
+        ],
       ])('%s', async (_, rows) => {
         expect(await unmetOf(inM(rows))).toEqual([]);
       });
@@ -325,6 +410,21 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             '    def d(self):',
             '        if type(self).m == Base.m: return make().go()  #= go: Value#go',
             '        return make().go()  #= go: Value#go',
+          ],
+        ],
+        [
+          'what one side gives joins what was there',
+          [
+            ...BASE,
+            '    def a(self):',
+            '        r = make()',
+            '        if type(self).m is not Base.m: r = other()',
+            '        r.go()  #= go: Other#go | Value#go',
+            '    def b(self):',
+            '        r = make()',
+            '        if not hasattr(self, "_v"): r = other()',
+            '        r.go()  #= go: Other#go | Value#go',
+            '        self._v = 1',
           ],
         ],
         [
@@ -403,6 +503,32 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             'def g(v: Value = None):',
             '    if v is not None: return 1',
             '    return make().go()  #= go: Value#go',
+          ],
+        ],
+        [
+          'what one side gives joins what was there',
+          [
+            'def f(x: int = None):',
+            '    r = make()',
+            '    if x is None: r = other()',
+            '    r.go()  #= go: Other#go | Value#go',
+            'def g(x: int = None):',
+            '    r = make()',
+            '    if x is not None: r = other()',
+            '    r.go()  #= go: Other#go | Value#go',
+          ],
+        ],
+        [
+          'a value of the type itself, which the test leaves',
+          [
+            'Maybe = Value | None',
+            'def f(v: Value = None):',
+            '    if v is not None: v.go()  #= go: Value#go',
+            'def g(v: Maybe = None):',
+            '    if v is not None: v.go()  #= go: Value#go',
+            'def h(v: Value = None):',
+            '    if v is None: v = Value()',
+            '    v.go()  #= go: Value#go',
           ],
         ],
         [
@@ -603,6 +729,20 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ],
         ],
         [
+          'two bases: a field of the first hides the property, an empty one does not',
+          [
+            ...BASE,
+            'class M1: ptr = None',
+            'class M2: pass',
+            'class A(M1, Base):',
+            '    def a(self, v): self.ptr = v',
+            '    def u(self): return self.ptr  #= reads: !Base#ptr',
+            'class B(M2, Base):',
+            '    def a(self, v): self.ptr = v',
+            '    def u(self): return self.ptr  #= reads: Base#ptr',
+          ],
+        ],
+        [
           'a class inside, with a field of that name and a `self` of its own',
           [
             ...BASE,
@@ -723,6 +863,42 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
               '    def items(self): return 1',
               '    def a(self) -> "items": return items()',
               '    def b(self): [self.a()][0].z()  #= z: items#z',
+            ],
+          }),
+        ).toEqual([]);
+      });
+      it('the member is a class, or may be one: it is the one meant', async () => {
+        expect(
+          await unmetOf({
+            'lib.py': LIB,
+            'm.py': [
+              FUTURE,
+              'from lib import Value as x, Other',
+              'class Kind:',
+              '    def z(self): return 1',
+              'class E:',
+              '    class Kind:',
+              '        def z(self): return 2',
+              '    x = Other',
+              '    def a(self) -> "Kind": return self.Kind()',
+              '    def b(self) -> x: return self.x()',
+              '    def c(self):',
+              '        [self.a()][0].z()  #= z: E#Kind#z',
+              '        [self.b()][0].go()  #= go: !Value#go',
+            ],
+          }),
+        ).toEqual([]);
+      });
+      it('a package that is read by its first name', async () => {
+        expect(
+          await unmetOf({
+            'pack/__init__.py': [],
+            'pack/lib.py': LIB,
+            'm.py': [
+              'import pack.lib',
+              'class E:',
+              '    def pack(self): return 1',
+              '    def a(self, v: "pack.lib.Value"): [v][0].go()  #= go: Value#go',
             ],
           }),
         ).toEqual([]);
