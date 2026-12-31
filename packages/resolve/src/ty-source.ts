@@ -81,7 +81,7 @@ export function partsOf(code: string, [from, to]: Span): readonly Span[] {
   return end === to ? [[from, to]] : [[from, end], ...partsOf(code, [end + 1, to])];
 }
 
-export interface Decorator {
+interface Decorator {
   /** From its `@` on. */
   readonly span: Span;
   /** Where its last name starts. */
@@ -107,7 +107,7 @@ export interface Head {
 }
 
 /** One logical line, and the innermost class or def it stands in; `head`: the one it starts. */
-export interface Line {
+interface Line {
   readonly span: Span;
   readonly owner: Head | undefined;
   readonly head: Head | undefined;

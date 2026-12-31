@@ -270,15 +270,10 @@ export class TyResolver extends LspCheckerLink {
   ): Promise<TextFacts> {
     const answers = new Map<string, BaseAnswer>();
     const unknown = new Set<string>();
-    const names = namesIn([...written.values()]);
-    const facts: TextFacts = {
-      answerOf: (filePath, id) => answers.get(`${filePath}\0${id}`),
-      isUnknown: (filePath, id) => unknown.has(`${filePath}\0${id}`),
-      bounds: names.bounds,
-      get written() {
-        return names.written;
-      },
-    };
+    const facts: TextFacts = Object.assign(namesIn([...written.values()]), {
+      answerOf: (filePath: WorkspacePath, id: string) => answers.get(`${filePath}\0${id}`),
+      isUnknown: (filePath: WorkspacePath, id: string) => unknown.has(`${filePath}\0${id}`),
+    });
     const bases = [...files].flatMap(([filePath, { refSites }]) =>
       refSites.flatMap(({ builtin, id, kind, nameParts, position }) => {
         if (kind !== 'base') return [];
