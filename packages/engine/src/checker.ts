@@ -5,7 +5,7 @@ import { statSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { TsCheckerResolver, TyResolver } from '@cpg/resolve';
-import type { ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
+import type { IndexedFiles, ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
@@ -45,6 +45,14 @@ export interface CheckerLinkOptions {
   readonly outsideExternal?: boolean;
   /** Adds a warning to the index's report. */
   readonly onWarning: (message: string) => void;
+  /**
+   * The text of a file as the walk read it, the one its facts and its hash are of; rejects for a file the walk
+   * did not read, and once the run is over (loop 15 decision 770). The engine always gives it; without it, as in
+   * a harness with no walk, the link reads the disk. SEAT (sprint 15G): not given yet.
+   */
+  readonly readText?: (absolutePath: string) => Promise<string>;
+  /** The files and folders the walk found, asked once it is done; the TypeScript checker's alone. SEAT. */
+  readonly indexed?: () => IndexedFiles;
 }
 
 /** What the engine says when it asks `EngineDeps.locateTy`. */

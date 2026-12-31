@@ -41,7 +41,17 @@ import {
 /** The release every rule here was read off; another one runs, and the user is told (loop 15 decision 677). */
 export const TY_VERSION = '1.5.0';
 
+/** What ty reads of the disk itself, and cannot be given (loop 15 decision 770): the folders and its configuration. */
+export interface TySurroundings {
+  /** What is not as the walk found it, if anything; the first call starts the watch that `moved` reads. */
+  readonly differs: () => Promise<string | undefined>;
+  /** Whether anything that ty may have read has changed since the last call, though it be back by now. */
+  readonly moved: () => Promise<boolean>;
+}
+
 export interface TyOptions extends LspLinkOptions {
+  /** Absent: nobody looks, and ty is asked whatever it read. SEAT (sprint 15G): not read yet. */
+  readonly surroundings?: TySurroundings;
   /** Where ty searches beside its own folders, absolute, and what it would misread there (`tySearch`). */
   readonly search: TySearch;
   /** The Python files of the pass: their classes are asked about first (the second look). Absent: none are. */

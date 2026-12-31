@@ -184,6 +184,14 @@ export class LanguageServer {
       });
   }
 
+  /**
+   * Holds a notification for every life: the current one is told at once when it is `warming` or `ready`,
+   * and each later one right after `initialized`, before its documents. The last `params` of a method count.
+   */
+  tell(_method: string, _params: unknown): void {
+    // SEAT (sprint 15G)
+  }
+
   /** Forgets the document; `textDocument/didClose` (`{ textDocument: { uri } }`) when the current life opened it. */
   removeDocument(uri: string): void {
     this.docs.delete(uri);

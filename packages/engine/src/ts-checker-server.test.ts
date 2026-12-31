@@ -5,7 +5,7 @@
 // written by hand; a definer's point is found by its name token in the fixture text (symbolAt's
 // rule), never by asking the server. Nothing is captured from running it.
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -698,5 +698,237 @@ describe('ts-checker server: the protocol', { timeout: 60_000 }, () => {
     const r = raw(join(root, 'no-such-typescript'));
     expect(await r.exited).toBe(3);
     expect(r.received).toEqual([]);
+  });
+});
+
+const makerOf = (made: 'X' | 'Y'): string =>
+  `export class X { go(): void {} }\nexport class Y { go(): void {} }\nexport const make = (): ${made} => new ${made}();\n`;
+
+async function put(root: string, files: Readonly<Record<string, string>>): Promise<void> {
+  for (const [file, text] of Object.entries(files)) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), text);
+  }
+}
+
+/** What the walk hands over: the list, then every file's text. `links`: names that are no regular file. */
+function give(
+  r: Raw,
+  root: string,
+  files: Readonly<Record<string, string>>,
+  links: readonly string[] = [],
+): void {
+  const directories: Record<string, Set<string>> = { '.': new Set() };
+  for (const file of [...Object.keys(files), ...links.map((link) => `${link}/`)]) {
+    const parts = file.replace(/\/$/, '').split('/');
+    for (const [i, part] of parts.entries()) {
+      const dir = i === 0 ? '.' : parts.slice(0, i).join('/');
+      const isLast = i === parts.length - 1;
+      (directories[dir] ??= new Set()).add(isLast && !file.endsWith('/') ? part : `${part}/`);
+    }
+  }
+  r.send({
+    jsonrpc: '2.0',
+    method: 'cpg/files',
+    params: {
+      directories: Object.fromEntries(
+        Object.entries(directories).map(([dir, names]) => [dir, [...names]]),
+      ),
+    },
+  });
+  for (const [file, text] of Object.entries(files))
+    r.send({
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: pathToFileURL(join(root, file)).href,
+          languageId: 'typescript',
+          version: 1,
+          text,
+        },
+      },
+    });
+}
+
+const loads = (r: Raw): number => r.received.filter(progress('begin')).length;
+
+async function folder(files: Readonly<Record<string, string>>): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'cpg ts files ')));
+  roots.push(root);
+  await put(root, files);
+  return root;
+}
+
+// Loop 15 decision 770: what cpg read is what the server answers from, whenever the server loaded. `cpg/files`
+// lists every directory cpg walked with its names (`name/` for what is no regular file); each file's text
+// comes by didOpen. Expected targets are TypeScript's for the listed files and the given texts.
+describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, () => {
+  const CONFIG = JSON.stringify({ compilerOptions: OPTIONS, include: ['**/*'] });
+  const APP = "import { make } from './lib';\nmake().go();\n";
+  const GLOBAL_APP = 'made.go();\n';
+  const GLOBAL = "declare const made: import('./lib').X;\n";
+
+  let asked = 100;
+  /** Where the `go` of `app.ts` is declared: `<file>:<row>`, for each location. */
+  async function goOf(r: Raw, root: string, app: string): Promise<string[]> {
+    const { row, column } = at(app, 'go(');
+    const id = ++asked;
+    r.send({
+      jsonrpc: '2.0',
+      id,
+      method: 'textDocument/definition',
+      params: {
+        textDocument: { uri: pathToFileURL(join(root, 'app.ts')).href },
+        position: { line: row, character: column },
+      },
+    });
+    const { result } = await r.next(reply(id));
+    if (!Array.isArray(result)) throw new Error('no locations');
+    return result.map((location: unknown) => {
+      if (!isRecord(location) || !isRecord(location['range'])) throw new Error('no location');
+      const { start } = location['range'];
+      const path = fileURLToPath(String(location['uri'])).slice(root.length + 1);
+      return `${path}:${isRecord(start) ? String(start['line']) : '?'}`;
+    });
+  }
+  const OLD = { 'tsconfig.json': CONFIG, 'lib.ts': makerOf('X'), 'app.ts': APP };
+  const GLOBAL_TREE = { 'tsconfig.json': CONFIG, 'lib.ts': makerOf('X'), 'app.ts': GLOBAL_APP };
+  const PATHS = (to: string): string =>
+    JSON.stringify({
+      compilerOptions: { ...OPTIONS, paths: { lib: [to] } },
+      include: ['**/*'],
+    });
+  const ALIASED = "import { make } from 'lib';\nmake().go();\n";
+  const MOVED = {
+    'one.ts': makerOf('X'),
+    'two.ts': `// second\n${makerOf('X')}`,
+    'app.ts': ALIASED,
+  };
+
+  // Each: the files at the load; what the disk has once the walk has read; the files cpg read; go's place.
+  it.each<
+    readonly [
+      string,
+      Readonly<Record<string, string>>,
+      Readonly<Record<string, string | null>>,
+      Readonly<Record<string, string>>,
+      readonly string[],
+    ]
+  >([
+    [
+      'an imported file saved once since the load',
+      OLD,
+      { 'lib.ts': makerOf('Y') },
+      { ...OLD, 'lib.ts': makerOf('Y') },
+      ['lib.ts:1'],
+    ],
+    [
+      'the asked file saved once since the load, a line longer',
+      OLD,
+      { 'app.ts': `\n${APP}` },
+      { ...OLD, 'app.ts': `\n${APP}` },
+      ['lib.ts:0'],
+    ],
+    [
+      'an import that was not there at the load',
+      { 'tsconfig.json': CONFIG, 'app.ts': APP },
+      { 'lib.ts': makerOf('X') },
+      OLD,
+      ['lib.ts:0'],
+    ],
+    [
+      'an import deleted since the load',
+      OLD,
+      { 'lib.ts': null },
+      { 'tsconfig.json': CONFIG, 'app.ts': APP },
+      [],
+    ],
+    [
+      'a global declaration that no import names, created since the load',
+      GLOBAL_TREE,
+      { 'glob.d.ts': GLOBAL },
+      { ...GLOBAL_TREE, 'glob.d.ts': GLOBAL },
+      ['lib.ts:0'],
+    ],
+    [
+      'a global declaration deleted since the load',
+      { ...GLOBAL_TREE, 'glob.d.ts': GLOBAL },
+      { 'glob.d.ts': null },
+      GLOBAL_TREE,
+      [],
+    ],
+    [
+      'a global declaration there at the load alone, on the disk still',
+      { ...GLOBAL_TREE, 'glob.d.ts': GLOBAL },
+      {},
+      GLOBAL_TREE,
+      [],
+    ],
+    [
+      'a nearer file than the import there at the load alone, on the disk still',
+      {
+        'tsconfig.json': CONFIG,
+        'lib/index.ts': makerOf('X'),
+        'lib.ts': `// nearer\n${makerOf('X')}`,
+        'app.ts': APP,
+      },
+      {},
+      { 'tsconfig.json': CONFIG, 'lib/index.ts': makerOf('X'), 'app.ts': APP },
+      ['lib/index.ts:0'],
+    ],
+    [
+      "a tsconfig's paths changed since the load",
+      { ...MOVED, 'tsconfig.json': PATHS('./one.ts') },
+      { 'tsconfig.json': PATHS('./two.ts') },
+      { ...MOVED, 'tsconfig.json': PATHS('./two.ts') },
+      ['two.ts:1'],
+    ],
+  ])('%s: the answer is that of the files cpg read', async (_, loaded, since, read, expected) => {
+    const root = await folder(loaded);
+    const r = await started(root);
+    for (const [file, text] of Object.entries(since))
+      if (text === null) await rm(join(root, file));
+      else await put(root, { [file]: text });
+    give(r, root, read);
+    expect(await goOf(r, root, read['app.ts'] ?? '')).toEqual(expected);
+  });
+
+  it('what is there at the load alone and gone from the disk since, a folder too, is not read either', async () => {
+    const root = await folder({ ...OLD, 'lib/index.ts': 'export {};\n', 'glob.d.ts': GLOBAL });
+    const r = await started(root);
+    await rm(join(root, 'lib'), { recursive: true });
+    await rm(join(root, 'glob.d.ts'));
+    give(r, root, OLD);
+    expect(await goOf(r, root, APP)).toEqual(['lib.ts:0']);
+  });
+
+  it('what a symlink leads to is still read: the walk follows none, and lists it as `name/`', async () => {
+    const elsewhere = await folder({ 'real.ts': makerOf('X') });
+    const root = await folder({ 'tsconfig.json': CONFIG, 'app.ts': APP });
+    await symlink(join(elsewhere, 'real.ts'), join(root, 'lib.ts'));
+    const r = await started(root);
+    give(r, root, { 'tsconfig.json': CONFIG, 'app.ts': APP }, ['lib.ts']);
+    expect(await goOf(r, root, APP)).toHaveLength(1);
+  });
+
+  it('nothing moved: it does not load again', async () => {
+    const root = await folder(OLD);
+    const r = await started(root);
+    give(r, root, OLD);
+    expect(await goOf(r, root, APP)).toEqual(['lib.ts:0']);
+    expect(loads(r)).toBe(1);
+  });
+
+  it('a file whose text alone moved costs no second load; one that came or went does, once', async () => {
+    const root = await folder(OLD);
+    const r = await started(root);
+    give(r, root, { ...OLD, 'lib.ts': makerOf('Y') });
+    expect(await goOf(r, root, APP)).toEqual(['lib.ts:1']);
+    expect(loads(r)).toBe(1);
+    give(r, root, { ...OLD, 'lib.ts': makerOf('Y'), 'glob.d.ts': GLOBAL });
+    await goOf(r, root, APP);
+    await goOf(r, root, APP);
+    expect(loads(r)).toBe(2);
   });
 });

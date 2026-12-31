@@ -27,10 +27,10 @@ export type {
   TsProjectConfig,
 } from './ts-project';
 export { TsCheckerResolver, tsOutside } from './ts-checker';
-export type { TsCheckerOptions } from './ts-checker';
+export type { IndexedFiles, TsCheckerOptions } from './ts-checker';
 export { tySearch, type PythonImports, type TySearch } from './ty-search';
 export { TY_VERSION, TyResolver, tyOutside } from './ty';
-export type { TyOptions } from './ty';
+export type { TyOptions, TySurroundings } from './ty';
 export { unresolved } from './resolution';
 export { createLspConnection } from './lsp/connection';
 export type { LspConnection, LspConnectionOptions, RpcOutcome } from './lsp/connection';

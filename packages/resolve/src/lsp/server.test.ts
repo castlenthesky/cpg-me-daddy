@@ -157,6 +157,23 @@ describe('start and initialize', () => {
     ]);
   });
 
+  it('what every life is told comes after initialized and before the documents, whenever it was given (decision 770)', async () => {
+    const fake = fakeLsp();
+    const s = make(fake);
+    s.setDocument(A, 'a1');
+    s.start();
+    s.tell('cpg/files', { n: 1 });
+    await settle();
+    expect(said(fake)).toEqual(['initialized', 'cpg/files', `textDocument/didOpen ${A} 1 a1`]);
+    s.tell('cpg/files', { n: 2 });
+    expect(said(fake).at(-1)).toBe('cpg/files');
+    fake.servers[0]?.exit(1);
+    await settle();
+    expect(said(fake, 1)).toEqual(['initialized', 'cpg/files', `textDocument/didOpen ${A} 1 a1`]);
+    const told = fake.notifications.filter(({ method }) => method === 'cpg/files');
+    expect(told.map(({ params }) => params)).toEqual([{ n: 1 }, { n: 2 }, { n: 2 }]);
+  });
+
   it('removing a document no life opened sends nothing, and no later life opens it', async () => {
     const fake = fakeLsp();
     const s = make(fake);

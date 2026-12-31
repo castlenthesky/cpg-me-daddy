@@ -25,8 +25,19 @@ export function tsOutside(uri: string): OutsideKind | undefined {
   return undefined;
 }
 
+/** The workspace as the index read it (loop 15 decision 770): what the server answers from, not the disk. */
+export interface IndexedFiles {
+  /** Each directory the walk listed, `.` the root: its names, `name/` for what is no regular file. */
+  readonly directories: Readonly<Record<string, readonly string[]>>;
+  /** The path of each file the walk read; `readText` gives its text. */
+  readonly paths: readonly WorkspacePath[];
+}
+
 /** The server's argv and the injected I/O; the server is not a dependency of @cpg/resolve. */
-export type TsCheckerOptions = LspLinkOptions;
+export interface TsCheckerOptions extends LspLinkOptions {
+  /** Asked at `open`, once the walk is done. SEAT (sprint 15G): not read yet. */
+  readonly indexed?: () => IndexedFiles;
+}
 
 const TS_FILE = /\.(?:ts|tsx|mts|cts)$/;
 const DECLARATION_FILE = /\.d\.(?:ts|mts|cts)$/;
