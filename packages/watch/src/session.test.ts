@@ -2143,6 +2143,10 @@ describe('createWatchSession: a file the sink read at another revision (INV-22, 
     h.emit(['changed', 'a.ts']);
     await h.wait();
     expect(await twoWindows(h)).toEqual([save]);
+    // The sink has nothing of it to delete.
+    h.session.rescan();
+    await h.wait(0);
+    expect(h.sink.delivered).toEqual([save]);
   });
 
   it('its window has the events that came too: one batch, the file in it once', async () => {
@@ -2152,6 +2156,25 @@ describe('createWatchSession: a file the sink read at another revision (INV-22, 
     h.emit(['changed', 'a.ts'], ['created', 'b.ts']);
     const changes = [file('changed', 'a.ts', 'v4', 100), file('created', 'b.ts', 'b', 100)];
     expect(await twoWindows(h)).toEqual([save, live(2, changes, 100, 200)]);
+  });
+
+  it('a window closed before the answer came looks at it first, and its own then finds it settled', async () => {
+    const h = await start({}, { disk: { 'a.ts': 'v1' } });
+    const gate = deferred();
+    h.sink.plan.push(gate);
+    readsOnce(h, 'a.ts', 'v3');
+    h.disk.write('a.ts', 'v2');
+    h.emit(['changed', 'a.ts']);
+    await h.wait();
+    h.disk.write('b.ts', 'b');
+    h.emit(['created', 'b.ts']);
+    await h.wait();
+    gate.resolve(undefined);
+    const both = [
+      expect.objectContaining({ kind: 'changed', path: 'a.ts', revision_id: 'sha-v2' }),
+      expect.objectContaining({ kind: 'created', path: 'b.ts', revision_id: 'sha-b' }),
+    ];
+    expect((await twoWindows(h)).map((b) => b.changes)).toEqual([save.changes, both]);
   });
 
   it('a rescan that runs first delivers it, and the window then finds it settled', async () => {

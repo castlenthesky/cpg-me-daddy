@@ -306,6 +306,22 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     events
       .slice(since)
       .some((e) => e.kind === 'warning' && e.message.startsWith('cascade drain failed'));
+  /**
+   * Waits for the drain of a save since `before` to leave no file stale and, after a lost save, for the watch to
+   * say that it recovered, so that no rescan meets the next save; for neither when the drain halts.
+   */
+  const quiet = async (before: number): Promise<void> => {
+    await until(async () => isHalted(before) || (await isSettled()), 'the drain');
+    const hasRecovered = (): boolean =>
+      events
+        .slice(lostAt)
+        .some((e) => e.kind === 'warning' && e.message.startsWith('the store takes writes again'));
+    if (lostAt !== undefined) {
+      await until(() => isHalted(before) || hasRecovered(), 'the recovery');
+      if (hasRecovered()) lostAt = undefined;
+      await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
+    }
+  };
   const deliver = async (files: readonly Saved[]): Promise<void> => {
     for (const { path, text } of files) {
       // oxlint-disable-next-line no-await-in-loop -- in order: the .d.ts, which no batch names, is first
@@ -344,6 +360,8 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     losing = undefined;
     const wasLost = isLost();
     if (wasLost) lostAt = events.length;
+    // Written after all, it was a save as any other.
+    else await quiet(before);
     const views = await follow();
     if (!wasLost) return [false, views];
     store.lost += 1;
@@ -372,9 +390,8 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
   };
   /**
    * Writes the files, fires their events, and waits for each to be delivered as written (a rescan the watch
-   * asked for may deliver it before its event does), then for the drain to leave no file stale and, after a
-   * lost save, for the watch to say that it recovered, so that no rescan meets the next save; no picture when
-   * the drain halts. With it, what the hosts then have wrong.
+   * asked for may deliver it before its event does), then for the watch to be quiet; no picture when the drain
+   * halts. With it, what the hosts then have wrong.
    */
   const save = async (
     files: readonly Saved[],
@@ -385,16 +402,7 @@ async function watching(root: string, cascadeBudgetMs: number, isFalkor: boolean
     current = new Set(files.map(({ path }) => path));
     await deliver(files);
     await until(() => files.every((file) => isDelivered(file, before)), 'the batch');
-    await until(async () => isHalted(before) || (await isSettled()), 'the drain');
-    const hasRecovered = (): boolean =>
-      events
-        .slice(lostAt)
-        .some((e) => e.kind === 'warning' && e.message.startsWith('the store takes writes again'));
-    if (lostAt !== undefined) {
-      await until(() => isHalted(before) || hasRecovered(), 'the recovery');
-      if (hasRecovered()) lostAt = undefined;
-      await until(async () => isHalted(before) || (await isSettled()), "the recovery's drain");
-    }
+    await quiet(before);
     const views = await follow();
     if (isHalted(before)) return [undefined, store.repliesLost > unanswered ? [] : views];
     const graph = await followed.readAll();

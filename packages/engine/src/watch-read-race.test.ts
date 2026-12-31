@@ -96,11 +96,16 @@ async function treeIn(tree: Tree): Promise<string> {
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-/** Waits for `cond`, but no longer than it could take: what the graph then holds is for the caller to judge. */
-async function settles(cond: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 3000;
+/** Longer than every wait of a test together. */
+vi.setConfig({ testTimeout: 60_000 });
+async function until(cond: () => boolean | Promise<boolean>, what: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
   // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
-  while (!(await cond()) && Date.now() < deadline) await pause(2);
+  while (!(await cond())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    // oxlint-disable-next-line no-await-in-loop -- polling the real event loop
+    await pause(2);
+  }
 }
 
 async function freshIndex(root: string): Promise<string[]> {
@@ -217,7 +222,7 @@ async function watching(
     controller.abort();
     await done;
   });
-  await settles(() => events.some((e) => e.kind === 'ready'));
+  await until(() => events.some((e) => e.kind === 'ready'), 'ready');
   const host = await openHost(engine, session, { root }, events);
   const from = events.length;
   const batches = () =>
@@ -233,6 +238,14 @@ async function watching(
     rescan: (): void => rescans[0]?.(),
     /** The batches delivered, a cascade's apart. */
     batches: (): number => batches().length,
+    /** The batch, and the one the watch brings by itself. */
+    takesUp: (): Promise<void> =>
+      until(() => batches().length >= 2, 'the watch to take the file up again by itself'),
+    /** Whether a batch names `path` at the revision of `text`. */
+    hasBrought: (path: string, text: string): boolean =>
+      batches().some((b) =>
+        b.changes.some((c) => c.path === path && c.revision_id === sha256(text)),
+      ),
     /** The place of the first batch that names `path`; -1: none does. */
     placeOf: (path: string): number =>
       batches().findIndex((b) => b.changes.some((c) => c.path === path)),
@@ -242,7 +255,7 @@ async function watching(
     problems: async (): Promise<string[]> => {
       const isStale = async (): Promise<boolean> =>
         (await memory.readAll()).nodes.some((n) => n.data?.['status'] === 'stale');
-      await settles(async () => !(await isStale()));
+      await until(async () => !(await isStale()), 'the drain');
       await pause(3);
       const { checks } = await engine.verify(session, { root }, null);
       return [
@@ -290,6 +303,13 @@ const LOGS_NOT = LOGS.replace('log', 'other');
 const AMBIENT: Tree = {
   'aug.d.ts': 'export {};\n',
   'r.ts': 'export function f() {\n  console.log();\n}\n',
+};
+/** A configuration by its text, and a TypeScript file by its name. */
+const asCode = (file: string): string => `${alias(file).trim()};\n`;
+const CODE_BASED: Tree = {
+  ...ALIASED,
+  'base.ts': alias('none'),
+  'tsconfig.json': '{"extends":"./base.ts"}\n',
 };
 const BASED: Tree = { ...ALIASED, 'base.json': alias('p'), 'tsconfig.json': '{}\n' };
 
@@ -339,7 +359,7 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
     const race = raceOn(root, path, [{ read, left }]);
     await watch.save(path, saved);
     // The save's, and the one the watch brings by itself.
-    await settles(() => watch.batches() >= 2);
+    await watch.takesUp();
     expect(race.isOver()).toBe(true);
     await expect(watch.problems()).resolves.toEqual([]);
   });
@@ -354,7 +374,7 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
       { read: TWO, left: ONE },
     ]);
     await watch.save('x.ts', ONE);
-    await settles(() => watch.batches() >= 2);
+    await watch.takesUp();
     expect(race.isOver()).toBe(true);
     await expect(watch.problems()).resolves.toEqual([]);
   });
@@ -365,7 +385,7 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
     await put(root, 'x.ts', ONE);
     const race = raceOn(root, 'x.ts', [{ read: TWO, left: ONE }]);
     watch.rescan();
-    await settles(() => watch.batches() >= 2);
+    await watch.takesUp();
     expect(race.isOver()).toBe(true);
     await expect(watch.problems()).resolves.toEqual([]);
   });
@@ -375,28 +395,50 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
     const watch = await watching(root);
     const race = raceOn(root, 'base.json', [{ read: alias('q'), left: alias('p') }]);
     await watch.save('tsconfig.json', '{"extends":"./base.json"}\n');
-    await settles(() => watch.batches() >= 2);
+    await watch.takesUp();
     expect(race.isOver()).toBe(true);
     await expect(watch.problems()).resolves.toEqual([]);
   });
 
-  it('one read twice for one batch, as code and as an extends target, the second time as another text', async () => {
-    // A configuration by its text, and a TypeScript file by its name.
-    const asCode = (file: string): string => `${alias(file).trim()};\n`;
-    const root = await treeIn({
-      ...ALIASED,
-      'base.ts': alias('none'),
-      'tsconfig.json': '{"extends":"./base.ts"}\n',
-    });
+  // As code first, then as an extends target.
+  it.each([
+    ['the second time', [alias('p'), asCode('q')]],
+    ['the first time', [asCode('q'), alias('p')]],
+  ])('one read twice for one batch, %s as another text', async (_, texts) => {
+    const root = await treeIn(CODE_BASED);
     const watch = await watching(root);
-    const race = raceOn(root, 'base.ts', [
-      { read: alias('p'), left: alias('p') },
-      { read: asCode('q'), left: alias('p') },
-    ]);
+    const race = raceOn(
+      root,
+      'base.ts',
+      texts.map((read) => ({ read, left: alias('p') })),
+    );
     await watch.save('base.ts', alias('p'));
-    await settles(() => watch.batches() >= 2);
+    await watch.takesUp();
     expect(race.isOver()).toBe(true);
     await expect(watch.problems()).resolves.toEqual([]);
+  });
+
+  it('a file it depends on, saved before the watch takes it up: no batch is written over the other text', async () => {
+    const root = await treeIn(CODE);
+    const watch = await watching(root);
+    const saved = `${CODE['y.ts'] ?? ''}\n`;
+    let isOver = false;
+    races.set(root, async (path, read) => {
+      if (path !== 'y.ts' || isOver) return read();
+      isOver = true;
+      await put(root, 'y.ts', '// nothing\n');
+      const bytes = await read();
+      await put(root, 'y.ts', saved);
+      // y.ts reads x.ts. The window of 5 ms this save opens closes while the batch is at work.
+      await watch.save('x.ts', ONE);
+      await pause(20);
+      return bytes;
+    });
+    await watch.save('y.ts', saved);
+    await until(() => watch.placeOf('x.ts') >= 0, "the other file's batch");
+    await watch.takesUp();
+    await expect(watch.problems()).resolves.toEqual([]);
+    expect(watch.warnings()).toEqual([]);
   });
 
   it('a file read as it was delivered is not taken up again, though an attempt before read another text', async () => {
@@ -409,7 +451,7 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
       { read: ONE, left: ONE },
     ]);
     await watch.save('x.ts', ONE);
-    await settles(() => watch.batches() >= 1);
+    await until(() => watch.batches() >= 1, 'the batch');
     // Many windows of 5 ms.
     await pause(100);
     expect(race.isOver()).toBe(true);
@@ -422,26 +464,26 @@ describe('a file that changes as the engine reads it (loop 15 decision 711)', ()
     const root = await treeIn({ ...CODE, 'z.ts': F });
     const watch = await watching(root);
     let reads = 0;
+    let last = ONE;
     races.set(root, async (path, read) => {
       if (path !== 'x.ts') return read();
       reads += 1;
       await put(root, 'x.ts', `${ONE}// ${String(reads)}\n`);
       const bytes = await read();
-      await put(root, 'x.ts', `${ONE}// after ${String(reads)}\n`);
+      last = `${ONE}// after ${String(reads)}\n`;
+      await put(root, 'x.ts', last);
       return bytes;
     });
     await watch.save('x.ts', ONE);
-    await settles(() => reads >= 5);
-    expect(reads).toBeGreaterThanOrEqual(5);
+    await until(() => reads >= 5, 'five reads');
     const at = await watch.save('z.ts', ONE);
-    await settles(() => watch.placeOf('z.ts') >= 0);
+    await until(() => watch.placeOf('z.ts') >= 0, "the other file's batch");
     races.delete(root);
     // It waits for the batch at work, no longer: the next one has it.
     expect(watch.placeOf('z.ts')).toBeGreaterThanOrEqual(at);
     expect(watch.placeOf('z.ts')).toBeLessThanOrEqual(at + 1);
-    const ended = watch.batches();
-    await settles(() => watch.batches() > ended);
-    await pause(50);
+    // A read that was still raced leaves another last text, so this one's was not.
+    await until(() => watch.hasBrought('x.ts', last), 'the last text');
     await expect(watch.problems()).resolves.toEqual([]);
   });
 });
@@ -462,6 +504,14 @@ describe('an extends target that changes between the walk and its read (loop 15 
       await expect(watch.problems()).resolves.toEqual([]);
     },
   );
+
+  it('one that is a code file too, another text from then on: the watch brings its facts up to it', async () => {
+    const root = await treeIn({ ...CODE_BASED, 'base.ts': alias('p') });
+    const race = raceOn(root, 'base.ts', [{ read: asCode('q'), left: asCode('q') }]);
+    const watch = await watching(root);
+    expect(race.isOver()).toBe(true);
+    await expect(watch.problems()).resolves.toEqual([]);
+  });
 
   it('an index gives its FILE the revision of the text its links come from', async () => {
     const root = await treeIn(tree);
