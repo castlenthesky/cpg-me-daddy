@@ -239,8 +239,23 @@ export function basesToCut(
     let shown = orderWith('shown', count);
     const isSure = (): boolean => {
       if (!shown.list.every((one, i) => python.list[i] === one)) return false;
-      // What is open for ty as well shows nothing; with a base after it that is not, it would.
-      if (shown.isOpen) return bases.slice(count).every((base) => !base.python.isOpen);
+      // ty may know what a call gives, though nothing here does. So every other base has to be known, those
+      // before it with all they lead to, and at most one follows, which leads nowhere.
+      if (shown.isOpen) {
+        const before = bases.slice(0, count - 1).map((base) => base.python);
+        const [next, ...others] = bases.slice(count);
+        return (
+          before.every(
+            (base) => !base.isOpen && base.list.every((one) => shown.list.includes(one)),
+          ) &&
+          others.length === 0 &&
+          (next === undefined ||
+            (!next.python.isOpen &&
+              !next.python.hasOutside &&
+              next.python.list.length < 2 &&
+              !shown.list.includes(next.own ?? '')))
+        );
+      }
       return !(shown.hasOutside && python.rest.has(OUTSIDE));
     };
     while (python.isOpen && count > 0 && !isSure()) {
