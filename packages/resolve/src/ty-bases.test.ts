@@ -237,6 +237,16 @@ describe('basesToCut: which bases the second look leaves out', () => {
       { O: [0], B: [0, 1], C: [1], D: [0, 1, 2], E: [0, 1, 2] },
     ],
     [
+      'a base whose next class waits for a later base: C, K, I, H, Low, U, then Late',
+      'Late(); Low(); K(Low, U, Late); I(Late); H(Low); C(K, I, H)',
+      { K: [1, 2], C: [0, 1, 2] },
+    ],
+    [
+      'one of two classes, one of them open: C, I, Late, Two or C, I, One, U, Late',
+      'Late(); I(Late); One(U, Late); Two(); C(I, Either)',
+      { One: [0, 1], C: [0, 1] },
+    ],
+    [
       'a class of the library before one of the workspace: A, Err, U, Lib, Late when U is a Lib',
       'Late(); Err(Lib, Late); A(Err, U)',
       { A: [0, 1] },
@@ -343,6 +353,17 @@ describe('basesToCut: which bases the second look leaves out', () => {
     expect(cutsOf(source, { X: { isUnknown: false, places: [classOnRow(0)] } })).toEqual({
       U: [0],
     });
+  });
+
+  it('a class above a damaged one may lead to what a base before it does: C, I, K, Broken, then Late', () => {
+    const source = 'Late(); I(Late); Broken(); K(Broken); O(U); C(I, K)';
+    expect(cutsOf([`m.py: ${source}`], { U: UNKNOWN }, ['Broken'])).toEqual({ O: [0], C: [0, 1] });
+  });
+
+  it('a class that is written nowhere may lead to what a base before it does: A, Mixin, X, then Late', () => {
+    const source = ['m.py: Late(); Mixin(Late); O(U); A(Mixin, X)'];
+    const given = { U: UNKNOWN, X: { isUnknown: false, places: [] } };
+    expect(cutsOf(source, given)).toEqual({ O: [0], A: [0, 1] });
   });
 
   it('a class whose statement is damaged may have any base', () => {

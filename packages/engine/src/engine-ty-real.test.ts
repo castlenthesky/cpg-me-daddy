@@ -794,7 +794,57 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ],
           ['unresolved'],
         ],
+        [
+          'a class of a file that is not indexed: it may be a Late, and set `late` itself',
+          [
+            'from .gone import Gone',
+            'class Mixin(Late): pass',
+            'class A(Mixin, Gone):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'the same, through its module',
+          [
+            'from . import gone',
+            'class Mixin(Late): pass',
+            'class A(Mixin, gone.Gone):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved'],
+        ],
         // And what stays known.
+        [
+          'the same with a module that is not installed, which knows no Late',
+          [
+            'import absent',
+            'class Mixin(Late): pass',
+            'class A(Mixin, absent.Gone):',
+            '    def two(self): self.late.go()',
+          ],
+          [GO],
+        ],
+        [
+          'a class with a library base, before one the library says nothing of',
+          [
+            'class Err(Late, ValueError): pass',
+            'class A(Err, Any):',
+            '    def two(self): self.late.go()',
+          ],
+          [GO],
+        ],
+        [
+          'a `__getattr__` of a class with no unknown base',
+          [
+            'class Known:',
+            '    def __getattr__(self, name) -> Part: return Part()',
+            'class A(Unres):',
+            '    def __init__(self): self.known = Known()',
+            '    def two(self): self.known.other.go()',
+          ],
+          [GO],
+        ],
         [
           'an operator the class has itself',
           [
@@ -817,6 +867,17 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           [GO],
         ],
         [
+          'an item of a class that has both `__getitem__` and `__iter__`',
+          [
+            'class A(Unres):',
+            '    def __iter__(self) -> Iterator[Part]: yield Part()',
+            '    def __getitem__(self, i: int) -> Part: return Part()',
+            'def f(a: A):',
+            '    a[0].go()',
+          ],
+          [GO],
+        ],
+        [
           'a class listed again after the one that leads to it: E, D, Base, Unres',
           [
             'class Base(Unres):',
@@ -829,6 +890,35 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         ],
       ])('%s', async (_, rows, expected) => {
         expect(await goesIn(rows)).toEqual(expected);
+      });
+
+      it('a `__getattr__` that a base in another file declares', async () => {
+        const got = await goesIn(
+          ['from base import Base', 'class A(Base, Unres):', '    def two(self): self.other.go()'],
+          {
+            'base.py':
+              'class Part:\n    def go(self): return 1\nclass Base:\n    def __getattr__(self, name) -> Part: return Part()\n',
+          },
+        );
+        expect(got).toEqual(['unresolved']);
+      });
+
+      // cpg knows which `Fake` it is, and ty would take another: it may be a Late, and set `late` itself.
+      it('a base whose import is hidden from ty', async () => {
+        const late =
+          'class Part:\n    def go(self): return 1\nclass Late:\n    def __init__(self): self.late = Part()\nclass Mixin(Late): pass\n';
+        const { calls } = await indexed({
+          ...TWO,
+          'p-b/bb/late.py': late,
+          [USE]: [
+            'from samples.fake import Fake',
+            'from bb.late import Mixin',
+            'class A(Mixin, Fake):',
+            '    def two(self): self.late.go()',
+            '',
+          ].join('\n'),
+        });
+        expect(calls(USE)).toEqual(['4 go unresolved']);
       });
 
       it('an unknown base two modules up', async () => {
