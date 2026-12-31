@@ -211,7 +211,7 @@ function parametersOf({ code, imports, lines }: Source): readonly RefSite[] {
 }
 
 /** `T`, or `A as T`, of an import. */
-const IMPORTED = /^[\p{ID_Continue}]+(?:[\s\\]+as[\s\\]+[\p{ID_Continue}]+)?/u;
+const IMPORTED = /^[\p{ID_Continue}]+(?:\s+as\s+[\p{ID_Continue}]+)?/u;
 const TAKES_PARAMETERS = /\b(?:Generic|Protocol)[ \t]*\[/;
 
 /** The imports of `file` that give a parameter of `Generic[..]` or `Protocol[..]`, from outside `typing`. */
@@ -236,7 +236,7 @@ function parameters(source: Source, isUnknown: (site: string) => boolean): Edit[
     const past = at + named.length;
     const end = span[0] + code.slice(...span).trimEnd().length;
     return [
-      put([past - local.length, past], UNBOUND.repeat(local.length)),
+      put([past - local.length, past], UNBOUND),
       put(
         [end, end],
         `;from typing import TypeVar as ${variable};${local}=${variable}("${local}")`,
