@@ -20,12 +20,23 @@ export interface ServerPort {
   on(event: 'message', listener: (message: ToWorker) => void): unknown;
 }
 
+/** What the worker's search for ty takes from the extension host, and tells it (sprint 15D). */
+export interface TyHost {
+  /** `create.tyFailed`. */
+  readonly failed: string | undefined;
+  /** Posts `say`. */
+  readonly say: (line: string) => void;
+  /** Posts `ty-failed`. */
+  readonly onFailed: (why: string) => void;
+}
+
 /**
  * Serves one engine on `port`.
- * - `create`: `create(config, backend)` makes the engine, once. When it throws, every later call is
+ * - `create`: `create(config, backend, ty)` makes the engine, once. When it throws, every later call is
  *   `failed` with what it threw. `backend` is the watch backend proxy below; its `capabilities` are
  *   `create.watch`.
- * - `connect`: `engine.connect(target, { readOnly })`; `connected` with the session's target, and the
+ * - `connect`: `engine.connect(target, { readOnly, rebuild })`, `rebuild` only when true; `connected` with
+ *   the session's target, and the
  *   session is kept under the call's id.
  * - `watch`: `engine.watch({ config, session, rescan? }, onEvent, signal)` on the session named, with a
  *   signal of its own that `abort` for this call aborts. Each event is posted as `event`, in order;
@@ -54,7 +65,7 @@ export interface ServerPort {
  */
 export function serveEngine(
   port: ServerPort,
-  create: (config: EngineConfig, backend: WatchBackend) => HostEngine,
+  create: (config: EngineConfig, backend: WatchBackend, ty: TyHost) => HostEngine,
 ): void {
   const post = (message: FromWorker): void => {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- MessagePort.postMessage takes no targetOrigin (Window's does).
@@ -139,7 +150,11 @@ export function serveEngine(
       case 'create':
         if (engine !== undefined) return;
         try {
-          const made = create(message.config, makeBackend(message.watch));
+          const made = create(message.config, makeBackend(message.watch), {
+            failed: message.tyFailed,
+            say: (line) => post({ type: 'say', line }),
+            onFailed: (why) => post({ type: 'ty-failed', why }),
+          });
           engine = () => made;
         } catch (thrown: unknown) {
           engine = () => {
@@ -149,7 +164,9 @@ export function serveEngine(
         return;
       case 'connect':
         void run(message.id, async (current) => {
-          const session = await current.connect(message.target, { readOnly: message.readOnly });
+          const { readOnly, rebuild = false } = message;
+          const opts = { readOnly, ...(rebuild ? { rebuild } : {}) };
+          const session = await current.connect(message.target, opts);
           sessions.set(message.id, session);
           return { type: 'connected', id: message.id, target: session.target };
         });

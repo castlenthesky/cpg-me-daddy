@@ -304,11 +304,22 @@ describe('SYMBOL indirection invariants (D5)', () => {
       'created_at',
       'tiers',
       'write_seq',
+      'unfinished',
     ]);
     expect(metaData?.properties.find((p) => p.name === 'tiers')).toMatchObject({
       type: 'string[]',
       cardinality: 'list',
       golden: 'include',
+      owner: 'code',
+    });
+  });
+
+  // Sprint 15D: a graph is marked from its creation until an index has written all of it. Optional: a
+  // graph written before has no mark and is whole, so the schema version stands.
+  test('META_DATA carries unfinished: an optional bool, owned by the code', () => {
+    expect(nodeSpec('META_DATA')?.properties.find((p) => p.name === 'unfinished')).toMatchObject({
+      type: 'bool',
+      cardinality: 'zeroOrOne',
       owner: 'code',
     });
   });

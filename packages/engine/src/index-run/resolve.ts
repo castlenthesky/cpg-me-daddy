@@ -47,12 +47,12 @@ const pythonFiles = (files: readonly ExtractedFile[]): PythonFiles =>
   new Map(files.flatMap((file) => (/\.pyi?$/.test(file.path) ? [[file.path, file] as const] : [])));
 
 /** `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). */
-function withTy(
+async function withTy(
   deps: IndexDeps,
   ctx: IndexContext,
   base: CreateLinks,
   files: readonly ExtractedFile[],
-): CreateLinks {
+): Promise<CreateLinks> {
   const { root, resolve } = ctx.req.config;
   const other = resolve?.python?.basedpyright ?? 'off';
   if (other !== 'off') {
@@ -60,7 +60,10 @@ function withTy(
       `resolve.python.checker is fill and resolve.python.basedpyright is ${other}: ty runs, basedpyright does not`,
     );
   }
-  const location = deps.locateTy();
+  const location = await deps.locateTy({
+    signal: ctx.signal,
+    download: ctx.req.download !== false,
+  });
   if (location.kind === 'unavailable') {
     deps.recordChecker('python', { state: 'unavailable', reason: location.reason, name: 'ty' });
     ctx.warnings.push(
@@ -68,11 +71,14 @@ function withTy(
     );
     return base;
   }
-  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty' });
+  const { command, how, note } = location;
+  if (note !== undefined) ctx.warnings.push(note);
+  const at = how === undefined ? {} : { at: `${command} (${how})` };
+  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty', ...at });
   return (options) => {
     const { extraPaths, misread } = tySearch(root, options, pythonImports(files));
     const link = deps.createTy({
-      command: location.command,
+      command,
       host: deps.processHost,
       budget: budgetOf(ctx),
       outsideExternal: true,
@@ -89,12 +95,12 @@ function withTy(
  * Since basedpyright is on by default (owner decision 2026-12-22), it is looked for only when the
  * pass extracted a `.py` or `.pyi` file: a workspace with no Python neither starts it nor warns.
  */
-function withPythonChecker(
+async function withPythonChecker(
   deps: IndexDeps,
   ctx: IndexContext,
   base: CreateLinks,
   extractedFiles: readonly ExtractedFile[],
-): CreateLinks {
+): Promise<CreateLinks> {
   const { resolve } = ctx.req.config;
   const checkerSwitch = resolve?.python?.basedpyright;
   const isTy = resolve?.python?.checker === 'fill';
@@ -168,7 +174,7 @@ export async function resolveFiles(
     deps,
     ctx,
     ts,
-    withPythonChecker(deps, ctx, deps.createLinks, extractedFiles),
+    await withPythonChecker(deps, ctx, deps.createLinks, extractedFiles),
   );
   const pass = await runResolvePass(extractedFiles, {
     rootPath: config.root,

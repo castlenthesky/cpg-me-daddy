@@ -1356,6 +1356,21 @@ describe('plan(merge-singleton)', () => {
     expect(stmt.params).toEqual({ metadata: { schema_version: 3, overlays: ['x'] } });
   });
 
+  // Sprint 15D: it never creates the singleton, and says whether it found it.
+  it('with createdAt: one MATCH on it in the place of the MERGE, which returns a row', () => {
+    const stmt = only({
+      kind: 'merge-singleton',
+      metadata: { unfinished: false },
+      createdAt: "t' OR 1",
+    });
+    expect(stmt.cypher).toMatch(
+      /^MATCH \(m:META_DATA \{created_at: \$createdAt\}\) SET .* RETURN /,
+    );
+    expect(stmt.cypher).not.toContain('MERGE');
+    expect(occurrences(stmt.cypher, 'm.write_seq = coalesce(m.write_seq, 0) + 1')).toBe(1);
+    expect(stmt.params).toEqual({ metadata: { unfinished: false }, createdAt: "t' OR 1" });
+  });
+
   it('a write_seq key is WRITE_SHAPE_VIOLATION, whatever its value: no caller sets or rewinds the counter (INV-28)', () => {
     for (const value of [0, -1, 7, null, 'x']) {
       const op: WriteOp = { kind: 'merge-singleton', metadata: { overlays: [], write_seq: value } };

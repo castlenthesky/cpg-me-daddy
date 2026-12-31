@@ -18,6 +18,7 @@ import {
   type WriteOp,
 } from '@cpg/store';
 import { afterEach, describe, expect, it } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { createEngine, type EngineConfig, type EngineDeps } from './engine';
 import {
   EngineError,
@@ -58,6 +59,7 @@ interface FakeRead {
 function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) {
   const opens: { config: CpgStoreConfig; options: OpenCpgStoreOptions }[] = [];
   const reads: { cypher: string; timeoutMs: number | undefined; params: unknown }[] = [];
+  const marks: { cypher: string; timeoutMs: number | undefined }[] = [];
   const openFalkor = (config: CpgStoreConfig, options: OpenCpgStoreOptions) => {
     opens.push({ config, options });
     log.push(`falkor.open readOnly=${String(options.readOnly)}`);
@@ -69,11 +71,14 @@ function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) 
       // A generic method faked over fixed rows: the cast is the fake's, never the engine's.
       // oxlint-disable-next-line typescript/no-unnecessary-type-parameters
       async read<T>(cypher: string, params?: unknown, timeoutMs?: number) {
-        reads.push({ cypher, timeoutMs, params });
-        if (read.error !== undefined) throw read.error;
+        // The engine's own look at whether the graph is whole (sprint 15D) is no caller's read.
+        const mark = cypher.includes('m.unfinished');
+        if (mark) marks.push({ cypher, timeoutMs });
+        else reads.push({ cypher, timeoutMs, params });
+        if (!mark && read.error !== undefined) throw read.error;
         return {
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-          data: (read.rows ?? []) as readonly T[],
+          data: (mark ? [{ created_at: 't' }] : (read.rows ?? [])) as readonly T[],
           wallMs: read.wallMs ?? 1.5,
           serverMs: 1,
           meta: [],
@@ -90,7 +95,7 @@ function fakeFalkor(log: string[], read: FakeRead = {}, schemaVersion?: number) 
     };
     return backing.open().then(() => opened);
   };
-  return { openFalkor, opens, reads };
+  return { openFalkor, opens, reads, marks };
 }
 
 /** A MemoryStore sink that records its writes, opens and closes as `<id>.<call>`. */
@@ -409,7 +414,7 @@ describe('index under consumers.store falkor', () => {
         store: {
           ...durable,
           graphName: config.graph,
-          read: () => Promise.reject(new Error('read not expected')),
+          read: wholeRead,
           schemaVersion: () => Promise.resolve(undefined),
         },
         bootstrapReport: undefined,

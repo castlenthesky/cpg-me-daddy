@@ -710,10 +710,18 @@ describe('query_cypher: errors are envelopes, never empty results', () => {
     message: 'lost FalkorDB at 127.0.0.1:6385: closed',
   });
 
+  const notWhole = new EngineError({
+    kind: 'engine-rejected',
+    message: 'the graph at 127.0.0.1:6385/g is not whole',
+    notWhole: true,
+  });
+
   it.each([
     ['engine-timeout', timeout, 'query-timeout', timeout.message],
     ['engine-rejected', rejected, 'query-rejected', rejected.message],
     ['engine-unavailable', unavailable, 'read-failed', unavailable.message],
+    // Sprint 15D: the graph was refused, not the query.
+    ['a graph that is not whole', notWhole, 'read-failed', notWhole.message],
     ['a plain Error', new Error('boom'), 'read-failed', 'boom'],
     ['a non-Error', 'just a string', 'read-failed', 'just a string'],
   ] as const)('the query rejecting with %s: %s', async (_name, error, code, message) => {

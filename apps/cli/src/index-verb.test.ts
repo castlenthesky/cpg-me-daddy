@@ -91,7 +91,12 @@ const REPORT: IndexReport = {
 function fakeEngine(report: IndexReport = REPORT) {
   const requests: IndexRequest[] = [];
   const signals: AbortSignal[] = [];
-  const opened: { target: StoreTarget; readOnly: boolean; session: EngineSession }[] = [];
+  const opened: {
+    target: StoreTarget;
+    readOnly: boolean;
+    opts: Parameters<CpgEngine['connect']>[1];
+    session: EngineSession;
+  }[] = [];
   const log: string[] = [];
   let connects = 0;
   const engine: CpgEngine = {
@@ -103,7 +108,7 @@ function fakeEngine(report: IndexReport = REPORT) {
         target,
         close: () => Promise.resolve(void log.push('close')),
       };
-      opened.push({ target, readOnly: opts.readOnly, session });
+      opened.push({ target, readOnly: opts.readOnly, opts, session });
       return Promise.resolve(session);
     },
     index: (req, onProgress, signal) => {
@@ -669,6 +674,8 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(f.requests).toHaveLength(1);
     expect(f.requests[0]?.session).toBe(f.opened[0]?.session);
     expect(f.requests[0]?.resumeFrom).toBeNull();
+    // Sprint 15D: an index may download the tool it lacks.
+    expect(f.requests[0]?.download).not.toBe(false);
     expect(configs).toEqual([{ version: '9.8.7', consumers: HEADLESS, tiers: { cfg: true } }]);
   });
 
@@ -826,6 +833,110 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
     expect(r.code).toBe(EXIT.FAILED);
     expect(r.stderr.join('\n')).toContain('127.0.0.1:6382/cpg');
     expect(f.requests).toEqual([]);
+  });
+});
+
+// Loop 15 decision 712 (sprint 15D): --rebuild did nothing and said nothing. Its text is "drop and recreate
+// the graph key".
+describe('cpg index --rebuild', () => {
+  it('with the falkor store: the write session is asked to rebuild, once, and stderr says what was dropped', async () => {
+    const f = fakeEngine({ ...REPORT, dryRun: false });
+    const argv = ['index', '--rebuild', '--store', 'falkor', '--port', '7000', '--graph', 'g', W];
+    const r = await cli(argv, f.engine);
+    expect(r.code).toBe(EXIT.OK);
+    expect(f.log).toEqual(['connect', 'index', 'close']);
+    expect(f.opened.map(({ opts }) => opts)).toEqual([{ readOnly: false, rebuild: true }]);
+    expect(r.stderr.filter((line) => line.includes('recreated'))).toEqual([DROPPED]);
+    expect(r.stdout.join('\n')).not.toContain('recreated');
+  });
+
+  // The old graph is gone however the index ends, so the user is told before it begins.
+  const DROPPED = 'cpg: dropped and recreated the graph g at 127.0.0.1:7000';
+  const argv = ['index', '--rebuild', '--store', 'falkor', '--port', '7000', '--graph', 'g', W];
+  it.each<[string, Partial<CpgEngine>, number, string[]]>([
+    [
+      'fails',
+      {
+        index: () =>
+          Promise.reject(new EngineError({ kind: 'engine-rejected', message: 'disk full' })),
+      },
+      EXIT.FAILED,
+      [DROPPED],
+    ],
+    [
+      'is interrupted',
+      { index: () => Promise.resolve({ ...REPORT, interrupted: true }) },
+      EXIT.INTERRUPTED,
+      [DROPPED],
+    ],
+    [
+      'never begins, for the server is down',
+      {
+        connect: () =>
+          Promise.reject(
+            new EngineError({
+              kind: 'engine-unavailable',
+              endpoint: '127.0.0.1:7000',
+              message: 'cannot reach FalkorDB',
+            }),
+          ),
+      },
+      EXIT.FAILED,
+      [],
+    ],
+  ])('an index that %s: stderr says of the drop what is true', async (_how, over, code, told) => {
+    const r = await cli(argv, { ...fakeEngine().engine, ...over });
+    expect(r.code).toBe(code);
+    expect(r.stderr.filter((line) => line.includes('recreated'))).toEqual(told);
+  });
+
+  it('the falkor store of a config file will do', async () => {
+    const root = await workspace('version: 1\nconsumers: { store: falkor }\n');
+    const f = fakeEngine();
+    expect((await cli(['index', '--rebuild', root], f.engine)).code).toBe(EXIT.OK);
+    expect(f.opened.map(({ opts }) => opts.rebuild)).toEqual([true]);
+  });
+
+  it('without the flag nothing is rebuilt and nothing is said of it', async () => {
+    const f = fakeEngine();
+    const r = await cli(['index', '--store', 'falkor', W], f.engine);
+    expect(f.opened.map(({ opts }) => opts)).toEqual([{ readOnly: false }]);
+    expect(r.stderr.join('\n')).not.toContain('recreated');
+  });
+
+  it('with the memory store: exit 2 before any engine, says why and what to do', async () => {
+    const f = fakeEngine();
+    const configs: EngineConfig[] = [];
+    const r = await cli(['index', '--rebuild', W], f.engine, { configs });
+    expect(r.code).toBe(2);
+    expect([configs, f.log]).toEqual([[], []]);
+    const said = r.stderr.join('\n');
+    for (const part of ['--rebuild', '"memory"', '--store falkor']) expect(said).toContain(part);
+  });
+
+  it.each([['memory'], ['falkor']])(
+    'with --dry-run and the %s store: exit 2, and nothing is dropped',
+    async (store) => {
+      const f = fakeEngine();
+      const r = await cli(['index', '--rebuild', '--dry-run', '--store', store, W], f.engine);
+      expect(r.code).toBe(2);
+      expect(f.log).toEqual([]);
+      expect(r.stderr.join('\n')).toContain('--dry-run');
+    },
+  );
+
+  it('a root that is no directory drops nothing', async () => {
+    const f = fakeEngine();
+    const r = await cli(['index', '--rebuild', '--store', 'falkor', '/nowhere/at/all'], f.engine);
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(f.log).toEqual([]);
+  });
+
+  it('--help says which store it is for', async () => {
+    const r = await cli(['index', '--help'], fakeEngine().engine);
+    const line = r.stdout.join('\n').match(/--rebuild.*/)?.[0];
+    expect(line).toContain('drop and recreate the graph key');
+    expect(line).toContain('falkor');
   });
 });
 

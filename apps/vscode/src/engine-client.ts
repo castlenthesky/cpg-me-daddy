@@ -44,6 +44,10 @@ export interface WorkerEngineOptions {
   readonly entry: string;
   /** The watch backend the worker's engine watches through, on this thread (decision 179). */
   readonly backend: WatchBackend;
+  /** Takes each line the worker has for the log (its `say`). */
+  readonly say: (line: string) => void;
+  /** Shared by every engine of this host: why the download of ty failed (`ty-failed`), once it did. */
+  readonly ty: { failed?: string };
 }
 
 const WORKER_STOPPED = 'the engine worker was stopped';
@@ -61,6 +65,8 @@ interface PendingCall {
  * backend.capabilities }`. Ids count up from 1 per engine. `execArgv: []` because a worker inherits the
  * host's flags otherwise: F5 starts the extension host with --inspect-brk, js-debug does not attach to its
  * workers by default, and the worker then waits for a debugger before its first line, with no error.
+ * - `create` carries `ty.failed` once there is one, so a new worker does not try the download of ty again;
+ *   the worker's `ty-failed` sets it, and its `say` goes to `say` (sprint 15D).
  * - The worker's `backend-subscribe` and `backend-close` messages go to `hostWatchBackend(backend,
  *   post)`, one per engine, which posts its answers to this worker.
  * - `connect` posts `connect` and resolves with a session whose `target` is the one the worker
@@ -160,6 +166,8 @@ export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOp
   worker.on('message', (message: FromWorker) => {
     if (endedMessage !== undefined) return;
     if ('id' in message) pending.get(message.id)?.onMessage(message);
+    else if (message.type === 'say') options.say(message.line);
+    else if (message.type === 'ty-failed') options.ty.failed = message.why;
     else watchHost.hear(message);
   });
   worker.on('error', (error: Error) => {
@@ -172,7 +180,13 @@ export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOp
     endEngine(`the engine worker exited with code ${String(code)}`, false);
   });
 
-  post({ type: 'create', config, watch: options.backend.capabilities });
+  const { failed } = options.ty;
+  post({
+    type: 'create',
+    config,
+    watch: options.backend.capabilities,
+    ...(failed === undefined ? {} : { tyFailed: failed }),
+  });
 
   return {
     connect(target, opts) {
@@ -200,7 +214,7 @@ export function createWorkerEngine(config: EngineConfig, options: WorkerEngineOp
             reject(new Error(message));
           },
         });
-        post({ type: 'connect', id, target, readOnly: opts.readOnly });
+        post({ type: 'connect', id, target, ...opts });
       });
     },
 

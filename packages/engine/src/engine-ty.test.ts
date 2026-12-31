@@ -7,10 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unresolved, type Resolver } from '@cpg/resolve';
 import { createMemoryStore } from '@cpg/sink';
+import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CheckerLocation, TyLinkOptions } from './checker';
+import type { CheckerLocation, TyAsk, TyLinkOptions } from './checker';
 import { createEngine, type EngineDeps } from './engine';
-import type { IndexConfig, StoreTarget } from './port';
+import type { IndexConfig, StoreTarget, WatchEvent } from './port';
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const never = new AbortController().signal;
@@ -56,20 +57,23 @@ async function index(
   name = 'm.py',
   source = SOURCE,
   says: readonly string[] = [],
+  request: { readonly download?: boolean; readonly signal?: AbortSignal } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
   roots.push(root);
   await writeFile(join(root, name), source);
   const seen = {
     lookedForTy: 0,
+    tyAsks: [] as TyAsk[],
     lookedForOther: 0,
     made: [] as TyLinkOptions[],
     asked: [] as string[],
   };
   const deps: Partial<EngineDeps> = {
     memoryStore: createMemoryStore(),
-    locateTy: () => {
+    locateTy: async (ask) => {
       seen.lookedForTy += 1;
+      seen.tyAsks.push(ask);
       return ty;
     },
     createTy: (options) => {
@@ -102,7 +106,12 @@ async function index(
     root,
     resolve: { checker: { perFileMs: 1234, perSiteMs: 56 }, python },
   };
-  const report = await engine.index({ config, session, resumeFrom: null }, () => {}, never);
+  const { signal = never, ...download } = request;
+  const report = await engine.index(
+    { config, session, resumeFrom: null, ...download },
+    () => {},
+    signal,
+  );
   const verified = await engine.verify(
     await engine.connect(TARGET, { readOnly: true }),
     { root },
@@ -172,6 +181,142 @@ describe('resolve.python.checker', () => {
     for (const part of ['no ty on PATH', 'uv tool install ty==1.5.0', 'CPG_TY', 'python-path'])
       expect(run.warnings[0]).toContain(part);
     expect(run.health?.detail).toMatch(/; checker ty unavailable: no ty on PATH$/);
+  });
+
+  it('health says where ty is and how it was found, when the host says how (sprint 15D)', async () => {
+    const run = await index({ checker: 'fill' }, { ...FOUND, how: 'ty 1.5.0, downloaded by cpg' });
+    expect(run.health?.detail).toMatch(
+      /; checker ty on, \/opt\/ty \(ty 1\.5\.0, downloaded by cpg\)$/,
+    );
+    expect(run.warnings).toEqual([]);
+  });
+
+  it("the location's note is one warning, and that ty is used all the same (decision 731)", async () => {
+    const note = 'ty 1.5.0 is not used: its download failed: github.com answered 404';
+    const run = await index({ checker: 'fill' }, { ...FOUND, note });
+    expect([run.warnings, run.made.length]).toEqual([[note], 1]);
+  });
+
+  it("the host is asked with the run's own signal, and may download unless the run says no (C1.6)", async () => {
+    const { signal } = new AbortController();
+    const run = await index({ checker: 'fill' }, FOUND, 'm.py', SOURCE, [], { signal });
+    expect(run.tyAsks).toEqual([{ signal, download: true }]);
+    expect(run.tyAsks[0]?.signal).toBe(signal);
+    const asked = async (download: boolean) =>
+      (await index({ checker: 'fill' }, FOUND, 'm.py', SOURCE, [], { download })).tyAsks[0]
+        ?.download;
+    expect([await asked(true), await asked(false)]).toEqual([true, false]);
+  });
+
+  // C-CLI I-27: a stopped index is reported as interrupted; IndexReport.interrupted: nothing was written.
+  it('a run stopped while ty is looked for is interrupted: it writes nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+    roots.push(root);
+    await writeFile(join(root, 'm.py'), SOURCE);
+    const stop = new AbortController();
+    const memoryStore = createMemoryStore();
+    const engine = createEngine(
+      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        memoryStore,
+        locateTy: async () => {
+          stop.abort();
+          return { kind: 'unavailable', reason: 'its download was interrupted' };
+        },
+      },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const config = { root, resolve: { python: { checker: 'fill' as const } } };
+    const report = await engine.index({ config, session, resumeFrom: null }, () => {}, stop.signal);
+    expect([report.interrupted, report.nodesWritten, report.files]).toEqual([true, 0, []]);
+    expect(await memoryStore.fileStates()).toEqual([]);
+  });
+
+  it('a dry run is an index too: it may download', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+    roots.push(root);
+    await writeFile(join(root, 'm.py'), SOURCE);
+    const asks: TyAsk[] = [];
+    const engine = createEngine(
+      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+      { locateTy: (ask) => (asks.push(ask), FOUND), createTy: () => silentLink('ty') },
+    );
+    const config = { root, resolve: { python: { checker: 'fill' as const } } };
+    await engine.index({ config, session: null, resumeFrom: null }, () => {}, never);
+    expect(asks.map(({ download }) => download)).toEqual([true]);
+  });
+
+  it('a watch asks once: at its index, never at a save (C1.5)', { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+    roots.push(root);
+    await writeFile(join(root, 'm.py'), SOURCE);
+    let asks = 0;
+    let save: ((events: readonly RawWatchEvent[]) => void) | undefined;
+    const capabilities = {
+      id: 'by hand',
+      directoryEvents: 'all',
+      moveEvents: 'none',
+      reportsErrors: true,
+      reportsOverflow: true,
+      honoursIgnore: 'none',
+      pathCase: 'sensitive',
+    } as const;
+    const watchBackend: WatchBackend = {
+      capabilities,
+      subscribe: async (_root, onEvents) => {
+        save = onEvents;
+        return { capabilities, close: async () => {} };
+      },
+    };
+    const engine = createEngine(
+      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        watchBackend,
+        locateTy: () => {
+          asks += 1;
+          return { kind: 'unavailable', reason: 'offline' };
+        },
+      },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const events: WatchEvent[] = [];
+    const stop = new AbortController();
+    const watching = engine.watch(
+      {
+        session,
+        config: {
+          root,
+          trailingMs: 1,
+          ceilingMs: 20,
+          resolve: { python: { checker: 'fill' } },
+        },
+      },
+      (event) => events.push(event),
+      stop.signal,
+    );
+    const batches = (): number => events.filter(({ kind }) => kind === 'batch').length;
+    await expect
+      .poll(() => events.some(({ kind }) => kind === 'ready'), { timeout: 20_000 })
+      .toBe(true);
+    for (const [at, name] of ['h', 'k'].entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      await writeFile(join(root, 'm.py'), `${SOURCE}\ndef ${name}():\n    pass\n`);
+      save?.([
+        {
+          kind: 'changed',
+          path: join(root, 'm.py'),
+          entry: 'file',
+          observedAt: performance.now(),
+        },
+      ]);
+      // oxlint-disable-next-line no-await-in-loop -- one save after the other
+      await expect.poll(batches, { timeout: 20_000 }).toBe(at + 1);
+    }
+    stop.abort();
+    await watching;
+    expect(asks).toBe(1);
+    const told = JSON.stringify(events).match(/offline/g);
+    expect(told).toHaveLength(1);
   });
 
   it('fill with no Python file: ty is not looked for and nobody is told', async () => {

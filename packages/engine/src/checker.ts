@@ -5,14 +5,21 @@ import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { BasedpyrightResolver, TsCheckerResolver, TyResolver } from '@cpg/resolve';
 import type { ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
 export type CheckerLocation =
-  | { readonly kind: 'found'; readonly command: string }
+  | {
+      readonly kind: 'found';
+      readonly command: string;
+      /** How it was found, for resolution-health. */
+      readonly how?: string;
+      /** A warning for the index's report. */
+      readonly note?: string;
+    }
   | { readonly kind: 'unavailable'; readonly reason: string };
 
 /**
@@ -38,6 +45,14 @@ export interface CheckerLinkOptions {
    * library or an installed library is `external` (`LspLinkOptions.outsideExternal`). Default false.
    */
   readonly outsideExternal?: boolean;
+}
+
+/** What the engine says when it asks `EngineDeps.locateTy`. */
+export interface TyAsk {
+  /** The run's own: it ends a download. */
+  readonly signal: AbortSignal;
+  /** Whether ty may be downloaded for this run (`IndexRequest.download`). */
+  readonly download: boolean;
 }
 
 /** What the engine hands `EngineDeps.createTy` for one index pass (loop 15 decision 676). */
@@ -140,7 +155,15 @@ export function createBasedpyright(options: CheckerLinkOptions): Resolver {
   });
 }
 
+/** Every path `ty` may have on PATH, in its order, empty entries skipped. */
+export const tysOnPath = (env: Readonly<Record<string, string | undefined>>): readonly string[] =>
+  (env['PATH'] ?? '')
+    .split(delimiter)
+    .filter((dir) => dir !== '')
+    .map((dir) => join(dir, process.platform === 'win32' ? 'ty.exe' : 'ty'));
+
 /**
+ * The search without a download and without asking a file what it is (`tyFinder`, ./ty/find, is the hosts').
  * Loop 15 decision 677. With `env.CPG_TY` set (non-empty): found at that path when `isFile` says so, else
  * unavailable, `CPG_TY is <path>, which is not a file` (never PATH). Otherwise the first `<dir>/ty` that
  * `isFile` accepts over `env.PATH` split on `:`, empty entries skipped; then `bundled`, when `isFile`
@@ -157,11 +180,7 @@ export function locateTy(
       ? { kind: 'found', command: override }
       : { kind: 'unavailable', reason: `CPG_TY is ${override}, which is not a file` };
   }
-  const onPath = (env['PATH'] ?? '')
-    .split(':')
-    .filter((dir) => dir !== '')
-    .map((dir) => join(dir, 'ty'));
-  const command = [...onPath, ...(bundled === undefined ? [] : [bundled])].find(isFile);
+  const command = [...tysOnPath(env), ...(bundled === undefined ? [] : [bundled])].find(isFile);
   return command === undefined
     ? { kind: 'unavailable', reason: 'no ty on PATH' }
     : { kind: 'found', command };

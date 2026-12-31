@@ -18,6 +18,7 @@ import {
   type WriteOp,
 } from '@cpg/store';
 import { afterEach, describe, expect, it } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { checkOf, indexWith, put, treeIn, verifyWith } from '../test/support/verify-cases';
 import { analyze } from './analyze/analyze';
 import { ANALYZE_DEFAULTS } from './analyze/types';
@@ -71,7 +72,7 @@ async function durableFalkor(sinkId = 'falkor') {
       store: {
         ...graph,
         graphName: config.graph,
-        read: () => Promise.reject(new Error('read not expected')),
+        read: wholeRead,
         schemaVersion: () => Promise.resolve(undefined),
         // Resolved at each call, so setReads reaches a session opened before it (round two).
         fileStates: () => reads.fileStates?.() ?? graph.fileStates(),

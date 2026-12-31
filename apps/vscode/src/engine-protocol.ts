@@ -57,12 +57,19 @@ export type WireWatchError = Omit<WatchError, 'cause'> & { readonly cause?: Wire
  * when it rejected.
  */
 export type ToWorker =
-  | { readonly type: 'create'; readonly config: EngineConfig; readonly watch: WatchCapabilities }
+  | {
+      readonly type: 'create';
+      readonly config: EngineConfig;
+      readonly watch: WatchCapabilities;
+      /** Why the download of ty failed in an earlier worker of this host: it is not tried again. */
+      readonly tyFailed?: string;
+    }
   | {
       readonly type: 'connect';
       readonly id: number;
       readonly target: StoreTarget;
       readonly readOnly: boolean;
+      readonly rebuild?: boolean;
     }
   | {
       readonly type: 'watch';
@@ -103,9 +110,12 @@ export type ToWorker =
  * say the engine subscribed the listener `listener` on, or removed it from, the watch call `id`'s
  * trigger. `backend-subscribe` asks the host's watch backend to subscribe `root` (with `ignore` when
  * the engine gave one) as the subscription `sub`, a number unique per engine and never reused;
- * `backend-close` asks it to close `sub`.
+ * `backend-close` asks it to close `sub`. `say` is a line for the extension's log; `ty-failed` says why
+ * the download of ty failed, for the next worker's `create` (sprint 15D).
  */
 export type FromWorker =
+  | { readonly type: 'say'; readonly line: string }
+  | { readonly type: 'ty-failed'; readonly why: string }
   | { readonly type: 'connected'; readonly id: number; readonly target: StoreTarget }
   | { readonly type: 'inspected'; readonly id: number; readonly payload: GraphPayload }
   | { readonly type: 'done'; readonly id: number }

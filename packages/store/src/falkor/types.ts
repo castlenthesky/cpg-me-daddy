@@ -95,6 +95,8 @@ export interface BootstrapOptions {
    * as a version mismatch does. Default ['cfg'] (an absent tiers.cfg is the statement tier on).
    */
   readonly tiers?: readonly string[];
+  /** Drop and recreate the graph key whatever it holds (`cpg index --rebuild`). Default false. */
+  readonly rebuild?: boolean;
 }
 
 /**
