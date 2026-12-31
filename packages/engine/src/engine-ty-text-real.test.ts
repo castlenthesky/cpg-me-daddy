@@ -1001,6 +1001,29 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       });
     });
 
+    // C13: it ended the whole pass, and every file lost what ty links.
+    it('a def with 10,000 parameters: its file and the one beside it are linked', async () => {
+      const parameters = Array.from({ length: 10_000 }, (_, i) => `a${String(i)}: int = None`);
+      expect(
+        await unmetOf({
+          'lib.py': LIB,
+          'data.py': [
+            HEAD,
+            `def f(${parameters.join(', ')}):`,
+            '    if a9999 is None: [make()][0].go()  #= go: Value#go',
+          ],
+          'm.py': [
+            HEAD,
+            'from functools import cached_property',
+            'class A:',
+            '    @cached_property',
+            '    def p(self): return make()',
+            '    def u(self): self.p.go()  #= go: Value#go',
+          ],
+        }),
+      ).toEqual([]);
+    }, 60_000);
+
     it('a file with carriage returns, one rule of each kind', async () => {
       expect(
         await unmetOf({

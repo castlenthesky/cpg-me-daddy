@@ -472,6 +472,14 @@ describe('a parameter of Generic[..] that ty knows nothing of', () => {
     expect(second).toEqual(lines);
   });
 
+  it('the last of 20,000', () => {
+    const names = Array.from({ length: 20_000 }, (_, i) => `T${String(i)}`);
+    const site = importAt(1, 17, 'gone', 'T19999');
+    const lines = ['from typing import Generic', 'from gone import T19999'];
+    const text = [...lines, `class A(Generic[${names.join(', ')}]): pass`].join('\n');
+    expect(parameterImports(fileOf([site]), text)).toEqual([site]);
+  });
+
   it('one that ty knows stays as it is', () => {
     const lines = ['from typing import Generic', 'from gone import T', 'class A(Generic[T]): pass'];
     expect(shownOf(lines, fileOf([T])).second).toEqual(lines);
