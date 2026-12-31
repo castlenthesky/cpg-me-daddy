@@ -399,7 +399,6 @@ function tsCheckerServer(tsPath: string): void {
     if (was === undefined) return;
     const now = text ?? ts.sys.readFile(file) ?? null;
     if (now === was) return;
-    held.set(file, now);
     edits += 1;
     versions.set(file, String(edits));
     isStale ||= file.endsWith('.json');

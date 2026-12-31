@@ -809,6 +809,7 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
     'app.ts': ALIASED,
   };
 
+  const DOTTED = "import { make } from './.gen/lib';\nmake().go();\n";
   const EXTENDING = JSON.stringify({ extends: './base.json', include: ['**/*'] });
   const BASE = (to: string): string =>
     JSON.stringify({ compilerOptions: { ...OPTIONS, paths: { lib: [to] } } });
@@ -918,6 +919,39 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
       ['two.ts:1'],
     ],
     [
+      'a tsconfig.json there at the load alone, on the disk still',
+      { ...MOVED, 'tsconfig.json': PATHS('./one.ts') },
+      {},
+      MOVED,
+      [],
+    ],
+    [
+      'a file that tsconfig.json extends there at the load alone, on the disk still',
+      { ...MOVED, 'tsconfig.json': EXTENDING, 'base.json': BASE('./one.ts') },
+      {},
+      { ...MOVED, 'tsconfig.json': EXTENDING },
+      [],
+    ],
+    [
+      'a global declaration that cpg read and the disk never had',
+      GLOBAL_TREE,
+      {},
+      { ...GLOBAL_TREE, 'glob.d.ts': GLOBAL },
+      ['lib.ts:0'],
+    ],
+    [
+      'an import from a folder that no `include` enters, created since the load',
+      { 'tsconfig.json': CONFIG, 'app.ts': DOTTED, '.gen/other.ts': 'export {};\n' },
+      { '.gen/lib.ts': makerOf('X') },
+      {
+        'tsconfig.json': CONFIG,
+        'app.ts': DOTTED,
+        '.gen/other.ts': 'export {};\n',
+        '.gen/lib.ts': makerOf('X'),
+      },
+      ['.gen/lib.ts:0'],
+    ],
+    [
       'a folder that cpg read and the disk never had',
       { 'tsconfig.json': CONFIG, 'app.ts': APP },
       {},
@@ -981,6 +1015,18 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
       },
     });
     expect(await goOf(r, root, app)).toEqual(['lib.ts:0']);
+  });
+
+  it("a later list takes the place of the one before: a folder it no longer lists is the disk's again", async () => {
+    const app = "import { make } from './gen/lib';\nmake().go();\n";
+    const read = { 'tsconfig.json': CONFIG, 'app.ts': app };
+    const root = await folder({ ...read, 'gen/lib.ts': makerOf('X') });
+    const r = await started(root);
+    give(r, root, { ...read, 'gen/other.ts': 'export {};\n' });
+    expect(await goOf(r, root, app)).toEqual([]);
+    const params = { directories: { '.': [...Object.keys(read), 'gen/'] } };
+    r.send({ jsonrpc: '2.0', method: 'cpg/files', params });
+    expect(await goOf(r, root, app)).toEqual(['gen/lib.ts:0']);
   });
 
   it('nothing moved: it does not load again', async () => {

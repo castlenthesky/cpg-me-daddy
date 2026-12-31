@@ -264,6 +264,18 @@ describe('what came and went meanwhile', () => {
       },
       true,
     ],
+    ['an imported module deleted, and not back', (r) => unlinkSync(join(r, 'lib.py')), true],
+    [
+      // In turn: Linux tells of two changes of one file in a row as one.
+      'two imported modules written in turn, in place',
+      (r) => {
+        for (let i = 0; i < 3; i += 1)
+          for (const name of ['lib.py', 'pkg/sub.py'])
+            writeFileSync(join(r, name), `x = ${String(i)}\n`);
+      },
+      false,
+    ],
+    ['a pyproject.toml below the root', (r) => touch(join(r, 'pkg/pyproject.toml')), false],
     ['the stubs of an imported package', (r) => touch(join(r, 'lib-stubs')), true],
     ['the builtins of the project', (r) => touch(join(r, '__builtins__.pyi')), true],
   ])('%s', async (_, change, expected) => {

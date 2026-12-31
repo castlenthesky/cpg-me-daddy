@@ -43,3 +43,31 @@ it('a stub that came and went is a movement, once; what stays is found by the ne
     inputs.close();
   }).not.toThrow();
 });
+
+it("the folder of the user's ty.toml: what else comes and goes there is nothing, another text is", async () => {
+  const [root, home] = ['ws', 'home'].map((name) => {
+    const path = mkdtempSync(join(tmpdir(), `cpg-ty-unwatched-${name}-`));
+    roots.push(path);
+    return path;
+  });
+  if (root === undefined || home === undefined) throw new Error('no folders');
+  const user = join(home, 'ty.toml');
+  const packages = join(home, 'site-packages');
+  writeFileSync(user, 'a = 1\n');
+  mkdirSync(packages);
+  const inputs = createTyInputs({
+    root,
+    directories: { '.': [] },
+    revisions: new Map(),
+    names: new Set(['lib']),
+    outside: [user, packages],
+  });
+  expect(await inputs.differs()).toBeUndefined();
+  writeFileSync(join(home, '.history'), '');
+  expect(await inputs.moved()).toBe(false);
+  mkdirSync(join(packages, 'two'));
+  rmSync(join(packages, 'two'), { recursive: true });
+  expect(await inputs.moved()).toBe(true);
+  writeFileSync(user, 'a = 2\n');
+  expect(await inputs.moved()).toBe(true);
+});

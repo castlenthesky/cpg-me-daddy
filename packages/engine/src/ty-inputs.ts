@@ -74,7 +74,8 @@ interface Watched {
  * or `<name>-stubs`, and, whatever the names, `__init__` and `__builtins__`. Everything else may come and go.
  *
  * Folders are watched by the operating system, which names what came or went. One it refuses to watch (a full
- * watch table) is compared by its time of change instead, which any name moves, a temporary file's too.
+ * watch table) is compared by its time of change instead, which any name moves, a temporary file's too. Not so
+ * the folder of a file outside the workspace, a home folder say, where names come and go all the time.
  */
 export function createTyInputs(options: TyInputsOptions): TyInputs {
   const { directories, names, outside, revisions, root } = options;
@@ -88,6 +89,8 @@ export function createTyInputs(options: TyInputsOptions): TyInputs {
   const watches = new Map<string, Watched>();
   /** For each folder to watch, whether an event in it is a movement. */
   const counting = new Map<string, (event: string, name: string) => boolean>();
+  /** The folders that ty lists; the others hold a file it reads. */
+  const read = new Set<string>();
   /** The imported files whose name came or went, and how often. */
   const renamed = new Map<string, number>();
   let before: ReadonlyMap<string, string | undefined> | undefined;
@@ -173,10 +176,13 @@ export function createTyInputs(options: TyInputsOptions): TyInputs {
 
   /** Before anything is read: what changes after its own look is a movement. */
   async function start(): Promise<void> {
-    for (const path of Object.keys(directories))
+    for (const path of Object.keys(directories)) {
+      read.add(join(root, path));
       counting.set(join(root, path), (event, name) => countsIn(path, event, name));
+    }
     for (const path of outside) {
       const isFolder = (await stat(path).catch(() => undefined))?.isDirectory() === true;
+      if (isFolder) read.add(path);
       const [folder, others] = isFolder ? [path] : [dirname(path), counting.get(dirname(path))];
       counting.set(folder, (event, name) =>
         isFolder ? event === 'rename' : name === basename(path) || others?.(event, name) === true,
@@ -188,11 +194,11 @@ export function createTyInputs(options: TyInputsOptions): TyInputs {
     );
   }
 
-  /** Whether a folder that nobody watches has another time of change than at the last call. */
+  /** Whether a folder that ty lists and nobody watches has another time of change than at the last call. */
   async function haveStampsMoved(): Promise<boolean> {
     const moved = await Promise.all(
       [...watches].map(async ([path, at]) => {
-        if (at.watcher !== undefined) return false;
+        if (at.watcher !== undefined || !read.has(path)) return false;
         const { stamp } = await stampOf(path);
         const isOther = stamp !== at.stamp;
         at.stamp = stamp;

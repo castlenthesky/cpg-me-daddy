@@ -1367,12 +1367,21 @@ describe('what ty reads itself has to be what the walk found', () => {
     readonly moved?: readonly boolean[] | ((order: readonly string[]) => boolean);
     readonly over?: Partial<TyOptions>;
     readonly hover?: string;
+    /** What the first server does when it is asked where an import leads. */
+    readonly first?: 'dies' | 'hangs';
   }
   /** A link whose surroundings are scripted; `order` is what happened, each server by its number. */
-  async function among({ differs = [], hover = "<class 'A'>", moved = [false], over = {} }: Life) {
+  async function among({
+    differs = [],
+    first,
+    hover = "<class 'A'>",
+    moved = [false],
+    over = {},
+  }: Life) {
     const order: string[] = [];
     let looks = 0;
     let moves = 0;
+    const holder: { fake?: ReturnType<typeof fakeLsp> } = {};
     const made = linkOf(
       {
         files: FILES,
@@ -1400,10 +1409,13 @@ describe('what ty reads itself has to be what the walk found', () => {
         if (JSON.stringify(params).includes('of-no-file')) return FOUND;
         const place = placeOf(params);
         if (place === IMPORT) order.push(`import ${String(n)}`);
+        if (n === 0 && place !== SITE && first === 'hangs') return 'hang';
+        if (n === 0 && place === IMPORT && first === 'dies') holder.fake?.servers[0]?.exit(1);
         if (place === SITE) order.push(`site ${String(n)}`);
         return place === SITE ? FOUND : { result: [] };
       },
     );
+    holder.fake = made.fake;
     await made.link.open({ rootPath: '/ws', definitions });
     const ask = async () => {
       const { diagnostics, resolutions } = await made.link.resolve(USE, [call]);
@@ -1564,6 +1576,44 @@ describe('what ty reads itself has to be what the walk found', () => {
     expect(order.lastIndexOf('moved')).toBeGreaterThan(order.indexOf(`import ${String(last)}`));
     await link.close();
     expect(bothLooks(warnings)).toEqual([]);
+  });
+
+  it('a server that dies while it resolves the imports: the next has listed nothing yet, so its answers are looked at', async () => {
+    const { ask, fake, link, warnings } = await among({ first: 'dies', moved: [false, true] });
+    expect(await ask()).toEqual(LEFT_OUT);
+    expect(fake.servers).toHaveLength(2);
+    await link.close();
+    expect(warnings).toContainEqual(expect.stringMatching(/^ty was not asked 1 site\(s\)/));
+  });
+
+  it('a server that stops answering, and is ended because something moved: the next one is asked', async () => {
+    const imports = Array.from({ length: 30 }, (_, row) => ({
+      ...imported,
+      id: `import ${String(row)}`,
+      position: { row: row + 10, column: 0 },
+    }));
+    const { ask, link } = await among({
+      first: 'hangs',
+      moved: [true, false],
+      over: {
+        budget: { perSiteMs: 20, perFileMs: 60_000, warmupMs: 1000 },
+        files: new Map([[USE, fileWith(imports, [])]]),
+      },
+    });
+    expect(await ask()).toEqual(GOOD);
+    await link.close();
+  });
+
+  it('a run that was cancelled: its sites were not left out for what changed', async () => {
+    const { link, warnings } = await among({ differs: ['lib.pyi'] });
+    const token = {
+      isCancellationRequested: true,
+      onCancellationRequested: () => ({ dispose() {} }),
+    };
+    const { resolutions } = await link.resolve(USE, [call], { token });
+    expect(resolutions.map(({ reason }) => reason)).toEqual(['cancelled']);
+    await link.close();
+    expect(warnings).toEqual([]);
   });
 
   it('what moves later is nothing to a server that lives: it has listed the folders', async () => {

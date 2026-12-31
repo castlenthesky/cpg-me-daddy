@@ -200,8 +200,6 @@ export class TyResolver extends LspCheckerLink {
   private changed: string | undefined;
   /** The sites it was not asked for that. */
   private skipped = 0;
-  /** The restarts of both servers when they had read the folders. */
-  private restartsRead = 0;
   /** Whether ty left a base unsaid, so that the second look may lack a class. */
   private isPartial = false;
 
@@ -282,7 +280,6 @@ export class TyResolver extends LspCheckerLink {
         ),
       );
       await Promise.all([this.askAll(imports), this.second?.askAll(imports)]);
-      this.restartsRead = this.status().restarts;
       if (!(await surroundings.moved())) return;
       await this.end();
     }
@@ -301,10 +298,13 @@ export class TyResolver extends LspCheckerLink {
     }
   }
 
-  /** Whether a server started again in the middle of the pass, and lists the folders after something moved. */
+  /**
+   * Whether a server that started again may have listed the folders after something moved: nobody knows when it
+   * did, so once one has, each of its answers is looked at.
+   */
   private async hasReadOtherwise(): Promise<boolean> {
     if (this.ty.surroundings === undefined || this.look !== undefined) return false;
-    return this.status().restarts !== this.restartsRead && this.ty.surroundings.moved();
+    return this.status().restarts > 0 && this.ty.surroundings.moved();
   }
 
   /** Ends both servers, and forgets what they said. */
