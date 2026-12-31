@@ -335,9 +335,10 @@ function sameAs({ code, imports, lines }: Source, name: string, other: string): 
  * its length, which the module binds to the same thing after its last line.
  */
 function annotated(source: Source): { readonly edits: Edit[]; readonly added: string } {
-  const { code, imports, lines, text } = source;
-  const isLate = (imports.get('annotations') ?? []).some(
-    ({ importBinding }) => importBinding?.module === '__future__',
+  const { code, file, lines, text } = source;
+  const isLate = file.refSites.some(
+    ({ importBinding }) =>
+      importBinding?.module === '__future__' && importBinding.imported === 'annotations',
   );
   const others = new Map<string, readonly [other: string, statement: string] | undefined>();
   let next = 0x4e00;
