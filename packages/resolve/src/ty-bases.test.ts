@@ -8,6 +8,7 @@ import { wsPath } from '../test/chain-contract';
 import type { DefinitionSite, LookupPythonClass, RefSite } from './contract';
 import type { PythonFile } from './python-scripts';
 import { basesToCut, withoutBases, withSupers, type BaseAnswer } from './ty-bases';
+import { UNBOUND } from './ty-search';
 
 type Position = DefinitionSite['position'];
 
@@ -378,7 +379,86 @@ function classAt(text: string, name: string): Position {
   return { row, column: (text.split('\n')[row] ?? '').indexOf(`class ${name}`) + 6 };
 }
 
+/** The names hidden of `Open(Unres)`, `Known` and `Kid(Known, Unres)`, by class. */
+function namesOf(members: Readonly<Record<string, readonly string[]>>) {
+  const rows = [
+    { name: 'Open', bases: ['Unres'] },
+    { name: 'Known', bases: [] },
+    { name: 'Kid', bases: ['Known', 'Unres'] },
+    { name: 'Apart', bases: [] },
+  ];
+  const classes = rows.map(({ name, bases }, row) =>
+    classOf({
+      name,
+      position: { row, column: 6 },
+      bases: bases.map((base) => ({ parts: [base], subscript: false, site: base })),
+      members: (members[name] ?? []).map((member) => ({
+        name: member,
+        kind: 'def' as const,
+        conditional: false,
+      })),
+    }),
+  );
+  const cuts = basesToCut(
+    new Map([[wsPath('m.py'), { pythonClasses: { classes, renames: [] }, refSites: [] }]]),
+    (_, base) => (base === 'Unres' ? UNKNOWN : { isUnknown: false, places: [classOnRow(1)] }),
+  );
+  return Object.fromEntries(
+    (cuts.get(wsPath('m.py')) ?? []).flatMap(({ names, position }) =>
+      names === undefined ? [] : [[rows[position.row]?.name, names]],
+    ),
+  );
+}
+
+// An unknown base may have the name whose absence they rest on: `__iter__`, `__add__`, the attribute itself.
+describe('basesToCut: names that Python runs only because another is absent', () => {
+  it.each<
+    readonly [
+      string,
+      Readonly<Record<string, readonly string[]>>,
+      Readonly<Record<string, readonly string[]>>,
+    ]
+  >([
+    [
+      'of an open class',
+      { Open: ['__getattr__', 'go', '__getattribute__', '__getitem__', '__add__'] },
+      { Open: ['__getattr__', '__getattribute__', '__getitem__'] },
+    ],
+    ['`__getitem__` stays beside an `__iter__`', { Open: ['__getitem__', '__iter__'] }, {}],
+    [
+      'of a base that an open class shows, where it is written',
+      { Known: ['__getattr__', '__getitem__'] },
+      { Known: ['__getattr__', '__getitem__'] },
+    ],
+    [
+      'its `__iter__` counts for `__getitem__` of the class',
+      { Known: ['__iter__'], Kid: ['__getitem__'] },
+      {},
+    ],
+    ['not of a class that no open one shows', { Apart: ['__getattr__', '__getitem__'] }, {}],
+    [
+      'a reflected operator of any class: the left side may be the open one',
+      { Apart: ['__radd__', '__rmatmul__', '__repr__', '__round__'] },
+      { Apart: ['__radd__', '__rmatmul__'] },
+    ],
+  ])('%s', (_, members, expected) => {
+    expect(namesOf(members)).toEqual(expected);
+  });
+});
+
 describe('withoutBases: the text without them', () => {
+  it('a hidden name is another of its length, wherever the whole name stands', () => {
+    const source =
+      'class A(U):\n    def __radd__(self, o): return self.__radd__\n    def my__radd__(self): pass\n';
+    const shown = withoutBases(source, [
+      { position: { row: 0, column: 6 }, bases: new Set([0]), names: ['__radd__'] },
+    ]);
+    expect(shown).toHaveLength(source.length);
+    expect(shown).toBe(
+      `class A( ):\n    def ${UNBOUND}_radd__(self, o): return self.${UNBOUND}_radd__\n    def my__radd__(self): pass\n`,
+    );
+  });
+
   it.each<readonly [string, string, readonly number[], string]>([
     ['the only base', 'class A(Unres): pass', [0], 'class A(     ): pass'],
     [

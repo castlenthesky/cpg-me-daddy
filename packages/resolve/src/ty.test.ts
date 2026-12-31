@@ -572,6 +572,157 @@ describe('the second look, at classes with a base ty does not know', () => {
     },
   );
 
+  const baseOn = (id: string, row: number, column: number, ...nameParts: string[]): RefSite => ({
+    ...baseSite,
+    id,
+    position: { row, column },
+    nameParts,
+  });
+  const classOn = (name: string, row: number, ...sites: string[]): LookupPythonClass => ({
+    ...A,
+    name,
+    position: { row, column: 6 },
+    bases: sites.map((site) => ({ parts: [site], subscript: false, site })),
+  });
+  const importOf = (module: string, relativeDepth = 0): RefSite => ({
+    ...plainSite,
+    id: 'import',
+    kind: 'import',
+    position: { row: 0, column: 0 },
+    nameParts: ['Unres'],
+    importBinding: { module, relativeDepth, imported: 'Unres', local: 'Unres' },
+  });
+
+  // `Unres` may be, or lead to, a Late: then Python has it before Late, and what Late gives is not certain.
+  // Only a module that is not installed knows no class of the workspace.
+  describe('class A(Mixin, Unres), Mixin a Late: whether Mixin is shown', () => {
+    const SHOWN = 'class A(Mixin,';
+    const HIDDEN = 'class A(      ';
+    const HERE = 'file:///ws/b/use.py';
+    /** The text of A that the second server has; `defined`: where ty places what is asked, by its place. */
+    async function shownWith(
+      line: string,
+      written: string,
+      defined: Readonly<Record<string, Handling>>,
+      more: readonly RefSite[] = [],
+    ) {
+      const text = `${line}\nclass Late: pass\nclass Mixin(Late): pass\nclass A(Mixin, ${written}): pass\n`;
+      const column = 15 + written.lastIndexOf('Unres');
+      const sites = [
+        ...more,
+        baseOn('Late', 2, 12, 'Late'),
+        baseOn('Mixin', 3, 8, 'Mixin'),
+        baseOn('Unres', 3, column, ...written.split('.')),
+      ];
+      const answers: Readonly<Record<string, Handling>> = {
+        '2:12': { result: [loc(HERE, 1, 6)] },
+        '3:8': { result: [loc(HERE, 2, 6)] },
+        ...defined,
+      };
+      const { fake, link, warnings } = await looked(
+        (method, params, n) => {
+          const place = placeOf(params);
+          if (method === 'textDocument/hover')
+            return typed(place === `3:${String(column)}` ? 'Unknown' : "<class 'Late'>");
+          if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
+          return answers[place] ?? { result: [] };
+        },
+        {
+          files: new Map([
+            [
+              USE,
+              fileWith(sites, [
+                classOn('Late', 1),
+                classOn('Mixin', 2, 'Late'),
+                classOn('A', 3, 'Mixin', 'Unres'),
+              ]),
+            ],
+          ]),
+          readText: async () => text,
+          search: {
+            extraPaths: [],
+            misread: new Map([[USE, { modules: new Set(['known']), wildcards: [] }]]),
+          },
+        },
+      );
+      const [given] = textsOf(fake, 1);
+      await link.resolve(USE, [go]);
+      await link.close();
+      return { row: String(given).split('\n')[3] ?? '', warnings: bothLooks(warnings) };
+    }
+    const IMPORT = { result: [loc(HERE, 0, 16)] };
+
+    it.each<readonly [string, string, Handling, readonly RefSite[], string]>([
+      [
+        'a module that is not installed',
+        'from absent import Unres',
+        IMPORT,
+        [importOf('absent')],
+        SHOWN,
+      ],
+      [
+        'something outside the workspace',
+        'from absent import Unres',
+        { result: [loc('file:///usr/lib/python3/absent.py', 3, 0)] },
+        [importOf('absent')],
+        SHOWN,
+      ],
+      [
+        'a file that is not indexed',
+        'from .absent import Unres',
+        IMPORT,
+        [importOf('absent', 1)],
+        HIDDEN,
+      ],
+      ['a module hidden from ty', 'from known import Unres', IMPORT, [importOf('known')], HIDDEN],
+      [
+        'a module under one',
+        'from known.sub import Unres',
+        IMPORT,
+        [importOf('known.sub')],
+        HIDDEN,
+      ],
+      ['an assignment', 'Unres = make(Late)', { result: [loc(HERE, 0, 0)] }, [], HIDDEN],
+    ])('%s gives Unres', async (_, line, place, sites, expected) => {
+      const { row, warnings } = await shownWith(line, 'Unres', { '3:15': place }, sites);
+      expect(row.slice(0, expected.length)).toBe(expected);
+      expect(warnings).toEqual([]);
+    });
+
+    // ty places nothing at `Unres` of `lib.Unres`; then it is asked where `lib` comes from.
+    it.each<readonly [string, string, Handling, readonly RefSite[], string]>([
+      ['a module that is not installed', 'import lib', IMPORT, [importOf('lib')], SHOWN],
+      ['a file that is not indexed', 'from . import lib', IMPORT, [importOf('', 1)], HIDDEN],
+      ['nothing ty knows', 'pass', { result: [] }, [], HIDDEN],
+    ])('%s gives lib of lib.Unres', async (_, line, place, sites, expected) => {
+      const { row, warnings } = await shownWith(line, 'lib.Unres', { '3:15': place }, sites);
+      expect(row.slice(0, expected.length)).toBe(expected);
+      expect(warnings).toEqual([]);
+    });
+
+    it('ty does not say where lib comes from: Mixin is not shown, and it is told', async () => {
+      const { row, warnings } = await shownWith('import lib', 'lib.Unres', { '3:15': FAILS }, [
+        importOf('lib'),
+      ]);
+      expect(row.slice(0, HIDDEN.length)).toBe(HIDDEN);
+      expect(warnings).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
+    });
+  });
+
+  it('what its server says of a setting is a warning of the link', async () => {
+    const { fake, link, warnings } = await looked(server('Unknown', second));
+    fake.servers[1]?.send({
+      jsonrpc: '2.0',
+      method: 'window/showMessage',
+      params: { type: 1, message: 'unknown rule' },
+    });
+    await settle();
+    await link.close();
+    expect(warnings.filter((warning) => warning.includes('unknown rule'))).toEqual([
+      expect.stringContaining('ty: unknown rule'),
+    ]);
+  });
+
   it('what ty would misread is hidden from it too, before its first question (decision 686)', async () => {
     const text = `${OPEN}from tests.fake import Fake\n`;
     const { fake, link } = await looked(server('Unknown', second), {
