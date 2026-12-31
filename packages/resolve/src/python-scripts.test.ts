@@ -285,6 +285,15 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
     expect(besideOf(source).toSorted()).toEqual([...expected].toSorted());
   });
 
+  it('a module with classes is no script by that', () => {
+    const files = filesOf({ 'd/__init__.py': [], 'd/main.py': [], 'd/store.py': [] });
+    files.set(wsPath('d/main.py'), {
+      pythonClasses: { classes: [], renames: [] },
+      refSites: [importSite('d/main.py', 'from store import Store')],
+    });
+    expect(modulesBesideScripts('/ws', {}, files)).toEqual(new Map());
+  });
+
   it('an import inside a function is read there too', () => {
     const files = filesOf({ 'd/__init__.py': [], 'd/main.py!': [], 'd/store.py': [] });
     files.set(wsPath('d/main.py'), {
