@@ -61,9 +61,10 @@ function withChecker([request, ...others]) {
   return [{ ...request, config: { ...config, resolve: { ...config.resolve, python } } }, ...others];
 }
 
-/** The release of the checker at `command`: ty says it, basedpyright's is in its package. */
+/** The release of the checker at `command`: ty and an installed basedpyright say it; the bundled one's is in its package. */
 function versionOf(name, command) {
-  if (name === 'ty') return execFileSync(command, ['--version'], { encoding: 'utf8' }).trim();
+  const says = name === 'ty' ? command : join(dirname(realpathSync(command)), 'basedpyright');
+  if (existsSync(says)) return execFileSync(says, ['--version'], { encoding: 'utf8' }).trim();
   for (let dir = dirname(realpathSync(command)); dir !== dirname(dir); dir = dirname(dir)) {
     const manifest = join(dir, 'package.json');
     if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, 'utf8')).version;
