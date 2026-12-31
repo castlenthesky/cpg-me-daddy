@@ -129,6 +129,16 @@ describe.skipIf(process.platform !== 'linux')(
       expect(mem.peakMB).toBeLessThan(192 + INTERPRETERS_MB);
     });
 
+    it('counts a shared page again once a process has its own copy: a fork that overwrites 128 MB', () => {
+      // The sum of RSS is 256 MB before and after; only what is shared changes, and that is read less often.
+      const { mem } = sample(
+        `import os, time; held = bytearray(b'x') * (128 << 20)\nif os.fork() == 0:\n  time.sleep(0.5)\n  for i in range(0, len(held), 4096): held[i] = 1\ntime.sleep(3.5)`,
+      );
+      expect(mem.peakMB).toBeGreaterThanOrEqual(256);
+      expect(mem.peakMB).toBeLessThan(256 + INTERPRETERS_MB);
+      expect(mem.atPeakS).toBeGreaterThanOrEqual(0.5);
+    }, 20_000);
+
     it('takes RSS where PSS may not be read, and names the process', () => {
       // PR_SET_DUMPABLE 0: smaps_rollup is root's then, statm is not.
       const { mem } = sample(`import ctypes; ctypes.CDLL(None).prctl(4, 0); ${hold(128)}`);
