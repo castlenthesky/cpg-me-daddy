@@ -713,6 +713,17 @@ describe('a name in an annotation that a member of the class has too', () => {
     expect(second).toEqual(first);
   });
 
+  it('also where the `annotations` of `__future__` have another name', () => {
+    const lines = [`${LINES[0] ?? ''} as _annotations`, ...LINES.slice(1)];
+    const future = importAt(0, 23, '__future__', 'annotations', '_annotations');
+    const { first } = shownOf(lines, fileOf([future, X, ...SITES], D));
+    expect(first.slice(3)).toEqual([
+      '    _x: list[\u4e00x.V] = []',
+      '    def f(self, v: \u4e00x.V): u: _x.V = _x',
+      'import a.lib as \u4e00x',
+    ]);
+  });
+
   it('a name of a `from` import, of a relative one, and of a class of the module', () => {
     const lines = [LINES[0] ?? '', 'from ..p import C as x', 'class y: pass', 'class D:'];
     const uses = ['    x: x = 1', '    y: y = 1'];
