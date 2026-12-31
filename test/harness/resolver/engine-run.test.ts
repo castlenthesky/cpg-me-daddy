@@ -14,6 +14,7 @@ import {
   type Resolver,
   type ResolverStatus,
 } from '@cpg/resolve';
+import { createParseService } from '@cpg/parse';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HarnessSite, ResolverAnswer } from './compare';
 import { runEngine } from './engine-run';
@@ -357,6 +358,33 @@ describe('runEngine with other links', () => {
     await expect(
       runEngine({ root: await tree(WORKSPACE), sourceRoots: 'auto', links: failingLinks }),
     ).rejects.toThrow(/^resolution-health unreadable: the resolve pass failed: /);
+  });
+});
+
+// Sprint 14X: the nightly job had no parser from 2026-12-03 on. Every file stayed at the FILE tier, so the harness
+// counted no site at all and reported each golden row as `no-site`; the index's warning was read by nobody.
+describe('runEngine when a file is not parsed (sprint 14X)', () => {
+  it.each([
+    ['the parser does not load', ['a.py', 'b.py', 'c.py'], 'runtime-unavailable', '3 python files'],
+    ['one file fails', ['c.py'], 'internal', '1 python file'],
+  ] as const)('%s: rejects with the warning of the index', async (_name, failing, code, files) => {
+    const run = runEngine({
+      root: await tree(WORKSPACE),
+      sourceRoots: 'auto',
+      createParseService: (options) => {
+        const service = createParseService(options);
+        return {
+          ...service,
+          parse: (request) =>
+            failing.some((path) => path === request.key)
+              ? Promise.resolve({ ok: false, error: { code, message: 'planted' } })
+              : service.parse(request),
+        };
+      },
+    });
+    await expect(run).rejects.toThrow(
+      `not every file was parsed: code tier: ${files} at the FILE tier only (${code}): ${failing[0]}: planted`,
+    );
   });
 });
 
