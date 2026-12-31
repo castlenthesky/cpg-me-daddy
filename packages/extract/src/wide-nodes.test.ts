@@ -91,6 +91,26 @@ describe.each([
   });
 });
 
+// `push(...list)` gives a call one argument for each child, and V8 has room for about 120,000: past that the
+// file is `failed`, with all its functions.
+describe('a node of 130,000 children is read like any other', () => {
+  const WIDE = 130_000;
+  it.each([
+    ['m.py', 'statements of a file', (n: number) => block(n, () => 'x = 1')],
+    ['m.py', 'a list in an f-string', (n: number) => `x = f"{[${many(n, () => '1', ', ')}]}"\n`],
+    ['m.js', 'items of an array', (n: number) => `const x = [${many(n, () => '1', ', ')}];\n`],
+    ['m.js', 'arguments of a call', (n: number) => `f(${many(n, () => 'a', ', ')});\n`],
+    [
+      'm.ts',
+      'statements of a function',
+      (n: number) => `function f() {\n${block(n, () => 'g();')}}\n`,
+    ],
+  ])('%s: %s', async (path, _title, sourceOf) => {
+    // It throws for a file that is `failed`.
+    await expect(costOf(sourceOf(WIDE), path, true)).resolves.toBeGreaterThan(WIDE);
+  });
+});
+
 // The flow of a function's statements (src/cfg): its reaching definitions grew with the cube of the function
 // until loop 15 (decision 759). Here for the readers around them too: Pass B, the CFG, the edges written.
 describe('Python: a function twice as long is about twice the work, its flow too', () => {
