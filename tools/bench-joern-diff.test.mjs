@@ -1,0 +1,287 @@
+// bench/joern-diff (sprint 15M, decisions 783 and 785): the benchmark's memory is the peak of the whole
+// process tree, for cpg and for Joern alike, and older runs, which hold the largest single process only, say
+// so. Vitest collects no test under bench/, so this file stands here. The planted programs hold amounts that
+// the test chooses; an interpreter of Python adds about 10 MB each.
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
+const BENCH = join(REPO, 'bench/joern-diff');
+let dir;
+beforeAll(() => {
+  dir = mkdtempSync(join(tmpdir(), 'cpg-bench-'));
+});
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const run = (command, args) => {
+  const { status, stdout, stderr } = spawnSync(command, args, { encoding: 'utf8' });
+  return { status, stdout, stderr };
+};
+const write = (path, value) => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof value === 'string' ? value : JSON.stringify(value));
+};
+const readCsv = (path) => {
+  const [head, ...rows] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
+  const cols = head.split(',');
+  return rows.map((row) => Object.fromEntries(row.split(',').map((cell, i) => [cols[i], cell])));
+};
+
+/** tree-mem.py's record of a command that held `peakMB`. */
+const treeMem = (peakMB) => ({ peakMB, samples: 9, atPeak: [], countedByRss: [] });
+const runJson = (at) => JSON.parse(readFileSync(join(at, 'run.json'), 'utf8'));
+const memoryColumns = (row) => [
+  row.cpgPeakTreeMB,
+  row.cpgMaxRssMB,
+  row.joernParsePeakTreeMB,
+  row.joernParseMaxRssMB,
+];
+const dashColumns = (row) => [
+  row.cpg_rss_mb,
+  row.cpg_memory_counts,
+  row.cpg_largest_process_mb,
+  row.joern_rss_mb,
+  row.joern_memory_counts,
+  row.joern_largest_process_mb,
+];
+
+/** What GNU `time -v` writes. */
+const GNU = (kb) =>
+  [
+    '\tUser time (seconds): 3.00',
+    '\tSystem time (seconds): 1.00',
+    '\tPercent of CPU this job got: 200%',
+    '\tElapsed (wall clock) time (h:mm:ss or m:ss): 0:02.00',
+    `\tMaximum resident set size (kbytes): ${kb}`,
+    '\tExit status: 0',
+    '',
+  ].join('\n');
+/** Runs a script that must work and say nothing on stderr. */
+const must = (command, args) => {
+  const { status, stderr } = run(command, args);
+  if (status !== 0 || stderr !== '') throw new Error(`${args[0]}: exit ${status}: ${stderr}`);
+};
+
+/** Runs `program` (Python) under tree-mem.py; its record and what the command gave. */
+const sample = (program) => {
+  const out = join(dir, 'mem.json');
+  const given = run('python3', [
+    '-I',
+    join(BENCH, 'tree-mem.py'),
+    out,
+    'python3',
+    '-I',
+    '-c',
+    program,
+  ]);
+  return { ...given, mem: JSON.parse(readFileSync(out, 'utf8')) };
+};
+/** Python that holds `mb` MB for a second. */
+const hold = (mb) => `import time; held = b'x' * (${mb} << 20); time.sleep(1)`;
+const start = (program) =>
+  `subprocess.run([sys.executable, '-I', '-c', ${JSON.stringify(program)}])`;
+
+// /proc is Linux's, and so is the machine the benchmark runs on.
+describe.skipIf(process.platform !== 'linux')(
+  'tree-mem.py: the peak of the whole process tree',
+  () => {
+    const INTERPRETERS_MB = 48;
+    it('adds a child to its parent: 64 MB and 192 MB at once are 256 MB', () => {
+      const { mem, status } = sample(
+        `import subprocess, sys; held = b'x' * (64 << 20); ${start(hold(192))}`,
+      );
+      expect(status).toBe(0);
+      expect(mem.peakMB).toBeGreaterThanOrEqual(256);
+      expect(mem.peakMB).toBeLessThan(256 + INTERPRETERS_MB);
+      // Who held it, the largest first.
+      expect(mem.atPeak).toHaveLength(2);
+      expect(mem.atPeak[0].mb).toBeGreaterThanOrEqual(192);
+      expect(mem.atPeak[1].mb).toBeGreaterThanOrEqual(64);
+      expect(mem.atPeak[1].mb).toBeLessThan(192);
+      expect(mem.atPeak[0].command).toMatch(/^python3/);
+      expect(mem.countedByRss).toEqual([]);
+    });
+
+    it('is the most at one moment: two children of 128 MB, one after the other, are 128 MB', () => {
+      const { mem } = sample(`import subprocess, sys; ${start(hold(128))}; ${start(hold(128))}`);
+      expect(mem.peakMB).toBeGreaterThanOrEqual(128);
+      expect(mem.peakMB).toBeLessThan(128 + INTERPRETERS_MB);
+    });
+
+    it('keeps a process whose parent has ended', () => {
+      const middle = `import subprocess, sys; subprocess.Popen([sys.executable, '-I', '-c', ${JSON.stringify(hold(192))}])`;
+      const { mem } = sample(`import subprocess, sys, time; ${start(middle)}; time.sleep(1.2)`);
+      expect(mem.peakMB).toBeGreaterThanOrEqual(192);
+    });
+
+    it('counts pages that processes share once: 192 MB and two forks of it are 192 MB', () => {
+      const { mem } = sample(
+        `import os, time; held = b'x' * (192 << 20); a = os.fork(); b = os.fork() if a else 1; time.sleep(1)`,
+      );
+      expect(mem.peakMB).toBeGreaterThanOrEqual(192);
+      expect(mem.peakMB).toBeLessThan(192 + INTERPRETERS_MB);
+    });
+
+    it('takes RSS where PSS may not be read, and names the process', () => {
+      // PR_SET_DUMPABLE 0: smaps_rollup is root's then, statm is not.
+      const { mem } = sample(`import ctypes; ctypes.CDLL(None).prctl(4, 0); ${hold(128)}`);
+      expect(mem.peakMB).toBeGreaterThanOrEqual(128);
+      expect(mem.countedByRss).toEqual([expect.stringMatching(/^python3/)]);
+    });
+
+    it('samples at most 0.25 s apart, and says what the longest gap was', () => {
+      const { mem } = sample(hold(16));
+      expect(mem.everyS).toBeLessThanOrEqual(0.25);
+      expect(mem.samples).toBeGreaterThanOrEqual(4);
+      expect(mem.longestGapS).toBeGreaterThan(0);
+    });
+
+    it("passes on the command's output and its exit status, a signal's too", () => {
+      const failed = sample(`import sys; print('said'); sys.exit(7)`);
+      expect([failed.status, failed.stdout]).toEqual([7, 'said\n']);
+      expect(sample('import os; os.kill(os.getpid(), 9)').status).toBe(137);
+    });
+
+    it('leaves no record of an earlier run when the command cannot be started', () => {
+      const out = join(dir, 'stale.json');
+      write(out, { peakMB: 1 });
+      const { status, stderr } = run('python3', [
+        '-I',
+        join(BENCH, 'tree-mem.py'),
+        out,
+        join(dir, 'no-such-command'),
+      ]);
+      expect(status).toBe(127);
+      expect(stderr).toContain('no-such-command');
+      expect(() => readFileSync(out)).toThrow('ENOENT');
+    });
+  },
+);
+
+describe('the memory figure, from a run to the page', () => {
+  let runDir;
+  let projects;
+  beforeAll(() => {
+    // `new` was run with the sampler; `reused` too, but its Joern files are an earlier run's.
+    runDir = join(dir, 'runs/2027-01-02');
+    for (const name of ['new', 'reused']) {
+      const at = join(runDir, name);
+      for (const step of ['cpg', 'joern-parse', 'joern-export'])
+        write(join(at, `${step}.time`), GNU(1024 * 100));
+      write(join(at, 'cpg.mem.json'), treeMem(300));
+      if (name === 'new') {
+        write(join(at, 'joern-parse.mem.json'), treeMem(700));
+        write(join(at, 'joern-export.mem.json'), treeMem(500));
+      }
+      must('node', [
+        join(BENCH, 'manifest.mjs'),
+        at,
+        name,
+        REPO,
+        'pythonsrc',
+        REPO,
+        join(dir, 'no-joern'),
+        '0',
+        '0',
+        '0',
+        '0',
+        '12g',
+      ]);
+      write(join(at, 'cmp-summary.json'), {
+        files: { cpg: 1, joern: 1, both: 1 },
+        methods: {
+          cpg: 1,
+          joernReal: 1,
+          matched: 1,
+          params: { equal: 1, joernPlusReceiver: 0, other: 0 },
+        },
+        types: { cpg: 0, joern: 0, matched: 0, joernOnly: 0 },
+        calls: { cpg: 1, joern: 1, matched: 1, buckets: { agree: 1 } },
+        inheritance: {},
+      });
+      write(join(at, 'samples/index.json'), { buckets: { agree: { population: 1, sampled: 1 } } });
+      write(join(at, 'samples/agree.jsonl'), '{"id":"agree-01","bucket":"agree"}\n');
+      write(
+        join(at, 'graded/agree.jsonl'),
+        '{"id":"agree-01","truth":"workspace:a.py:1","cpg":"correct","joern":"correct","pattern":"p","evidence":"e"}\n',
+      );
+    }
+    write(
+      join(runDir, 'corpus.tsv'),
+      'new\tnew\t.\tpythonsrc\twhy\nreused\treused\t.\tpythonsrc\twhy\n',
+    );
+    must('node', [join(BENCH, 'aggregate.mjs'), runDir]);
+    write(join(runDir, '_report/audit.json'), {
+      overall: { winner: { n: 1, agree: 1, rate: 1, kappa: 1 } },
+    });
+    projects = readCsv(join(runDir, '_report/projects.csv'));
+  });
+
+  it('manifest.mjs records the tree beside GNU time, whose figure keeps its name', () => {
+    const { cpg, joern } = runJson(join(runDir, 'new'));
+    expect([cpg.mem.peakMB, cpg.time.maxRssMB]).toEqual([300, 100]);
+    expect([joern.parse.mem.peakMB, joern.parse.time.maxRssMB]).toEqual([700, 100]);
+    expect([joern.export.mem.peakMB, joern.export.time.maxRssMB]).toEqual([500, 100]);
+    expect(runJson(join(runDir, 'reused')).joern.parse.mem).toBeNull();
+  });
+
+  it('aggregate.mjs has a column for each, empty where the tree was not measured', () => {
+    expect(projects.map(memoryColumns)).toEqual([
+      ['300', '100', '700', '100'],
+      ['300', '100', '', '100'],
+    ]);
+  });
+
+  it('report.mjs shows the tree, and marks a figure that is one process', () => {
+    const docs = join(dir, 'evals');
+    write(join(docs, 'LEARNINGS.md'), '');
+    must('node', [join(BENCH, 'report.mjs'), runDir, docs]);
+    const page = (name) => readFileSync(join(docs, name, '2027-01-02/README.md'), 'utf8');
+    expect(page('new')).toContain(
+      '|  | wall | CPU | peak memory, all processes | largest process |',
+    );
+    expect(page('new')).toContain('| cpg analyze | 2.0 s | 4.0 s | 300 MB | 100 MB |');
+    expect(page('new')).toContain('| Joern parse | 2.0 s | 4.0 s | 700 MB | 100 MB |');
+    expect(page('new')).toContain('| Joern export | 2.0 s | 4.0 s | 500 MB | 100 MB |');
+    expect(page('reused')).toContain('| Joern parse | 2.0 s | 4.0 s | not measured | 100 MB |');
+    const tables = readFileSync(join(docs, 'corpus/2027-01-02/tables.md'), 'utf8');
+    expect(tables).toContain('| new | pythonsrc | 1 | 2.0 s | 300 MB | 2.0 s | 4.0 s | 700 MB |');
+    expect(tables).toContain(
+      '| reused | pythonsrc | 1 | 2.0 s | 300 MB | 2.0 s | 4.0 s | 100 MB (largest process) |',
+    );
+  });
+
+  it('dashboard-data.py gives the page the tree, and every row says which figure it has', () => {
+    const out = join(dir, 'dash');
+    // As the runs before this sprint left them: no word on what the figure counts.
+    write(join(out, 'projects.csv'), 'run,project,cpg_rss_mb,joern_rss_mb\n2026-12-31,old,90,80\n');
+    write(join(out, 'runs.csv'), 'run,cpg_peak_rss_mb,joern_peak_rss_mb\n2026-12-31,90,80\n');
+    const gaps = join(dir, 'gaps.csv');
+    write(gaps, 'gap,metric\n');
+    must('python3', ['-I', join(BENCH, 'dashboard-data.py'), runDir, out, gaps]);
+    expect(
+      readCsv(join(out, 'projects.csv')).map((row) => [row.project, ...dashColumns(row)]),
+    ).toEqual([
+      ['old', '90', 'largest process', '90', '80', 'largest process', '80'],
+      ['new', '300.0', 'all processes', '100.0', '700.0', 'all processes', '100.0'],
+      ['reused', '300.0', 'all processes', '100.0', '100.0', 'largest process', '100.0'],
+    ]);
+    const runs = readCsv(join(out, 'runs.csv')).map((row) => [
+      row.cpg_peak_rss_mb,
+      row.cpg_memory_counts,
+      row.joern_peak_rss_mb,
+      row.joern_memory_counts,
+    ]);
+    expect(runs).toEqual([
+      ['90', 'largest process', '80', 'largest process'],
+      ['300.0', 'all processes', '700.0', 'mixed'],
+    ]);
+  });
+});
