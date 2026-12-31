@@ -805,7 +805,7 @@ describe('a name in an annotation that a member of the class has too', () => {
   it('what stands after `try:`, `else:` or `finally:` is no annotation', () => {
     const lines = [
       LINES[0] ?? '',
-      'def go(): ...',
+      'class go: pass',
       'class D:',
       '    def go(): ...',
       '    try: go()',
