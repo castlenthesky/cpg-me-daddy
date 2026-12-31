@@ -392,6 +392,7 @@ describe('`x: T = None`, then `x is None`', () => {
 
 describe('a parameter of Generic[..] that ty knows nothing of', () => {
   const T = importAt(1, 17, 'gone', 'T');
+  const ITEM = importAt(1, 17, 'gone', 'Item');
   it('the imports that give one, and none that `typing` gives', () => {
     const typing = importAt(0, 28, 'typing', 'S');
     const other = importAt(1, 20, 'gone', 'Other');
@@ -453,6 +454,16 @@ describe('a parameter of Generic[..] that ty knows nothing of', () => {
     });
     expect(first).toEqual(lines);
     expect(second).toEqual(lines.map((line, i) => changed[i] ?? line));
+  });
+
+  it('what stands behind the import keeps its place', () => {
+    const lines = ['from typing import Generic', 'from gone import Item; READY = 1'];
+    const { second } = shownOf([...lines, 'class A(Generic[Item]): pass'], fileOf([ITEM]), {
+      isUnknown: () => true,
+    });
+    expect(second[1]).toBe(
+      'from gone import \u01c3   ; READY = 1;from typing import TypeVar as \u01c3Item;Item=\u01c3Item("Item")',
+    );
   });
 
   it('an import that is not where it is said to be stays as it is', () => {
