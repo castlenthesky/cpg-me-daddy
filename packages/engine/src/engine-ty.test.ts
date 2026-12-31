@@ -55,6 +55,7 @@ async function index(
   ty: CheckerLocation = FOUND,
   name = 'm.py',
   source = SOURCE,
+  says: readonly string[] = [],
 ) {
   const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
   roots.push(root);
@@ -68,7 +69,17 @@ async function index(
     },
     createTy: (options) => {
       seen.made.push(options);
-      return silentLink('ty');
+      const link = silentLink('ty');
+      return {
+        ...link,
+        resolve: async (filePath, refs, ctx) => {
+          for (const warning of says) options.onWarning(`${warning} during`);
+          return link.resolve(filePath, refs, ctx);
+        },
+        close: async () => {
+          for (const warning of says) options.onWarning(`${warning} at close`);
+        },
+      };
     },
     locateChecker: () => {
       seen.lookedForOther += 1;
@@ -118,6 +129,13 @@ describe('resolve.python.checker', () => {
     });
     expect(run.warnings).toEqual([]);
     expect(run.health?.detail).toMatch(/; checker ty on$/);
+  });
+
+  it('what the link says of ty is in the report, also what it says at the end (decision 677: never silent)', async () => {
+    const run = await index({ checker: 'fill', basedpyright: 'off' }, FOUND, 'm.py', SOURCE, [
+      'ty:',
+    ]);
+    expect(run.warnings).toEqual(['ty: during', 'ty: at close']);
   });
 
   it.each([['fill' as const], ['auto' as const]])(

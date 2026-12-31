@@ -6,14 +6,14 @@
 //
 // The binary is CPG_TY. In CI it must be there (decision D7): the suite then fails without it. Elsewhere
 // the suite is skipped, the reason in its title.
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { readNodeLocation, type GraphNode } from '@cpg/model';
-import type { ProcessHost, SubprocessHandle } from '@cpg/resolve';
+import type { ProcessHost, Resolver, SubprocessHandle } from '@cpg/resolve';
 import { createMemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nodeProcessHost } from './checker';
+import { createTy, nodeProcessHost } from './checker';
 import { createEngine } from './engine';
 import type { IndexConfig, IndexReport, StoreTarget } from './port';
 
@@ -91,14 +91,37 @@ function rowOf(node: GraphNode): number {
   return location.state === 'present' ? location.value.range.startRow + 1 : 0;
 }
 
+/** `link` as a plain object, its methods still its own. */
+const bound = (link: Resolver): Resolver => ({
+  id: link.id,
+  precision: link.precision,
+  capabilities: link.capabilities,
+  open: (workspace) => link.open(workspace),
+  fileChanged: (path, text) => link.fileChanged(path, text),
+  resolve: (path, refs, ctx) => link.resolve(path, refs, ctx),
+  status: () => link.status(),
+  close: () => link.close(),
+});
+
+/** The edges whose target a checker may name. */
+const USES = new Set(['CALLS', 'IMPORTS', 'REFERENCES', 'USES_TYPE', 'INHERITS_FROM']);
+
 interface Answers {
   readonly report: IndexReport;
+  readonly nodes: readonly GraphNode[];
   readonly root: string;
+  /** Each edge out of `file` that a resolved site writes: `<type> <target>`, sorted. */
+  readonly uses: (file: string) => readonly string[];
   /** `<row, 1-based> <name> <its targets, else its status>` of each call of `file`, by row and name. */
   readonly calls: (file: string) => readonly string[];
 }
 
-async function indexed(files: Files, host: ProcessHost = nodeProcessHost()): Promise<Answers> {
+/** `unreadable`: a file ty's link finds locked, though the pass has read it. */
+async function indexed(
+  files: Files,
+  host: ProcessHost = nodeProcessHost(),
+  unreadable?: string,
+): Promise<Answers> {
   const root = await put(files);
   const memory = createMemoryStore();
   const engine = createEngine(
@@ -113,6 +136,19 @@ async function indexed(files: Files, host: ProcessHost = nodeProcessHost()): Pro
         },
       },
       locateTy: () => ({ kind: 'found', command: TY }),
+      createTy: (options) => {
+        const link = createTy(options);
+        if (unreadable === undefined) return link;
+        const path = join(root, unreadable);
+        return {
+          ...bound(link),
+          open: async (workspace) => {
+            await rename(path, `${path}.away`);
+            await link.open(workspace);
+            await rename(`${path}.away`, path);
+          },
+        };
+      },
     },
   );
   const session = await engine.connect(TARGET, { readOnly: false });
@@ -124,7 +160,13 @@ async function indexed(files: Files, host: ProcessHost = nodeProcessHost()): Pro
   const { nodes, edges } = await memory.readAll();
   return {
     report,
+    nodes,
     root,
+    uses: (file) =>
+      edges
+        .filter(({ type, source }) => USES.has(type ?? '') && source.includes(file))
+        .map(({ type, target }) => `${type ?? ''} ${target}`)
+        .toSorted(),
     calls: (file) =>
       nodes
         .filter((node) => node.type === 'CALL' && node.id.startsWith(`file:${file}:`))
@@ -178,6 +220,11 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         ['2 make unresolved', '2 run unresolved', '3 open unresolved', '4 len external'],
       ],
       [
+        'from a import b',
+        ['from samples import fake', '[fake.make()][0].run()'],
+        [`2 make ${MAKE}`, '2 run unresolved'],
+      ],
+      [
         'from .b import x',
         ['from .fake import make', '[make()][0].run()'],
         [`2 make ${MAKE}`, '2 run unresolved'],
@@ -199,26 +246,24 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       ],
     ];
     it.each(FORMS)('%s: ty is not shown it', async (_, lines, expected) => {
-      const { calls, report } = await indexed({
+      const { calls, report, uses } = await indexed({
         ...TWO,
         [USE]: [...lines, IMPORT_OWN, OWN, ''].join('\n'),
       });
+      expect(uses(USE)).toContain('CALLS `p-b/bb/own.py`/Own#hi().');
+      expect(uses(USE).filter((use) => use.includes('`p-a/'))).toEqual([]);
       expect(calls(USE)).toEqual([...expected, ...ownCalls(lines.length + 2)]);
       expect(report.warnings).toEqual([]);
     });
 
-    // Points 1 and 3: python-path finds the module, so Python never reaches the other branch.
-    it.each([
-      ['try:', 'except ImportError:'],
-      ['if TYPE_CHECKING:', 'else:'],
-    ])('%s ... %s: the other branch answers nothing for the hidden name', async (first, other) => {
-      const { calls } = await indexed({
+    // Points 1 and 3. python-path finds the module, so the import binds the name (decisions 163c and 166).
+    it('try/except ImportError: the other branch answers nothing for the hidden name', async () => {
+      const { calls, uses } = await indexed({
         ...TWO,
         [USE]: [
-          'from typing import TYPE_CHECKING',
-          first,
+          'try:',
           '    from samples.fake import Fake',
-          other,
+          'except ImportError:',
           '    class Fake:',
           '        def run(self): return 2',
           '[Fake()][0].run()',
@@ -228,9 +273,62 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           '',
         ].join('\n'),
       });
-      const targets = calls(USE).filter((call) => call.includes(' run '));
-      expect(targets).toEqual(['7 run unresolved', '8 run unresolved']);
-      expect(calls(USE).slice(-2)).toEqual(ownCalls(10));
+      expect(calls(USE)).toEqual([
+        '6 Fake `p-b/samples/fake.py`/Fake#',
+        '6 run unresolved',
+        '7 run unresolved',
+        ...ownCalls(9),
+      ]);
+      expect(uses(USE).filter((use) => use.includes('`p-a/'))).toEqual([]);
+    });
+
+    it('a module nobody has: the `except` branch is what Python runs, and it answers', async () => {
+      const { calls } = await indexed({
+        ...TWO,
+        [USE]: [
+          'from .fake import make',
+          'try:',
+          '    from absent.mod import F',
+          'except ImportError:',
+          '    class F:',
+          '        def run(self): return 2',
+          '[F()][0].run()',
+          '',
+        ].join('\n'),
+      });
+      expect(calls(USE)).toContain('7 run `p-b/samples/use.py`/F#run().');
+    });
+
+    it('if TYPE_CHECKING, and in annotations, bases and reads: no use of the hidden name lands in p-a', async () => {
+      const { uses } = await indexed({
+        ...TWO,
+        [USE]: [
+          'from typing import TYPE_CHECKING',
+          'if TYPE_CHECKING:',
+          '    from samples.fake import Fake',
+          'def f(given: "Fake", other: Fake) -> Fake:',
+          '    [given][0].run()',
+          '    return [other][0].run',
+          'class Low(Fake): pass',
+          '[Low()][0].run()',
+          IMPORT_OWN,
+          OWN,
+          '',
+        ].join('\n'),
+      });
+      expect(uses(USE)).toContain('CALLS `p-b/bb/own.py`/Own#hi().');
+      expect(uses(USE).filter((use) => use.includes('`p-a/'))).toEqual([]);
+    });
+
+    it('the package whose copy ty does read keeps its links: nothing is hidden there', async () => {
+      const { calls } = await indexed({
+        ...TWO,
+        'p-a/samples/use.py': 'from samples.fake import make\n[make()][0].run()\n',
+      });
+      expect(calls('p-a/samples/use.py')).toEqual([
+        '2 make `p-a/samples/fake.py`/make().',
+        '2 run `p-a/samples/fake.py`/Fake#run().',
+      ]);
     });
 
     it('a hidden name is no outer definition of the same name, nor a builtin', async () => {
@@ -301,6 +399,21 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       ]);
     });
 
+    it('a file that cannot be read when ty starts and is never asked: no edge rests on its import (decision 700)', async () => {
+      const files: Files = {
+        ...TWO,
+        // No site of its own that ty is asked for: `make` is python-path's.
+        'p-b/bb/third.py': 'from samples.fake import make\nbuilt = [make()]\n',
+        [USE]: 'from bb.third import built\nbuilt[0].run()\n',
+      };
+      const open = await indexed(files);
+      expect(open.calls(USE)).toEqual(['2 run unresolved']);
+      const { calls, report } = await indexed(files, nodeProcessHost(), 'p-b/bb/third.py');
+      expect(calls(USE)).toEqual(['2 run unresolved']);
+      expect(report.warnings).toHaveLength(1);
+      expect(report.warnings[0]).toContain('p-b/bb/third.py');
+    });
+
     it('a server that dies is given the same text when it starts again', async () => {
       const inner = nodeProcessHost();
       let spawned = 0;
@@ -325,7 +438,8 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       );
       expect(spawned).toBe(2);
       expect(calls(USE)).toEqual([`2 make ${MAKE}`, '2 run unresolved', ...ownCalls(4)]);
-      expect(report.warnings.filter((warning) => /p-a/.test(warning))).toEqual([]);
+      // One warning at most, and only of sites the first life took with it.
+      for (const warning of report.warnings) expect(warning).toMatch(/ty did not answer|degraded/);
     });
 
     it('writes nothing in the project', async () => {
@@ -444,6 +558,32 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           'g',
           [],
         ],
+        ['one function', 'def f():\n    g = one\n    g()', 'g', ['one().']],
+        ["a parameter's default is not what is passed", 'def f(g=one): g()', 'g', []],
+        [
+          'an attribute set again to a value of no known type',
+          'class H:\n    def __init__(self, v):\n        self.k = one\n        self.k = v\ndef f(h: H): h.k()',
+          'k',
+          [],
+        ],
+        [
+          'a name from a module nobody has',
+          'from absent import thing\ndef f():\n    t = thing\n    t()',
+          't',
+          [],
+        ],
+        [
+          'a method decorated into an object: the def (decision 684)',
+          'class Deco:\n    def __init__(self, fn): pass\n    def __call__(self): pass\nclass H:\n    @Deco\n    def m(self): pass\ndef f(h: H): h.m()',
+          'm',
+          ['H#m().'],
+        ],
+        [
+          'one object with __call__ or another: ty names only one (decision 682)',
+          'class Pick:\n    def __call__(self): pass\ndef f(t: Tool | Pick): t()',
+          't',
+          [],
+        ],
         ['an object with __call__', 'def f(t: Tool): t()', 't', ['Tool#__call__().']],
         [
           'a function or a lambda: not all is known',
@@ -474,6 +614,35 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         const { calls } = await indexed({ 'm.py': [...HEAD, ''].join('\n') });
         expect(calls('m.py')).toContain(`6 cls ${inM('Base#')}`);
         expect(calls('m.py')).toContain(`11 __init__ ${inM('Base#__init__().')}`);
+      });
+
+      it('an overload set is one definition: resolved, not ambiguous (decision 679a)', async () => {
+        const { nodes, calls } = await indexed({
+          'm.py': [
+            'from typing import overload',
+            'class K:',
+            '    @overload',
+            '    def go(self, x: int) -> int: ...',
+            '    @overload',
+            '    def go(self, x: str) -> str: ...',
+            '    def go(self, x): return x',
+            '[K()][0].go(1)',
+            '',
+          ].join('\n'),
+        });
+        expect(calls('m.py')).toContain('8 go `m.py`/K#go().');
+        const statusOf = nodes.find(({ data }) => data?.['callee_name'] === 'go')?.data;
+        expect(statusOf?.['resolution_status']).not.toBe('ambiguous');
+      });
+
+      it('a class named in an annotation is used as a type; a function named there is not (decision 685)', async () => {
+        const { uses } = await indexed({
+          'lib/__init__.py': '',
+          'lib/m.py': 'class K: pass\ndef fn(): pass\n',
+          'use.py': 'import lib.m\nm = lib.m\ndef f(a: m.K, b: m.fn): pass\n',
+        });
+        const types = uses('use.py').filter((use) => use.startsWith('USES_TYPE'));
+        expect(types).toEqual(['USES_TYPE `lib/m.py`/K#']);
       });
 
       it('a `.pyi` beside the `.py` it describes: the `.py` answers', async () => {

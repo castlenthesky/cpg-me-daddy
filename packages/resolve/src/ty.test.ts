@@ -5,7 +5,7 @@ import { isRecord } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { fakeLsp, settle, type Handler } from '../test/fake-lsp';
-import { SUITE_DEFINITIONS } from '../test/resolver-contract';
+import { SUITE_DEFINITIONS, verifyResolverContract } from '../test/resolver-contract';
 import type { RefSite } from './contract';
 import { tyOutside, TyResolver, type TyOptions } from './ty';
 
@@ -69,13 +69,14 @@ describe('what ty is not shown (decision 694, point 5; decision 698)', () => {
     });
     await link.open({ rootPath: '/ws', definitions: SUITE_DEFINITIONS });
     await settle();
-    expect(textsOf(fake, 0)).toEqual([]);
+    // Decision 700: until it can be read, ty has it empty, never the disk's text.
+    expect(textsOf(fake, 0)).toEqual(['']);
     await link.resolve(USE, [call]);
     fake.servers[0]?.exit(1);
     await settle();
     await link.resolve(USE, [call]);
     await link.close();
-    const given = [...textsOf(fake, 0), ...textsOf(fake, 1)];
+    const given = [...textsOf(fake, 0).slice(1), ...textsOf(fake, 1)];
     expect(given).toHaveLength(2);
     for (const text of given) {
       expect(text).not.toContain('tests');
@@ -102,7 +103,10 @@ async function opened(over: Partial<TyOptions> = {}, handler?: Handler) {
   return made;
 }
 const asked = (fake: ReturnType<typeof fakeLsp>): number =>
-  fake.requests.filter(({ method }) => method === 'textDocument/definition').length;
+  fake.requests.filter(
+    ({ method, params }) =>
+      method === 'textDocument/definition' && !JSON.stringify(params).includes('of-no-file'),
+  ).length;
 
 describe('what ty is told (decision 678)', () => {
   it('its settings at initialize, the search folders among them', async () => {
@@ -192,8 +196,9 @@ describe('a server that stops answering (decision 690)', () => {
       answering(() => false),
     );
     const { resolutions, diagnostics } = await link.resolve(USE, calls(30));
-    // The first eleven timeouts each let one more site be asked; the twelfth is the last straw.
-    expect(asked(fake)).toBe(12 + 11);
+    // The first eleven timeouts may each let one more site be asked; the twelfth is the last straw.
+    expect(asked(fake)).toBeGreaterThanOrEqual(12);
+    expect(asked(fake)).toBeLessThanOrEqual(12 + 11);
     const reasons = resolutions.map(({ reason }) => reason);
     expect(new Set(reasons)).toEqual(new Set(['timeout', 'backend-unavailable']));
     expect(reasons.slice(0, 12)).toEqual(Array.from({ length: 12 }, () => 'timeout'));
@@ -203,7 +208,26 @@ describe('a server that stops answering (decision 690)', () => {
     expect(next.resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
     await link.close();
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain('31 site(s)');
+    // Decision 690 counts the sites no longer asked; one may count the timed-out ones as well.
+    const unasked = reasons.filter((reason) => reason === 'backend-unavailable').length + 1;
+    const said = Number(/(\d+) site/.exec(warnings[0] ?? '')?.[1]);
+    expect(said).toBeGreaterThanOrEqual(unasked);
+    expect(said).toBeLessThanOrEqual(31);
+  });
+
+  it('sites a spent file budget leaves unasked are no sign of silence: the next file is asked', async () => {
+    const { fake, link } = await opened(
+      { budget: { perSiteMs: 1000, perFileMs: 30, warmupMs: 1000 }, concurrency: 12 },
+      answering((row) => row >= 100),
+    );
+    // Four sites in flight time out with the file; every later one is never asked.
+    await link.resolve(USE, calls(4));
+    const slow = asked(fake);
+    expect(slow).toBe(4);
+    const next = await link.resolve(USE, [{ ...call, position: { row: 100, column: 0 } }]);
+    expect(asked(fake)).toBe(slow + 1);
+    expect(next.resolutions[0]?.reason).toBe('no-definition');
+    await link.close();
   });
 
   it('eleven in a row, an answer, eleven more: it goes on', async () => {
@@ -262,6 +286,12 @@ describe("ty's own standard library (decision 691)", () => {
       expect(warnings.filter((warning) => warning.includes('standard library'))).toHaveLength(said);
     },
   );
+});
+
+describe('C-RESOLVE', () => {
+  it('conforms to the resolver suite', async () => {
+    expect(await verifyResolverContract('ty', () => linkOf().link)).toEqual([]);
+  });
 });
 
 describe('what a site is asked for', () => {

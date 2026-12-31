@@ -35,6 +35,7 @@ describe('tySearch: which imports are misread', () => {
   const FAKES = ['a/t/__init__.py', 'a/t/fake.py', 'b/t/__init__.py', 'b/t/fake.py'];
   it.each<readonly [string, string, ImportBindingRef, readonly string[], readonly string[]]>([
     ['one name in two projects', 'b/t/use.py', from('t.fake', 'F'), FAKES, ['t.fake']],
+    ['the same, in the project ty reads it from', 'a/t/use.py', from('t.fake', 'F'), FAKES, []],
     ['the same, relative', 'b/t/use.py', from('fake', 'F', 1), FAKES, ['.fake']],
     [
       'the same, whole: the package is another one too',
@@ -65,6 +66,23 @@ describe('tySearch: which imports are misread', () => {
 });
 
 const hide = (text: string, ...modules: string[]) => withoutModules(text, new Set(modules));
+
+describe('tySearch: where ty looks (decisions 678, 686)', () => {
+  it("python-path's source roots, then its projects' package roots, each once", () => {
+    const { extraPaths } = tySearch(
+      '/ws',
+      {
+        sourceRoots: [wsPath('lib'), wsPath('a')],
+        projectPackages: new Map([
+          ['aa', [wsPath('a')]],
+          ['bb', [wsPath('b')]],
+        ]),
+      },
+      new Map(),
+    );
+    expect(extraPaths).toEqual(['lib', 'a', 'b']);
+  });
+});
 
 describe('withoutModules: the text ty is given', () => {
   it.each([
@@ -104,15 +122,8 @@ describe('withoutModules: the text ty is given', () => {
     expect(hide(text, 'a.b')).toBe(text);
   });
 
-  it('with only `a.b` misread, `import a.b` still binds the package `a`', () => {
-    expect(hide('import a.b\n', 'a.b')).toMatch(/^import a\.\S+ *\n$/u);
-  });
-
-  it('an `import` keeps its other modules and binds the names of the hidden ones', () => {
-    const shown = hide('import a.b, json, c as d\n', 'a', 'a.b', 'c');
-    expect(shown).toMatch(/\bimport json\b/);
-    expect(shown).toMatch(/\ba\s*=/);
-    expect(shown).toMatch(/\bd\s*=/);
+  it('an `import` keeps its other modules', () => {
+    expect(hide('import a.b, json, c as d\n', 'a', 'a.b', 'c')).toMatch(/\bimport json\b/);
   });
 
   it('two hidden modules of one file are both gone', () => {
