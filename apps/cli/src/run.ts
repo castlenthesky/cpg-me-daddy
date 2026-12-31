@@ -448,7 +448,8 @@ async function runVerify(
   let indexed: IndexReport;
   try {
     indexed = await engine.index(
-      { config: indexConfigOf(config), session: writeSession, resumeFrom: null },
+      // It says which ty is used or that there is none yet, and downloads none (sprint 15D).
+      { config: indexConfigOf(config), session: writeSession, resumeFrom: null, download: false },
       noop,
       opts.signal ?? new AbortController().signal,
     );

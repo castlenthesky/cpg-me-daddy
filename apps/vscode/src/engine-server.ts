@@ -30,9 +30,6 @@ export interface TyHost {
   readonly onFailed: (why: string) => void;
 }
 
-/** SEAT (sprint 15D): it hears and tells nothing. */
-const NO_TY: TyHost = { failed: undefined, say: () => {}, onFailed: () => {} };
-
 /**
  * Serves one engine on `port`.
  * - `create`: `create(config, backend, ty)` makes the engine, once. When it throws, every later call is
@@ -153,7 +150,11 @@ export function serveEngine(
       case 'create':
         if (engine !== undefined) return;
         try {
-          const made = create(message.config, makeBackend(message.watch), NO_TY);
+          const made = create(message.config, makeBackend(message.watch), {
+            failed: message.tyFailed,
+            say: (line) => post({ type: 'say', line }),
+            onFailed: (why) => post({ type: 'ty-failed', why }),
+          });
           engine = () => made;
         } catch (thrown: unknown) {
           engine = () => {

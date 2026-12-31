@@ -13,10 +13,10 @@ import type {
   createEngine,
   isFileSync,
   locateBasedpyright,
-  locateTy,
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
+  tyFinder,
 } from '@cpg/engine';
 import type { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { parseArgs, USAGE } from './args';
@@ -107,22 +107,29 @@ function main(): void {
   serve(args.workspace, args.config, version);
 }
 
+/** One line of the server's on stderr. */
+function log(line: string): void {
+  process.stderr.write(`cpg-mcp: ${line}\n`);
+}
+
 function serve(workspace: string, configFile: string | undefined, version: string): void {
   const engine: {
     createEngine: typeof createEngine;
     isFileSync: typeof isFileSync;
     locateBasedpyright: typeof locateBasedpyright;
-    locateTy: typeof locateTy;
     bundledBasedpyright: typeof bundledBasedpyright;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
     trackedIgnored: typeof trackedIgnored;
+    tyFinder: typeof tyFinder;
   } = load('@cpg/engine');
   const stdio: { serveStdio: typeof serveStdio } = load('@modelcontextprotocol/server/stdio');
   const graph: { attachGraph: typeof attachGraph } = load('./graph-source.js');
   const server: { buildServer: typeof buildServer } = load('./server.js');
   const askGit = (root: string): ReturnType<typeof trackedIgnored> =>
     engine.trackedIgnored(root, process.env);
+  /** Finds ty, and downloads the pinned one once when there is none (sprint 15D). */
+  const findTy = engine.tyFinder({ env: process.env, say: log });
   const source = graph.attachGraph({
     workspace,
     configFile,
@@ -133,7 +140,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
         // Owner decision 2026-12-22: basedpyright is on by default, so this host finds it too.
         locateChecker: () =>
           engine.locateBasedpyright(process.env, engine.isFileSync, engine.bundledBasedpyright()),
-        locateTy: () => engine.locateTy(process.env, engine.isFileSync),
+        locateTy: findTy,
         locatePython: engine.locateCpython(
           process.env,
           engine.isFileSync,
@@ -143,9 +150,7 @@ function serve(workspace: string, configFile: string | undefined, version: strin
         trackedIgnored: askGit,
       }),
     trackedIgnored: askGit,
-    log: (line) => {
-      process.stderr.write(`cpg-mcp: ${line}\n`);
-    },
+    log,
     now: () => Date.now(),
   });
   const handle = stdio.serveStdio(() => server.buildServer(source, version));

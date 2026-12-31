@@ -85,6 +85,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // BMO-155 (decisions 177b and 179): each engine runs in a worker with a capped young generation,
   // while one @parcel/watcher backend stays on the extension host's main thread.
   const backend = createParcelWatchBackend({ realpath });
+  const ty: { failed?: string } = {};
 
   // Controller decision 202: a view VS Code resolves on its own starts nothing (GraphSession.viewResolved),
   // and a show waits for VS Code's resolve at most GRAPH_VIEW_RESOLVE_MS.
@@ -105,9 +106,8 @@ export function activate(context: vscode.ExtensionContext): void {
         Worker,
         entry: join(__dirname, 'engine-worker.js'),
         backend,
-        // SEAT (sprint 15D)
-        say: () => {},
-        ty: {},
+        say: (line) => log.info(line),
+        ty,
       }),
     fileSystem: workspaceFileSystem(uriOf),
     opener: createSourceOpener(uriOf),

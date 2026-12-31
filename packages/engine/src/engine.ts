@@ -673,6 +673,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const configuration = await readConfiguration(indexDeps, ctx, walked.result);
     const judged = await judgeFiles(indexDeps, ctx, walked.pythonTargets);
     const pass = await resolveFiles(indexDeps, ctx, configuration, judged.extractedFiles, ts);
+    // A stop while files are read, or while ty is downloaded, writes nothing either (C-CLI I-27).
+    if (signal.aborted) return interruptedRun(indexDeps, ctx, walked);
     const stages: IndexStages = {
       walked: atReadRevisions(walked, configuration),
       configuration,

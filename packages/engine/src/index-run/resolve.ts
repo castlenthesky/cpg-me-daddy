@@ -50,8 +50,10 @@ async function withTy(
       `resolve.python.checker is fill and resolve.python.basedpyright is ${other}: ty runs, basedpyright does not`,
     );
   }
-  // SEAT (sprint 15D): the run's own signal and download, the location's note and how.
-  const location = await deps.locateTy({ signal: AbortSignal.abort(), download: true });
+  const location = await deps.locateTy({
+    signal: ctx.signal,
+    download: ctx.req.download !== false,
+  });
   if (location.kind === 'unavailable') {
     deps.recordChecker('python', { state: 'unavailable', reason: location.reason, name: 'ty' });
     ctx.warnings.push(
@@ -59,11 +61,14 @@ async function withTy(
     );
     return base;
   }
-  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty' });
+  const { command, how, note } = location;
+  if (note !== undefined) ctx.warnings.push(note);
+  const at = how === undefined ? {} : { at: `${command} (${how})` };
+  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty', ...at });
   return (options) => {
     const { extraPaths, misread } = tySearch(root, options, pythonImports(files));
     const link = deps.createTy({
-      command: location.command,
+      command,
       host: deps.processHost,
       budget: budgetOf(ctx),
       outsideExternal: true,

@@ -97,6 +97,13 @@ jobs:
           workspaces: packages/parse/native
       - run: bun run check
 
+      # The pinned ty that cpg downloads by itself (sprint 15D): the one test that reaches the internet. It
+      # holds every pin against the release's own sha256.sum, downloads one build and runs it. Once, on Linux.
+      - run: bunx vitest run packages/engine/src/ty/download-real.test.ts
+        if: ${{ runner.os == 'Linux' }}
+        env:
+          CPG_TY_DOWNLOAD_TEST: '1'
+
       # coverage/** is a turbo output of //#test:coverage, so it exists on a cache hit too: no
       # second test run is needed. Ubuntu only: one copy is enough.
       - uses: actions/upload-artifact@v7

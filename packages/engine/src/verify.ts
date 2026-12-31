@@ -494,7 +494,13 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
 export type CheckerRecord =
   | { readonly state: 'off' }
   | { readonly state: 'unavailable'; readonly reason: string; readonly name?: 'ty' }
-  | { readonly state: 'on'; readonly withoutChecker: readonly string[]; readonly name?: 'ty' };
+  | {
+      readonly state: 'on';
+      readonly withoutChecker: readonly string[];
+      readonly name?: 'ty';
+      /** The server's path and how it was found. */
+      readonly at?: string;
+    };
 
 export type ResolveRecord =
   | {
@@ -541,7 +547,8 @@ export type ResolveRecord =
  * summary and its report, then the checker part from `record.checker` (absent or off: nothing):
  * `; checker basedpyright unavailable: <reason>`; `; checker basedpyright on`; or, when
  * `withoutChecker` has n paths, `; checker basedpyright on, <n> file(s) hold python-path answers
- * until the next index: <paths>` (code-unit order, joined by `, `); then the TypeScript checker's part
+ * until the next index: <paths>` (code-unit order, joined by `, `), `on, <record.checker.at>` in place of
+ * `on` when it says where the server is; then the TypeScript checker's part
  * from `record.tsChecker` (U9.1.3, decision 542) in the same three forms, `ts-checker` in place of
  * `basedpyright` and `ts-path` in place of `python-path`. The checker part and
  * timedOutSites never change a state; the stale and fail details carry them too. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
@@ -561,8 +568,9 @@ function checkerPart(
     return `; checker ${name} unavailable: ${checker.reason}`;
   }
   const paths = checker.withoutChecker.toSorted(compareCodeUnits);
-  if (paths.length === 0) return `; checker ${name} on`;
-  return `; checker ${name} on, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
+  const on = `; checker ${name} on${checker.at === undefined ? '' : `, ${checker.at}`}`;
+  if (paths.length === 0) return on;
+  return `${on}, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
 }
 
 /** Which Python checker a record is of: `ty` when it says so, else basedpyright. */

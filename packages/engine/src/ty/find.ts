@@ -1,8 +1,14 @@
 // Which ty a host gives the engine: the user's own, or the pinned release cpg downloads once (sprint 15D;
-// loop 15 decisions 696 and 731). SEAT. locateTy (../checker) is the search without a download.
-import type { CheckerLocation, TyAsk } from '../checker';
-import type { TyLimits } from './install';
-import type { TyBuild } from './release';
+// loop 15 decisions 696 and 731). REAL. locateTy (../checker) is the search without a download.
+import { isRecord } from '@cpg/model';
+import { TY_VERSION } from '@cpg/resolve';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { isFileSync, locateTy, tysOnPath, type CheckerLocation, type TyAsk } from '../checker';
+import { installTy, sha256Of, whyOf, type TyLimits } from './install';
+import { TY_PINS, TY_RELEASES, type TyBuild } from './release';
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -33,17 +39,84 @@ export interface TyFinderOptions {
   readonly versionMs?: number;
 }
 
-/** Whether the C library is musl, by Node's report of a Linux process: it names the glibc, and no musl. SEAT. */
-export function isMusl(_report: unknown): boolean {
-  throw new Error('SEAT: isMusl (sprint 15D)');
+/** Whether the C library is musl, by Node's report of a Linux process: it names the glibc, and no musl. */
+export function isMusl(report: unknown): boolean {
+  const header = isRecord(report) ? report['header'] : undefined;
+  return !(isRecord(header) && typeof header['glibcVersionRuntime'] === 'string');
 }
+
+/** Node's report of this process. */
+function ownReport(): unknown {
+  // oxlint-disable-next-line prefer-destructuring -- no-env.test.ts lets no engine source destructure process
+  const report = process.report;
+  // Else the report looks up the name of each peer the process is connected to. @types/node lacks the key.
+  const before: unknown = Reflect.get(report, 'excludeNetwork');
+  Reflect.set(report, 'excludeNetwork', true);
+  try {
+    return report.getReport();
+  } finally {
+    Reflect.set(report, 'excludeNetwork', before);
+  }
+}
+
+/** This machine. */
+function thisMachine(): TyMachine {
+  let home: string | undefined;
+  try {
+    home = homedir();
+  } catch {
+    home = undefined;
+  }
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    musl: process.platform === 'linux' && isMusl(ownReport()),
+    home,
+  };
+}
+
+const absolute = (path: string | undefined): string | undefined =>
+  path !== undefined && isAbsolute(path) ? path : undefined;
 
 /**
  * The user's cache folder: XDG_CACHE_HOME when it is absolute (its specification ignores another), else the
  * platform's own under the home folder. undefined: neither is known.
  */
-export function cacheFolder(_env: Env, _machine: TyMachine): string | undefined {
-  throw new Error('SEAT: cacheFolder (sprint 15D)');
+export function cacheFolder(env: Env, { platform, home }: TyMachine): string | undefined {
+  const local = platform === 'win32' ? absolute(env['LOCALAPPDATA']) : undefined;
+  const known = absolute(env['XDG_CACHE_HOME']) ?? local;
+  if (known !== undefined) return known;
+  const user = absolute(env['HOME']) ?? absolute(home);
+  if (user === undefined) return undefined;
+  const own: Partial<Record<string, readonly string[]>> = {
+    darwin: ['Library', 'Caches'],
+    win32: ['AppData', 'Local'],
+  };
+  return join(user, ...(own[platform] ?? ['.cache']));
+}
+
+/** What `path --version` says its version is, if it says it is ty; undefined too when it does not run. */
+function versionOf(path: string, ms: number): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    try {
+      execFile(path, ['--version'], { timeout: ms, killSignal: 'SIGKILL' }, (error, stdout) => {
+        resolve(error === null ? /^ty (\d\S*)/.exec(stdout)?.[1] : undefined);
+      });
+    } catch {
+      // Node throws some failed spawns, such as of a file that is no program.
+      resolve(undefined);
+    }
+  });
+}
+
+/** Why a run that was stopped has no ty. */
+const STOPPED = 'its download was interrupted';
+
+/** `path` is `build`'s program, a file that is something else, or no file. */
+async function keptState(path: string, build: TyBuild): Promise<'whole' | 'damaged' | 'absent'> {
+  if (!isFileSync(path)) return 'absent';
+  const bytes = await readFile(path).catch(() => undefined);
+  return bytes !== undefined && sha256Of(bytes) === build.program ? 'whole' : 'damaged';
 }
 
 /**
@@ -59,6 +132,105 @@ export function cacheFolder(_env: Env, _machine: TyMachine): string | undefined 
  * CPG_TY_DOWNLOAD is the environment's, as CPG_TY is, and no key of cpg.config.yaml: whether a machine may
  * use the network is not for a file checked in with the code to say.
  */
-export function tyFinder(_options: TyFinderOptions): (ask: TyAsk) => Promise<CheckerLocation> {
-  return () => Promise.reject(new Error('SEAT: tyFinder (sprint 15D)'));
+export function tyFinder(options: TyFinderOptions): (ask: TyAsk) => Promise<CheckerLocation> {
+  const { env, say, onFailed, versionMs = 5000 } = options;
+  let { failed, machine } = options;
+  let running: Promise<string | undefined> | undefined;
+
+  /** The download, once at a time and never again after it failed: why it did, else undefined. */
+  function download(
+    url: string,
+    build: TyBuild,
+    to: string,
+    because: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    running ??= (async () => {
+      say(
+        `downloading ty ${TY_VERSION} (${(build.bytes / 1e6).toFixed(1)} MB) from ${url} to ${to}${because}; CPG_TY_DOWNLOAD=off forbids it`,
+      );
+      try {
+        const { limits } = options;
+        const request = { url, env, signal, ...(limits === undefined ? {} : { limits }) };
+        await installTy(build, to, request);
+        return undefined;
+      } catch (error: unknown) {
+        if (signal.aborted) return STOPPED;
+        failed = `its download failed: ${whyOf(error)}`;
+        onFailed?.(failed);
+        return failed;
+      } finally {
+        running = undefined;
+      }
+    })();
+    return running;
+  }
+
+  /** The kept copy's path, downloaded if need be, or why it cannot be had. */
+  async function pinned(
+    ask: TyAsk,
+    because: string,
+  ): Promise<{ readonly path: string } | { readonly why: string }> {
+    machine ??= thisMachine();
+    const { platform, arch, musl } = machine;
+    const target = `${platform}-${arch}${platform === 'linux' ? (musl ? '-musl' : '-gnu') : ''}`;
+    const { from = TY_RELEASES, build = TY_PINS[TY_VERSION][target] } = options.release ?? {};
+    if (build === undefined) return { why: `its release has no build for ${target}` };
+    const cache = cacheFolder(env, machine);
+    if (cache === undefined)
+      return { why: 'there is no folder to keep a download in; XDG_CACHE_HOME can name one' };
+    const program = platform === 'win32' ? 'ty.exe' : 'ty';
+    const path = join(cache, 'cpg', 'ty', TY_VERSION, target, program);
+    const state = await keptState(path, build);
+    if (state !== 'whole') {
+      const lack =
+        state === 'damaged' ? `the copy at ${path} is damaged` : 'none is downloaded yet';
+      const allowed = env['CPG_TY_DOWNLOAD'] ?? '';
+      if (allowed !== '' && allowed !== 'on')
+        return { why: `${lack}, and CPG_TY_DOWNLOAD is ${allowed}` };
+      if (failed !== undefined) return { why: failed };
+      if (!ask.download) return { why: `${lack}; cpg index downloads it` };
+      const reason = state === 'damaged' ? `; ${lack}` : because;
+      const url = `${from}/${TY_VERSION}/ty-${build.name}`;
+      let why = await download(url, build, path, reason, ask.signal);
+      // It was another run's download, and that run was stopped: this one is not.
+      while (why === STOPPED && !ask.signal.aborted)
+        // oxlint-disable-next-line no-await-in-loop -- one download at a time
+        why = await download(url, build, path, reason, ask.signal);
+      // Another cpg may have put it there while this one failed to.
+      if (why !== undefined && (await keptState(path, build)) !== 'whole') return { why };
+    }
+    return (await versionOf(path, versionMs)) === TY_VERSION
+      ? { path }
+      : { why: `the copy at ${path} is right but does not run here` };
+  }
+
+  return async (ask) => {
+    if ((env['CPG_TY'] ?? '') !== '') {
+      const named = locateTy(env, isFileSync);
+      return named.kind === 'found' ? { ...named, how: 'named by CPG_TY' } : named;
+    }
+    const passed: string[] = [];
+    let other: { readonly command: string; readonly version: string } | undefined;
+    for (const command of tysOnPath(env).filter(isFileSync)) {
+      // oxlint-disable-next-line no-await-in-loop -- PATH's order: a later one is asked only when needed
+      const version = await versionOf(command, versionMs);
+      if (version === TY_VERSION) return { kind: 'found', command, how: `ty ${version} on PATH` };
+      passed.push(`${command} is ${version === undefined ? 'not ty' : `ty ${version}`}`);
+      if (version !== undefined) other ??= { command, version };
+    }
+    const on = passed.length === 0 ? '' : ` (${passed.join(', ')})`;
+    const because = on === '' ? '' : `; cpg is tested with it and passes over the one on PATH${on}`;
+    const found = await pinned(ask, because);
+    if ('path' in found)
+      return { kind: 'found', command: found.path, how: `ty ${TY_VERSION}, downloaded by cpg` };
+    if (other !== undefined)
+      return {
+        kind: 'found',
+        command: other.command,
+        how: `ty ${other.version} on PATH`,
+        note: `ty ${TY_VERSION} is not used: ${found.why}`,
+      };
+    return { kind: 'unavailable', reason: `no ty ${TY_VERSION} on PATH${on}, and ${found.why}` };
+  };
 }
