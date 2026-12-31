@@ -578,6 +578,18 @@ describe('resolver-harness.yml (U6c.3c, controller decision 151e)', () => {
       'bun run harness:resolve',
     ]);
     const at = (pred) => job.steps.findIndex(pred);
+    // Sprint 14X: the engine parses with the Rust addon, which no checkout holds. The toolchain is ci.yml's.
+    const { scripts } = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8'));
+    expect(scripts['harness:resolve']).toContain('node tools/build-native.mjs --if-missing && ');
+    const RUST = 'dtolnay/rust-toolchain@';
+    const rust = job.steps[at((step) => step.uses?.startsWith(RUST))];
+    expect(rust).toBeDefined();
+    expect(rust).toEqual(
+      workflow('ci.yml').jobs.check.steps.find((step) => step.uses?.startsWith(RUST)),
+    );
+    expect(at((step) => step === rust)).toBeLessThan(
+      at((step) => step.run === 'bun run harness:resolve'),
+    );
     expect(at((step) => step.uses?.startsWith('astral-sh/setup-uv@'))).toBeGreaterThan(-1);
     expect(at((step) => step.uses?.startsWith('astral-sh/setup-uv@'))).toBeLessThan(
       at((step) => step.run === 'uv tool install basedpyright==1.40.2'),

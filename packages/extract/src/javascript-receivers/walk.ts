@@ -210,13 +210,13 @@ const allHeld = (ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): reado
 
 /** Notes what the file gives away; what a function returns, `by` it. */
 function give(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self, by?: number): void {
-  ctx.given.push(...allHeld(ctx, nodes, self).map((held) => ({ held, by })));
+  for (const held of allHeld(ctx, nodes, self)) ctx.given.push({ held, by });
 }
 
 /** Notes that something keeps what `nodes` hold; a `new` there has no other name. */
 function noteKept(ctx: Reading, nodes: readonly SyntaxNode[], self?: Self): void {
   const named = nodes.filter((node) => unwrap(node).type !== 'new_expression');
-  ctx.keeps.push(...allHeld(ctx, named, self));
+  for (const held of allHeld(ctx, named, self)) ctx.keeps.push(held);
 }
 
 /** Notes that `held` is the prototype of `object`: a call reads what it keeps as the object's own. */

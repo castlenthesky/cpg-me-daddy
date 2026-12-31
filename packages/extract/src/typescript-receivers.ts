@@ -43,6 +43,7 @@ import {
   spanKey,
   writesIn,
 } from './local-functions';
+import { endsEarly } from './child-around';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
 import { isKeptMember } from './opened-scopes';
 import { isCast } from './typescript-views';
@@ -96,39 +97,6 @@ function hasDirectDamage(node: SyntaxNode, skip: SyntaxNode): boolean {
     (child) =>
       !sameSpan(child, skip) && (child.type === 'ERROR' || child.startIndex === child.endIndex),
   );
-}
-
-/** Whether tree-sitter ended `node` early inside `scope` (decision 222(3), same test as typescript.ts). */
-function endsEarly(node: SyntaxNode, scope: SyntaxNode): boolean {
-  const path: SyntaxNode[] = [];
-  let current = scope;
-  while (!sameSpan(current, node)) {
-    const child = current.namedChildren.find(
-      (c) =>
-        c.startIndex <= node.startIndex && node.endIndex <= c.endIndex && c.endIndex > c.startIndex,
-    );
-    if (child === undefined) return false;
-    path.push(child);
-    current = child;
-  }
-  for (let i = path.length - 1; i >= 0; i -= 1) {
-    // `path` is filled by this walk, so both indexes exist.
-    const pathNode = path[i]!;
-    const parent = i === 0 ? scope : path[i - 1]!;
-    const siblings = parent.namedChildren;
-    const index = siblings.findIndex((sibling) => sameSpan(sibling, pathNode));
-    // `pathNode` was taken from `siblings`, so `index` is never -1.
-    const next = siblings[index + 1];
-    if (next === undefined) continue;
-    if (next.type !== 'ERROR' || next.startIndex < node.endIndex) return false;
-    const between = scope.text.slice(
-      node.endIndex - scope.startIndex,
-      next.startIndex - scope.startIndex,
-    );
-    if (!/^\s*$/.test(between)) return false;
-    return !(next.text.startsWith('=') && !next.text.startsWith('=>'));
-  }
-  return false;
 }
 
 const KEYWORD_STATIC = /\bstatic\b/;

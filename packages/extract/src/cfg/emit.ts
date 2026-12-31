@@ -186,14 +186,15 @@ export function emitMethodTier(
       cfg,
       params: params.map((param) => param.name),
     });
+    // The first of a name, as the analysis reads them.
+    const paramIds = new Map(params.map(({ name, id }) => [name, id] as const).toReversed());
     for (const item of found ?? []) {
       let from: EndpointRef | undefined;
       if (item.from.kind === 'node') {
         from = placed[item.from.index]?.ref;
       } else {
-        const name = item.from.name;
-        const param = params.find((entry) => entry.name === name);
-        from = param === undefined ? undefined : { by: 'id', label: 'PARAM', key: param.id };
+        const id = paramIds.get(item.from.name);
+        from = id === undefined ? undefined : { by: 'id', label: 'PARAM', key: id };
       }
       let to: EndpointRef | undefined;
       if (item.to.kind === 'node') {

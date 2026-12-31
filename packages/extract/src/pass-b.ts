@@ -168,9 +168,22 @@ export function isImportFallback(
   );
 }
 
+/**
+ * Names that are asked for one at a time and never listed. What a class body has bound by each statement,
+ * and what each function in a block sees around it, are answered from one index: a set for each statement or
+ * function would grow with the square of them (loop 15, sprint 15I).
+ */
+interface Names {
+  has(name: string): boolean;
+}
+
+const anyOf = (...all: readonly Names[]): Names => ({
+  has: (name) => all.some((names) => names.has(name)),
+});
+
 interface ScopeFrame {
-  readonly bound: ReadonlySet<string>;
-  readonly imported: ReadonlySet<string>;
+  readonly bound: Names;
+  readonly imported: Names;
   /** A class body's bindings (decision 154). Dropped inside a function scope; type-parameter frames stay. */
   readonly classBody?: boolean;
   /** Pushed by `visit` for a lambda or comprehension inside the region, not the region's own (L4b.2). */
@@ -223,7 +236,7 @@ interface Region {
   readonly params: readonly Binding[];
   /** The module MEMBERs declared before this region, in source order. */
   readonly members: readonly Binding[];
-  readonly shadow: ReadonlySet<string>;
+  readonly shadow: Names;
   /** Enclosing function-scope frames, innermost last (decision 147b). */
   readonly frames: readonly ScopeFrame[];
   /**
@@ -276,6 +289,22 @@ interface InList {
 function withoutThisClass(region: Region): Region {
   const { thisClass: _thisClass, ...rest } = region;
   return rest;
+}
+
+/** What a class body has bound before a place `at` in it: the names of the `bindings` that end by it. */
+function boundBefore(
+  bindings: ClassScope['bindings'],
+): (at: number) => Pick<ScopeFrame, 'bound' | 'imported'> {
+  const bound = new Map<string, number>();
+  const imported = new Map<string, number>();
+  for (const { name, node, imported: isImported } of bindings) {
+    const ends = isImported ? imported : bound;
+    ends.set(name, Math.min(ends.get(name) ?? Infinity, node.endIndex));
+  }
+  return (at) => ({
+    bound: { has: (name) => (bound.get(name) ?? Infinity) <= at },
+    imported: { has: (name) => (imported.get(name) ?? Infinity) <= at },
+  });
 }
 
 function toFrame(scope: FunctionScope): ScopeFrame {
@@ -593,8 +622,11 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     );
 
   interface OpenedClass {
-    readonly scope: ClassScope;
+    /** The names the class body has bound before a place in it. */
+    readonly before: (at: number) => Pick<ScopeFrame, 'bound' | 'imported'>;
     readonly typeParamFrames: readonly ScopeFrame[];
+    /** The type parameters those frames bind. */
+    readonly typeParams: readonly string[];
   }
   const classes = new Map<string, OpenedClass>();
 
@@ -664,15 +696,10 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (container !== 'TYPE_DECL') return [];
     const opened = classes.get(containerId);
     if (opened === undefined) return [];
-    const bound = new Set<string>();
-    const imported = new Set<string>();
-    for (const binding of opened.scope.bindings) {
-      if (binding.node.endIndex <= child.startIndex) {
-        if (binding.imported) imported.add(binding.name);
-        else bound.add(binding.name);
-      }
-    }
-    return [...opened.typeParamFrames, { bound, imported, classBody: true, owner: containerId }];
+    return [
+      ...opened.typeParamFrames,
+      { ...opened.before(child.startIndex), classBody: true, owner: containerId },
+    ];
   }
 
   /**
@@ -1130,21 +1157,21 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   function visitParameters(
     node: SyntaxNode,
     region: Region,
-    around: { readonly frames: readonly ScopeFrame[]; readonly shadow: readonly string[] },
+    around: Pick<Region, 'frames' | 'shadow'>,
   ): void {
     const own = adapter.parametersOf?.(node);
     if (own === undefined) return;
     const { list, decorators, scope, nested } = own;
-    const shadow = new Set(around.shadow);
+    const { shadow } = around;
     for (const decorator of decorators) {
       visitUses(decorator, { ...withoutThisClass(region), shadow, frames: around.frames });
     }
     // Every name bound here but by a PARAM alone: the list binds each PARAM's name once.
-    const params = region.params.map((param) => param.name);
+    const params = new Set(region.params.map((param) => param.name));
     const once = new Set(params);
     const bound = (adapter.localBindings?.(list) ?? []).filter((name) => !once.delete(name));
-    const others = scope.bound.filter((name) => !params.includes(name));
-    const inList: Region = { ...region, shadow: new Set([...shadow, ...bound, ...others]) };
+    const others = scope.bound.filter((name) => !params.has(name));
+    const inList: Region = { ...region, shadow: anyOf(shadow, new Set([...bound, ...others])) };
     const framesWith = (names: FunctionScope): readonly ScopeFrame[] => [
       ...around.frames,
       { ...toFrame(names), owner: region.enclosing.id },
@@ -1280,45 +1307,43 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     return part.type === 'decorator' && verdict?.emits === 'none' && verdict.descend === 'into';
   }
 
-  /** The region of one statement of a class body that is in a function (decisions 350, 350d). */
-  function classBodyRegion(
+  /** The region of each statement of a class body that is in a function (decisions 350, 350d). */
+  function classBodyRegions(
     outer: Region,
     typeDecl: string,
     node: SyntaxNode,
-    statement: SyntaxNode,
-  ): Region {
+  ): (statement: SyntaxNode) => Region {
     const bindings = adapter.classScope?.(node)?.bindings ?? [];
     const own = input.definitionNames?.(node);
     const typeParams = own?.typeParams ?? [];
     const globals = own?.classGlobals ?? new Map<string, readonly SyntaxNode[]>();
-    const boundBefore = (binder: SyntaxNode): boolean => binder.endIndex <= statement.startIndex;
-    const bound = new Set<string>();
-    const imported = new Set<string>();
-    for (const binding of bindings) {
-      if (boundBefore(binding.node)) (binding.imported ? imported : bound).add(binding.name);
-    }
-    for (const [name, binders] of globals) {
-      if (binders.some(boundBefore)) bound.add(name);
-    }
+    const before = boundBefore([
+      ...bindings,
+      ...[...globals].flatMap(([name, binders]) =>
+        binders.map((binder) => ({ name, imported: false, node: binder })),
+      ),
+    ]);
     // A type parameter the class also binds still reads the parameter until the class has bound it.
     const allNames = new Set([...bindings.map((binding) => binding.name), ...globals.keys()]);
     for (const name of typeParams) allNames.delete(name);
     const scoped = inTypeScope({ ...outer, frames: dropClassBody(outer.frames) }, typeParams);
-    const frame: ScopeFrame = {
-      bound,
-      imported,
-      allNames,
-      declaredGlobal: new Set(globals.keys()),
-      classBody: true,
-      owner: typeDecl,
-    };
-    return {
+    const declaredGlobal = new Set(globals.keys());
+    return (statement) => ({
       ...scoped,
       lexicalContainer: { label: 'TYPE_DECL', id: typeDecl },
       detachedFromClass: false,
       inClassBody: true,
-      frames: [...scoped.frames, frame],
-    };
+      frames: [
+        ...scoped.frames,
+        {
+          ...before(statement.startIndex),
+          allNames,
+          declaredGlobal,
+          classBody: true,
+          owner: typeDecl,
+        },
+      ],
+    });
   }
 
   /**
@@ -1359,8 +1384,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (definition?.type !== 'class_definition') return;
     const typeDecl = input.nestedTypes?.get(nodeKey(node));
     if (typeDecl === undefined) return;
+    const regionOf = classBodyRegions(region, typeDecl, node);
     for (const statement of definition.childForFieldName('body')?.namedChildren ?? []) {
-      visit(statement, classBodyRegion(region, typeDecl, node, statement));
+      visit(statement, regionOf(statement));
     }
   }
 
@@ -1465,9 +1491,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
   ): Region => ({
     ...(container === 'TYPE_DECL'
       ? {
-          typeBound: new Set(
-            typeParamFramesOf(container, containerId).flatMap((frame) => [...frame.bound]),
-          ),
+          typeBound: new Set(classes.get(containerId)?.typeParams),
         }
       : {}),
     scope: [MODULE_SCOPE],
@@ -1554,14 +1578,20 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     if (info.declares === 'TYPE_DECL') {
       const opened = adapter.classScope?.(node);
       if (opened !== undefined) {
-        const typeParamFrames = [...typeParamFramesOf(container, containerId)];
+        const outer = container === 'TYPE_DECL' ? classes.get(containerId) : undefined;
+        const typeParams = [...(outer?.typeParams ?? []), ...opened.typeParams];
+        const typeParamFrames = [...(outer?.typeParamFrames ?? [])];
         if (opened.typeParams.length > 0) {
           typeParamFrames.push({
             bound: new Set(opened.typeParams),
             imported: new Set<string>(),
           });
         }
-        classes.set(declared.id, { scope: opened, typeParamFrames });
+        classes.set(declared.id, {
+          before: boundBefore(opened.bindings),
+          typeParamFrames,
+          typeParams,
+        });
       }
       const baseScope = container === 'TYPE_DECL' ? containerId : MODULE_SCOPE;
       for (const [k, base] of (info.bases ?? []).entries()) {
@@ -1623,7 +1653,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       if (input.nested !== undefined) {
         methodRegions.set(declared.id, { ...methodRegion, members: [...members] });
       }
-      visitParameters(node, methodRegion, { frames: around, shadow: [] });
+      visitParameters(node, methodRegion, { frames: around, shadow: new Set() });
       walkBody(info.body, methodRegion);
       const tierWritten =
         statements !== undefined && writeTier(node, declared, info.body, statements);
@@ -1689,17 +1719,14 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       // Type parameters of the classes between `outer` and this def, and its own.
       const classTypes = [...(enclosingTypes.get(nodeKey(node)) ?? [])];
       const typeParams = [...classTypes, ...(input.definitionNames?.(node)?.typeParams ?? [])];
-      const outside = [
-        ...typeParams,
-        ...outer.shadow,
-        ...outer.params.map((param) => param.name),
-        ...outer.frames.flatMap((frame) => [...frame.bound, ...frame.imported]),
-      ].filter((name) => !ownParams.has(name));
-      const shadow = new Set([
-        ...shadowOf(info.body),
-        ...(info.bindsOutsideBody ?? []),
-        ...outside,
-      ]);
+      const inOuter = anyOf(
+        new Set(typeParams),
+        outer.shadow,
+        { has: (name) => outer.params.some((param) => param.name === name) },
+        { has: (name) => outer.frames.some((frame) => bindsName(frame, name)) },
+      );
+      const outside: Names = { has: (name) => !ownParams.has(name) && inOuter.has(name) };
+      const shadow = anyOf(shadowOf(info.body), new Set(info.bindsOutsideBody), outside);
       const scope = adapter.functionScope?.(node);
       const around = inTypeScope(outer, classTypes).frames;
       const names = input.names?.(node);
