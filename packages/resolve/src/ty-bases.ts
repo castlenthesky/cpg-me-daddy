@@ -231,11 +231,7 @@ export function basesToCut(
       );
     const python = orderWith('python', bases.length);
     const firstUnknown = bases.findIndex(({ answer }) => answer?.isUnknown === true);
-    const firstOpen = bases.findIndex((base) => base.shown.isOpen);
-    let count = Math.min(
-      firstUnknown === -1 ? bases.length : firstUnknown,
-      firstOpen === -1 ? bases.length : firstOpen + 1,
-    );
+    let count = firstUnknown === -1 ? bases.length : firstUnknown;
     let shown = orderWith('shown', count);
     const isSure = (): boolean => {
       if (!shown.list.every((one, i) => python.list[i] === one)) return false;

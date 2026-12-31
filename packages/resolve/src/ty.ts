@@ -96,7 +96,11 @@ const isKnownMember = ({ status }: Resolution, { computedReceiver, nameParts }: 
 /** Whether a base of these types is one ty knows nothing of: a union is no class to it either. */
 const isUnknown = (types: readonly string[]): boolean =>
   types.length > 1 ||
-  types.some((type) => /^(?:Unknown|Any|type\[(?:Unknown|Any)\]|.*& (?:Unknown|Any))$/s.test(type));
+  types.some((type) =>
+    /^(?:Unknown|Any|<special-form 'typing\.Any'>|type\[(?:Unknown|Any)\]|.*& (?:Unknown|Any))$/s.test(
+      type,
+    ),
+  );
 
 /**
  * id `ty`, precision `checker`; extensions `['.py', '.pyi']`, kinds `['call', 'import', 'base',
