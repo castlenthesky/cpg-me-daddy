@@ -90,8 +90,8 @@ export class TyResolver extends LspCheckerLink {
   };
   protected override readonly stopsWhenSilent = true;
   private readonly said = new Set<string>();
-  /** The misread files that could not be read when the link opened: ty has them empty. */
-  private readonly unread = new Set<WorkspacePath>();
+  /** The misread files that could not be read yet, each with its absolute path: ty has them empty. */
+  private readonly unread = new Map<WorkspacePath, string>();
   /** The sites ty gave no answer to: it died, hung or was late. */
   private lost = 0;
 
@@ -108,7 +108,11 @@ export class TyResolver extends LspCheckerLink {
     refs: readonly RefSite[],
     ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
-    if (this.unread.delete(filePath)) await this.fileChanged(filePath, null);
+    const path = this.unread.get(filePath);
+    if (path !== undefined && (await this.textOf(path)) !== undefined) {
+      this.unread.delete(filePath);
+      await this.fileChanged(filePath, null);
+    }
     const batch = await super.resolve(filePath, refs, ctx);
     const lost = batch.resolutions.filter(({ reason }) => reason !== undefined && LOST.has(reason));
     this.lost += lost.length;
@@ -124,13 +128,12 @@ export class TyResolver extends LspCheckerLink {
   override async open(workspace: ResolverWorkspace): Promise<void> {
     await super.open(workspace);
     for (const filePath of this.ty.search.misread.keys()) {
-      const text = await this.ty
-        .readText(absPath(workspace.rootPath, filePath))
-        .catch(() => undefined);
+      const path = absPath(workspace.rootPath, filePath);
+      const text = await this.textOf(path);
       await this.fileChanged(filePath, text ?? '');
       if (text !== undefined) continue;
       // Never the disk's text, whose import ty would misread (loop 15 decision 700).
-      this.unread.add(filePath);
+      this.unread.set(filePath, path);
       this.warn(`${filePath} could not be read; what other files use of it stays unresolved by ty`);
     }
   }
@@ -171,6 +174,10 @@ export class TyResolver extends LspCheckerLink {
     return ref.importBinding !== undefined && ref.importBinding.imported === undefined
       ? 'module-binding'
       : undefined;
+  }
+
+  private textOf(path: string): Promise<string | undefined> {
+    return this.ty.readText(path).catch(() => undefined);
   }
 
   private warn(message: string): void {

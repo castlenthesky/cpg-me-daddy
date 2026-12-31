@@ -67,7 +67,7 @@ function typesOf(hover: unknown): readonly string[] {
  * something else: `Unknown`, `Any`, a bare signature, a lambda, None. ty's definition of a variable
  * leaves out the members it has no name for; its hover prints them all.
  */
-export function callablesOf(hover: unknown): readonly Callable[] | undefined {
+function callablesOf(hover: unknown): readonly Callable[] | undefined {
   const kinds = typesOf(hover).map(callablesIn);
   return kinds.length > 0 && kinds.every((kind) => kind !== undefined) ? kinds.flat() : undefined;
 }
