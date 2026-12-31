@@ -18,6 +18,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
+import type { ModulesBeside } from './python-scripts';
 import { PythonReceiverRule } from './python-receivers';
 import { PythonSelfRule, type PythonSelfHost } from './python-self';
 import { ambiguous, unresolved } from './resolution';
@@ -163,6 +164,8 @@ export interface PythonPathOptions {
    * engine reads them from each project's packaging configuration; this resolver reads nothing.
    */
   readonly projectPackages?: ReadonlyMap<string, readonly WorkspacePath[]>;
+  /** SEAT. The modules that scripts read beside themselves (`modulesBesideScripts`): not searched yet. */
+  readonly besideScripts?: ModulesBeside;
 }
 
 /** The import of the site `r`, as a reader of the name it binds needs it. */

@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { fakeLsp, loc, settle, type Handler, type Handling } from '../test/fake-lsp';
 import { SUITE_DEFINITIONS, verifyResolverContract } from '../test/resolver-contract';
-import type { RefSite } from './contract';
+import type { LookupPythonClass, RefSite } from './contract';
+import type { PythonFile } from './python-scripts';
 import { tyOutside, TyResolver, type TyOptions } from './ty';
 
 const HANDSHAKE: Handler = (method) =>
@@ -417,5 +418,311 @@ describe('tyOutside: where a location outside the project is', () => {
     ['untitled:x', undefined],
   ])('%s is %s', (uri, kind) => {
     expect(tyOutside(uri)).toBe(kind);
+  });
+});
+
+const fileWith = (
+  sites: readonly RefSite[],
+  classes: readonly LookupPythonClass[],
+): PythonFile => ({
+  pythonClasses: { classes, renames: [] },
+  refSites: sites,
+});
+/** `<row>:<column>` of a request's place. */
+const placeOf = (params: unknown): string => {
+  const position = isRecord(params) ? params['position'] : undefined;
+  return isRecord(position) ? `${String(position['line'])}:${String(position['character'])}` : '';
+};
+const typed = (value: string): Handling => ({ result: { contents: { value } } });
+
+// Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5. Server 0 is ty as before; server 1, the
+// second look, is given the classes without the bases ty does not know.
+describe('the second look, at classes with a base ty does not know', () => {
+  const OPEN = 'class A(Unres):\n    def f(self): self.x.go()\n';
+  const MORE = wsPath('b/more.py');
+  const { computedReceiver: _receiver, ...plainSite } = call;
+  const baseSite: RefSite = {
+    ...plainSite,
+    id: 'base',
+    nodeId: 'base',
+    kind: 'base',
+    position: { row: 0, column: 8 },
+    nameParts: ['Unres'],
+  };
+  const A: LookupPythonClass = {
+    name: 'A',
+    position: { row: 0, column: 6 },
+    container: 'module',
+    decorators: [],
+    bases: [{ parts: ['Unres'], subscript: false, site: 'base' }],
+    members: [],
+    writes: [],
+  };
+  const ONE = new Map([[USE, fileWith([baseSite], [A])]]);
+  const go: RefSite = {
+    ...plainSite,
+    id: 'go',
+    position: { row: 1, column: 24 },
+    nameParts: ['self', 'x', 'go'],
+  };
+
+  const BASE_AT = '0:8';
+  type Said = (place: string, server: number) => Handling | undefined;
+  /**
+   * ty: the base is `type`; every other definition is what `defined` says, else nothing; the type of any
+   * other name is what `hovered` says.
+   */
+  const server =
+    (
+      type: string,
+      defined: Said = () => undefined,
+      hovered: Handling = typed('bound method Part.go() -> int'),
+    ): Handler =>
+    (method, params, n) => {
+      const place = placeOf(params);
+      if (method === 'textDocument/hover') return place === BASE_AT ? typed(type) : hovered;
+      if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
+      return (place === BASE_AT ? undefined : defined(place, n)) ?? { result: [] };
+    };
+  const PART = { result: [loc('file:///ws/m.py', 5, 4)] };
+  const OTHER = { result: [loc('file:///ws/m.py', 6, 4)] };
+  const definitions = {
+    ...SUITE_DEFINITIONS,
+    symbolAt: (_file: string, row: number) =>
+      row === 5 ? '`m.py`/Part#go().' : row === 6 ? '`m.py`/Other#go().' : undefined,
+  };
+  async function looked(handler: Handler, over: Partial<TyOptions> = {}) {
+    const made = linkOf(
+      {
+        files: ONE,
+        readText: async () => OPEN,
+        search: { extraPaths: ['/ws/lib'], misread: new Map() },
+        ...over,
+      },
+      handler,
+    );
+    await made.link.open({ rootPath: '/ws', definitions });
+    return made;
+  }
+  /** The places the server `n` was asked the definition of, but for the base's own. */
+  const askedOf = (fake: ReturnType<typeof fakeLsp>, n: number): string[] =>
+    fake.requests
+      .filter(({ method, server: s }) => method === 'textDocument/definition' && s === n)
+      .map(({ params }) => placeOf(params))
+      .filter((place) => place !== BASE_AT && place !== '0:0');
+  const second: Said = (_, n) => (n === 1 ? PART : undefined);
+
+  it('ty knows every base: no other server starts (condition 1)', async () => {
+    const { fake, link } = await looked(server("<class 'Unres'>", second));
+    const { resolutions } = await link.resolve(USE, [go]);
+    expect(fake.servers).toHaveLength(1);
+    expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
+    await link.close();
+  });
+
+  it.each<readonly [string, PythonFile]>([
+    ['no class', fileWith([], [])],
+    ['a class with no base', fileWith([], [{ ...A, bases: [] }])],
+    ['a base that is certainly a builtin', fileWith([{ ...baseSite, builtin: 'certain' }], [A])],
+  ])('%s: nothing is asked before the first site (condition 1)', async (_, file) => {
+    const { fake, link } = await looked(server('Unknown'), { files: new Map([[USE, file]]) });
+    expect(fake.servers).toHaveLength(1);
+    expect(fake.requests.map(({ method }) => method)).toEqual(['initialize']);
+    await link.close();
+  });
+
+  it.each([
+    'Unknown',
+    'Any',
+    'type[Unknown]',
+    'type[Any]',
+    "<class 'A'> | <class 'B'>",
+    "<class 'A'> & Unknown",
+  ])(
+    'a base of type %s: another server, with the same settings, is shown the class without it',
+    async (type) => {
+      const { fake, link } = await looked(server(type, second));
+      const { resolutions, diagnostics } = await link.resolve(USE, [go]);
+      expect(fake.servers).toHaveLength(2);
+      const settings = fake.requests.filter(({ method }) => method === 'initialize');
+      expect(settings[1]?.params).toEqual(settings[0]?.params);
+      expect(textsOf(fake, 0)).toEqual([OPEN]);
+      expect(textsOf(fake, 1)).toEqual([OPEN.replace('Unres', '     ')]);
+      expect(resolutions).toMatchObject([
+        { refId: 'go', status: 'resolved', target: { fqn: '`m.py`/Part#go().' }, resolvedBy: 'ty' },
+      ]);
+      expect(diagnostics.degraded).toBe(false);
+      await link.close();
+      expect(fake.servers.map(({ alive }) => alive())).toEqual([false, false]);
+    },
+  );
+
+  it('every file is open before the first question: ty drops what it is at when it is given another', async () => {
+    const opens: number[] = [];
+    const made: { fake?: ReturnType<typeof fakeLsp> } = {};
+    const base = server('Unknown');
+    const { fake, link } = linkOf(
+      {
+        files: new Map([
+          [USE, fileWith([baseSite], [A])],
+          [MORE, fileWith([{ ...baseSite, filePath: MORE }], [A])],
+        ]),
+        readText: async () => OPEN,
+        search: { extraPaths: [], misread: new Map() },
+      },
+      (method, params, n) => {
+        if (method === 'textDocument/hover' && n === 0)
+          opens.push(
+            (made.fake?.notifications ?? []).filter(
+              (sent) => sent.server === 0 && sent.method === 'textDocument/didOpen',
+            ).length,
+          );
+        return base(method, params, n);
+      },
+    );
+    made.fake = fake;
+    await link.open({ rootPath: '/ws', definitions });
+    expect(opens).toEqual([2, 2]);
+    await link.close();
+  });
+
+  it('only what ty names nothing for is taken from it: ty’s own answer stands', async () => {
+    const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
+    const { link } = await looked(
+      server('Unknown', (place, n) =>
+        place === '1:4' ? (n === 0 ? OTHER : PART) : second(place, n),
+      ),
+    );
+    const { resolutions } = await link.resolve(USE, [own, go]);
+    expect(resolutions.map(({ target }) => target?.fqn)).toEqual([
+      '`m.py`/Other#go().',
+      '`m.py`/Part#go().',
+    ]);
+    await link.close();
+  });
+
+  it('members alone are asked: a plain name does not rest on a class’s bases', async () => {
+    const plain: RefSite = {
+      ...go,
+      id: 'plain',
+      position: { row: 1, column: 2 },
+      nameParts: ['A'],
+    };
+    const type: RefSite = { ...go, id: 'type', position: { row: 1, column: 3 }, kind: 'type' };
+    const { fake, link } = await looked(server('Unknown', second));
+    const { resolutions } = await link.resolve(USE, [plain, type, go]);
+    expect(askedOf(fake, 1)).toEqual(['1:24']);
+    expect(resolutions.map(({ status }) => status)).toEqual([
+      'unresolved',
+      'unresolved',
+      'resolved',
+    ]);
+    await link.close();
+  });
+
+  // Decision 715, strict for new links: what a value is in part only is a guess.
+  it.each<readonly [string, string]>([
+    ['bound method Part.go() -> Unknown', 'resolved'],
+    ['Unknown | (bound method Part.go() -> int)', 'unresolved'],
+    ['(bound method Part.go() -> int) & Unknown', 'unresolved'],
+  ])('the member it finds is of type `%s`: %s', async (type, status) => {
+    const { link, warnings } = await looked(server('Unknown', second, typed(type)));
+    const { resolutions } = await link.resolve(USE, [go]);
+    expect(resolutions.map((answer) => answer.status)).toEqual([status]);
+    await link.close();
+    expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
+  });
+
+  // Condition 5: with the unknown bases gone, `object` alone is left behind the class, and all it
+  // declares are dunder names. An outside answer through one of those may be the hidden base's.
+  it.each<readonly [readonly string[], string]>([
+    [['self', 'name', 'upper'], 'external'],
+    [['self', '__class__', '__name__', 'lower'], 'unresolved'],
+    [['self', '__str__'], 'unresolved'],
+  ])('`%s` outside the workspace: %s', async (nameParts, status) => {
+    const uri = `file:///c/ty/vendored/typeshed/${'0'.repeat(40)}/stdlib/builtins.pyi`;
+    const { link } = await looked(
+      server('Unknown', (_, n) => (n === 1 ? { result: [loc(uri, 3, 4)] } : undefined)),
+      { outsideExternal: true },
+    );
+    const { resolutions } = await link.resolve(USE, [{ ...go, nameParts }]);
+    expect(resolutions.map((answer) => answer.status)).toEqual([status]);
+    await link.close();
+  });
+
+  // Condition 2, and owner rule 346: never silent.
+  const BUDGET = { perSiteMs: 40, perFileMs: 60_000, warmupMs: 200 };
+  it.each<readonly [string, Handler]>([
+    ['dies when asked', server('Unknown', (_, n) => (n === 1 ? 'exit' : undefined))],
+    ['hangs', server('Unknown', (_, n) => (n === 1 ? 'hang' : undefined))],
+    [
+      'never starts',
+      (method, params, n) =>
+        n > 0 && method === 'initialize' ? 'exit' : server('Unknown')(method, params, n),
+    ],
+    [
+      'does not say what the member is',
+      server('Unknown', second, { error: { code: -32603, message: 'internal' } }),
+    ],
+    [
+      'answers with an error',
+      server('Unknown', (_, n) =>
+        n === 1 ? { error: { code: -32603, message: 'internal' } } : undefined,
+      ),
+    ],
+  ])(
+    'when it %s, ty’s answers stand, and one warning says what may be missing',
+    async (_, handler) => {
+      const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
+      const { link, warnings } = await looked(
+        (method, params, n) =>
+          n === 0 && method === 'textDocument/definition' && placeOf(params) === '1:4'
+            ? OTHER
+            : handler(method, params, n),
+        { budget: BUDGET },
+      );
+      const { resolutions, diagnostics } = await link.resolve(USE, [own, go]);
+      expect(resolutions.map(({ status }) => status)).toEqual(['resolved', 'unresolved']);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      const said = warnings.filter((warning) => !warning.includes('standard library'));
+      expect(said).toHaveLength(1);
+      for (const part of ['second look', '1 site(s)', 'links', 'missing'])
+        expect(said[0]).toContain(part);
+    },
+  );
+
+  it('when it is worse off than ty, the link’s status says so', async () => {
+    const { fake, link } = await looked(
+      server('Unknown', (_, n) => (n > 0 ? 'exit' : undefined)),
+      { budget: BUDGET, restartBudget: 0 },
+    );
+    expect(link.status().state).toBe('ready');
+    await link.resolve(USE, [go]);
+    await settle();
+    expect(fake.servers[0]?.alive()).toBe(true);
+    expect(link.status().state).toBe('degraded');
+    await link.close();
+  });
+
+  const noType: Handler = (method, params, n) =>
+    method === 'textDocument/hover' ? 'hang' : server('Unknown')(method, params, n);
+  it('ty does not say what a base is: the sites left open are counted, with one warning', async () => {
+    const { fake, link, warnings } = await looked(noType, { budget: BUDGET });
+    const { diagnostics } = await link.resolve(USE, [go]);
+    expect(fake.servers).toHaveLength(1);
+    expect(diagnostics.degraded).toBe(true);
+    await link.close();
+    const said = warnings.filter((warning) => !warning.includes('standard library'));
+    expect(said).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
+  });
+
+  it('all goes well: nothing is said', async () => {
+    const { link, warnings } = await looked(
+      server('Unknown', (place, n) => (place === '0:0' ? SOMEWHERE : second(place, n))),
+    );
+    await link.resolve(USE, [go]);
+    await link.close();
+    expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
   });
 });

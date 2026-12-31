@@ -1,0 +1,329 @@
+// The modules a script reads beside itself, and a folder that is run by its name (loop 15 item 3, sprint
+// 15C). Expected values are Python's: `python D/main.py` puts D first on `sys.path`, whether D is a package
+// or not; `python -m H` is run from the folder above H. What only looks like either is refused (C1): a file
+// that is no script, and `from H import N` in a folder named as the library it wraps.
+import { describe, expect, it } from 'vitest';
+import { wsPath } from '../test/chain-contract';
+import type { DefinitionLookup, ImportBindingRef, RefSite } from './contract';
+import { PythonPathResolver, type PythonPathOptions } from './python-path';
+import { modulesBesideScripts, type PythonFile } from './python-scripts';
+
+/** `from a.b import c`, `from . import c` or `import a.b`. */
+function bindingOf(statement: string): ImportBindingRef {
+  const [, dots = '', module = '', imported = ''] =
+    /^from (\.*)(\S*) import (\S+)$/.exec(statement) ?? [];
+  if (imported !== '') return { module, relativeDepth: dots.length, imported, local: imported };
+  const whole = statement.replace('import ', '');
+  return { module: whole, relativeDepth: 0, local: whole.split('.')[0] ?? '' };
+}
+const importSite = (file: string, statement: string, scope = '$root'): RefSite => ({
+  id: statement,
+  nodeId: statement,
+  filePath: wsPath(file),
+  kind: 'import',
+  scope,
+  position: { row: 0, column: 0 },
+  nameParts: [],
+  importBinding: bindingOf(statement),
+});
+
+/** `path` or `path!` (a script), then what it imports. */
+type Source = Readonly<Record<string, readonly string[]>>;
+const filesOf = (source: Source) =>
+  new Map(
+    Object.entries(source).map(([name, statements]) => {
+      const path = name.replace('!', '');
+      const file: PythonFile = {
+        refSites: statements.map((statement) => importSite(path, statement)),
+        ...(name.endsWith('!')
+          ? { pythonClasses: { classes: [], renames: [], script: true as const } }
+          : {}),
+      };
+      return [wsPath(path), file] as const;
+    }),
+  );
+/** `<file> <module> <file read>` for each. */
+const besideOf = (source: Source, layout: PythonPathOptions = {}): readonly string[] =>
+  [...modulesBesideScripts('/ws', layout, filesOf(source))].flatMap(([file, modules]) =>
+    [...modules].map(([module, path]) => `${file} ${module} ${path}`),
+  );
+
+describe('modulesBesideScripts: what a script in a package reads of its own folder', () => {
+  it.each<readonly [string, Source, readonly string[]]>([
+    [
+      'a module beside it',
+      { 'd/__init__.py': [], 'd/main.py!': ['from store import Store'], 'd/store.py': [] },
+      ['d/main.py store d/store.py'],
+    ],
+    [
+      'a package beside it, and a module in that package',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['import kit', 'from kit.part import Part'],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': [],
+      },
+      ['d/main.py kit d/kit/__init__.py', 'd/main.py kit.part d/kit/part.py'],
+    ],
+    [
+      'the module it reads beside itself runs with the same search path, and so does the next',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from store import Store'],
+        'd/store.py': ['from rows import Row'],
+        'd/rows.py': ['from store import Store'],
+      },
+      ['d/main.py store d/store.py', 'd/store.py rows d/rows.py', 'd/rows.py store d/store.py'],
+    ],
+    [
+      'also when the script names that module in full',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from d.store import Store'],
+        'd/store.py': ['from rows import Row'],
+        'd/rows.py': [],
+      },
+      ['d/store.py rows d/rows.py'],
+    ],
+    [
+      'no script in the folder: nothing (`openai` is the library, not the file beside)',
+      { 'd/__init__.py': [], 'd/main.py': ['from openai import Client'], 'd/openai.py': [] },
+      [],
+    ],
+    [
+      'a file beside a script that no script reads: nothing',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': [],
+        'd/other.py': ['from store import Store'],
+        'd/store.py': [],
+      },
+      [],
+    ],
+    [
+      'the file beside imports the name itself: the name is the library both mean',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from openai import Client', 'from store import Store'],
+        'd/openai.py': ['from openai.types import Model'],
+        'd/store.py': [],
+      },
+      ['d/main.py store d/store.py'],
+    ],
+    [
+      'a module of the standard library',
+      { 'd/__init__.py': [], 'd/main.py!': ['import logging'], 'd/logging.py': [] },
+      [],
+    ],
+    [
+      'a module python-path finds elsewhere',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from store import Store', 'from kit.part import Part'],
+        'd/store.py': [],
+        'store.py': [],
+        'd/kit/part.py': [],
+        'kit/__init__.py': [],
+      },
+      [],
+    ],
+    [
+      'a folder that is no package: python-path searches it for every file already',
+      { 'd/main.py!': ['from store import Store'], 'd/store.py': [] },
+      [],
+    ],
+    [
+      'a relative import, and a module that is not there',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from .store import Store', 'from absent import x'],
+        'd/store.py': [],
+      },
+      [],
+    ],
+    [
+      "two scripts' folders with one module name: each reads its own",
+      {
+        'a/__init__.py': [],
+        'a/main.py!': ['from store import Store'],
+        'a/store.py': [],
+        'b/__init__.py': [],
+        'b/main.py!': ['from store import Store'],
+        'b/store.py': [],
+      },
+      ['a/main.py store a/store.py', 'b/main.py store b/store.py'],
+    ],
+  ])('%s', (_, source, expected) => {
+    expect(besideOf(source).toSorted()).toEqual([...expected].toSorted());
+  });
+
+  it('an import inside a function is read there too', () => {
+    const files = filesOf({ 'd/__init__.py': [], 'd/main.py!': [], 'd/store.py': [] });
+    files.set(wsPath('d/main.py'), {
+      pythonClasses: { classes: [], renames: [], script: true },
+      refSites: [importSite('d/main.py', 'from store import Store', 'f')],
+    });
+    expect(modulesBesideScripts('/ws', {}, files).get(wsPath('d/main.py'))).toEqual(
+      new Map([['store', 'd/store.py']]),
+    );
+  });
+
+  it('a module under a source root is found there, not beside', () => {
+    const source = {
+      'd/__init__.py': [],
+      'd/main.py!': ['from store import Store'],
+      'd/store.py': [],
+      'lib/store.py': [],
+    };
+    expect(besideOf(source, { sourceRoots: [wsPath('lib')] })).toEqual([]);
+    expect(besideOf(source)).toEqual(['d/main.py store d/store.py']);
+  });
+});
+
+/** Every file defines `N`. */
+const lookupOf = (files: readonly string[]): DefinitionLookup => ({
+  symbolAt: () => undefined,
+  symbolNamed: (file, name) =>
+    files.includes(file) && name === 'N' ? `\`${file}\`/N().` : undefined,
+  hasSymbol: () => true,
+  isIndexed: (file) => files.includes(file),
+  importBindings: () => [],
+  dunderAll: () => undefined,
+  exactDunderAll: () => undefined,
+});
+
+/** What the import `statement` of `file` is linked to, else why it is not; then what it loads. */
+async function answerOf(
+  file: string,
+  statement: string,
+  others: readonly string[],
+  options: PythonPathOptions = {},
+): Promise<readonly string[]> {
+  const resolver = new PythonPathResolver(options);
+  await resolver.open({ rootPath: '/ws', definitions: lookupOf([file, ...others]) });
+  const site = importSite(file, statement);
+  const { resolutions } = await resolver.resolve(wsPath(file), [site]);
+  const { module, relativeDepth, imported } = bindingOf(statement);
+  const loads = await resolver.loads(wsPath(file), [
+    {
+      id: 'q',
+      nodeId: 'q',
+      module,
+      relativeDepth,
+      ...(imported === undefined ? {} : { imported }),
+    },
+  ]);
+  const [answer] = resolutions;
+  return [answer?.target?.fqn ?? answer?.reason ?? 'none', ...(loads.get('q') ?? [])];
+}
+
+const storeBeside = (path: string) => ({
+  besideScripts: new Map([[wsPath('d/main.py'), new Map([['store', wsPath(path)]])]]),
+});
+
+describe('python-path, beside a script', () => {
+  const FILES = ['d/__init__.py', 'd/store.py'];
+
+  it('reads the module it is given for that file, and for no other', async () => {
+    const options = storeBeside('d/store.py');
+    expect(await answerOf('d/main.py', 'from store import N', FILES, options)).toEqual([
+      '`d/store.py`/N().',
+      'd/store.py',
+    ]);
+    expect(await answerOf('d/other.py', 'from store import N', FILES, options)).toEqual([
+      'module-not-found',
+    ]);
+  });
+
+  it('only when no root has one', async () => {
+    const files = [...FILES, 'store.py'];
+    expect(
+      await answerOf('d/main.py', 'from store import N', files, storeBeside('d/store.py')),
+    ).toEqual(['`store.py`/N().', 'store.py']);
+  });
+});
+
+describe('python-path, in a folder that is run by its name', () => {
+  const IN = 'tools/check/deep/use.py';
+  const RUN = [
+    'tools/__init__.py',
+    'tools/check/__init__.py',
+    'tools/check/__main__.py',
+    'tools/check/models.py',
+    'tools/check/deep/__init__.py',
+  ];
+  it.each<readonly [string, string, readonly string[], readonly string[]]>([
+    [
+      'its module, by its name',
+      'from check.models import N',
+      RUN,
+      ['`tools/check/models.py`/N().', 'tools/check/models.py'],
+    ],
+    [
+      'its module, from the folder: `from check import models` is `check.models`',
+      'from check import models',
+      RUN,
+      ['`tools/check/models.py`/', 'tools/check/models.py'],
+    ],
+    [
+      'the folder has no `__main__`: it may wrap a library of that name',
+      'from check.models import N',
+      RUN.filter((path) => !path.endsWith('__main__.py')),
+      ['module-not-found'],
+    ],
+    [
+      'a name of the folder itself may be the library’s',
+      'from check import N',
+      RUN,
+      ['module-not-found'],
+    ],
+    ['the folder alone', 'import check', RUN, ['module-not-found']],
+    ['a module it does not hold', 'from check.absent import N', RUN, ['module-not-found']],
+    [
+      'the name is found at the root: that one is meant, and it has no such module',
+      'from check.models import N',
+      [...RUN, 'check.py'],
+      ['module-not-found'],
+    ],
+    [
+      'two such folders, one in the other',
+      'from check.models import N',
+      [
+        'tools/__init__.py',
+        'tools/check/__init__.py',
+        'tools/check/__main__.py',
+        'tools/check/models.py',
+        'tools/check/deep/__init__.py',
+        'tools/check/deep/check/__init__.py',
+        'tools/check/deep/check/__main__.py',
+        'tools/check/deep/check/models.py',
+      ],
+      ['module-not-found'],
+    ],
+  ])('%s', async (title, statement, files, expected) => {
+    const file = title.startsWith('two such') ? 'tools/check/deep/check/use.py' : IN;
+    expect(await answerOf(file, statement, files)).toEqual(expected);
+  });
+
+  it('a file outside the folder does not read it', async () => {
+    expect(await answerOf('tools/use.py', 'from check.models import N', RUN)).toEqual([
+      'module-not-found',
+    ]);
+  });
+
+  it('a name of the standard library is never the folder', async () => {
+    const files = RUN.map((path) => path.replace('/check', '/logging'));
+    expect(await answerOf('tools/logging/use.py', 'from logging.models import N', files)).toEqual([
+      'module-not-found',
+    ]);
+  });
+
+  it('a name that a project ships is that project’s', async () => {
+    const projectPackages = new Map([['check', [wsPath('lib')]]]);
+    expect(
+      await answerOf(IN, 'from check.models import N', [...RUN, 'lib/check/__init__.py'], {
+        projectPackages,
+      }),
+    ).toEqual(['module-not-found']);
+  });
+});

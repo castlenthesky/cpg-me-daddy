@@ -21,6 +21,17 @@ describe('archiveRows', () => {
       rows.map(({ commit, branch, from }) => ({ commit, branch, from })),
     );
   });
+
+  it('a commit that is fetched has a ref of its own, which no prune removes; another is on master', () => {
+    const refs = archiveRows(LESSONS).map(({ branch, from }) => [from !== undefined, branch]);
+    expect(refs).toEqual([
+      [false, 'origin/master'],
+      [true, 'refs/archive/discovery'],
+      [true, 'refs/archive/m0-calls-symbols'],
+      [true, 'refs/archive/research-sweep'],
+      [false, 'origin/master'],
+    ]);
+  });
 });
 
 describe('fetchArchive (loop 15 decision 704)', () => {
@@ -59,30 +70,38 @@ describe('fetchArchive (loop 15 decision 704)', () => {
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
-  const row = (from) => ({ commit, branch: 'origin/archive/old', from });
+  const row = (from) => ({ commit, branch: 'refs/archive/old', from });
 
   it("puts a pull request's head on the row's ref", () => {
     expect(fetchArchive([row('refs/pull/20/head')], clone)).toEqual([]);
-    expect(git(clone, 'rev-parse', 'refs/remotes/origin/archive/old')).toBe(commit);
+    expect(git(clone, 'rev-parse', 'refs/archive/old')).toBe(commit);
+  });
+
+  // Loop 15 item 7: a prune removes what origin does not have, from refs/remotes/origin alone.
+  it('a `git fetch --prune` leaves it, and the commit is still reached by its ref', () => {
+    expect(fetchArchive([row('refs/pull/20/head')], clone)).toEqual([]);
+    git(clone, 'fetch', '-q', '--prune', 'origin');
+    expect(git(clone, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/archive')).toBe(
+      `refs/archive/old ${commit}`,
+    );
+    expect(git(clone, 'merge-base', commit, 'refs/archive/old')).toBe(commit);
   });
 
   it('puts a commit asked for by its full id on the ref', () => {
     expect(fetchArchive([row(commit)], clone)).toEqual([]);
-    expect(git(clone, 'rev-parse', 'refs/remotes/origin/archive/old')).toBe(commit);
+    expect(git(clone, 'rev-parse', 'refs/archive/old')).toBe(commit);
   });
 
   it('names each commit origin does not serve, and still fetches the others', () => {
-    const gone = { commit: 'a'.repeat(40), branch: 'origin/archive/gone', from: 'a'.repeat(40) };
+    const gone = { commit: 'a'.repeat(40), branch: 'refs/archive/gone', from: 'a'.repeat(40) };
     const failed = fetchArchive([gone, row('refs/pull/20/head')], clone);
     expect(failed).toEqual([expect.stringContaining(gone.commit)]);
-    expect(git(clone, 'rev-parse', 'refs/remotes/origin/archive/old')).toBe(commit);
+    expect(git(clone, 'rev-parse', 'refs/archive/old')).toBe(commit);
   });
 
   it('asks for nothing when a branch has the commit', () => {
     expect(fetchArchive([row(undefined)], clone)).toEqual([]);
-    expect(git(clone, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/archive')).toBe(
-      '',
-    );
+    expect(git(clone, 'for-each-ref', '--format=%(refname)', 'refs/archive')).toBe('');
   });
 });
 

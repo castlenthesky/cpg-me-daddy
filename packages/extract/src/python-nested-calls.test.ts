@@ -1053,3 +1053,83 @@ describe('LanguageAdapter.definitionParts (python.ts)', () => {
     }
   });
 });
+
+// Loop 15 item 4 (decision 699): a name that the calling function itself imports is that import, so the
+// call has no CALLS edge to a def of the module (python-path reads the import). Python: LOAD_FAST in the
+// function, LOAD_DEREF in one inside it.
+const callsEdges = (...rows: string[]): Promise<string[]> =>
+  extract(src('def json(): pass', ...rows)).then((file) => edgesOf(file, 'CALLS').toSorted());
+describe('a call of a name its function imports is no call of the module’s def', () => {
+  const OWN = 'from lib import json';
+
+  it.each<readonly [string, readonly string[]]>([
+    ['in the function', ['def f():', `    ${OWN}`, '    json()']],
+    [
+      'under another name of the library',
+      ['def f():', '    from lib import x as json', '    json()'],
+    ],
+    ['a whole module', ['def f():', '    import json', '    json()']],
+    [
+      'in a method of the same name',
+      ['class K:', '    def json(self):', `        ${OWN}`, '        return json()'],
+    ],
+    [
+      'in a lambda and a comprehension',
+      ['def f():', `    ${OWN}`, '    return lambda: json(), [json() for _ in ()]'],
+    ],
+    [
+      'in a branch',
+      ['def f():', '    try:', `        ${OWN}`, '    except ImportError: raise', '    json()'],
+    ],
+    ['in a class body', ['class K:', `    ${OWN}`, '    json()']],
+    [
+      'the enclosing function imports it',
+      ['def f():', `    ${OWN}`, '    def g():', '        json()'],
+    ],
+    [
+      'a function around that one does',
+      ['def f():', `    ${OWN}`, '    def g():', '        def h():', '            return json()'],
+    ],
+    [
+      'the function defines it after the import: its own def, not the module’s',
+      ['def f():', `    ${OWN}`, '    def json(): pass', '    json()'],
+    ],
+  ])('%s', async (_, rows) => {
+    expect(await callsEdges(...rows)).toEqual([]);
+  });
+
+  it('elsewhere the name is still the module’s: another function, a method beside a class’s import', async () => {
+    expect(
+      await callsEdges(
+        'def f():',
+        `    ${OWN}`,
+        'def g():',
+        '    json()',
+        'class K:',
+        `    ${OWN}`,
+        '    def m(self):',
+        '        json()',
+        'json()',
+      ),
+    ).toEqual([
+      'CALL:$root:0 -> `main.py`/json().',
+      'CALL:K.m:0 -> `main.py`/json().',
+      'CALL:g:0 -> `main.py`/json().',
+    ]);
+  });
+
+  it('the module imports the name and then defines it: the def is what it calls', async () => {
+    const file = await extract(src(OWN, 'def json(): pass', 'json()', 'def f():', '    json()'));
+    expect(edgesOf(file, 'CALLS')).toEqual([
+      'CALL:$root:0 -> `main.py`/json().',
+      'CALL:f:0 -> `main.py`/json().',
+    ]);
+  });
+
+  it('nor is it the builtin of that name', async () => {
+    const file = await extract(
+      src('def f():', '    from lib import len', '    len([])', 'len([])'),
+    );
+    expect(edgesOf(file, 'CALLS')).toEqual(['CALL:$root:0 -> site:python-stdlib`len().']);
+  });
+});

@@ -24,6 +24,7 @@ export interface LookupPythonClasses {
     readonly bare?: true;
     readonly called?: true;
   }[];
+  readonly script?: true;
 }
 
 /** C-EXTRACT's PythonValueType (BMO-265): `{}` is a value whose class the source does not name. */

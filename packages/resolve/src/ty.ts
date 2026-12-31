@@ -21,6 +21,7 @@ import {
   type PlaceContext,
   type PlaceSources,
 } from './lsp/link';
+import type { PythonFiles } from './python-scripts';
 import { placeBlanked, placeTy } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
 
@@ -30,6 +31,8 @@ export const TY_VERSION = '1.5.0';
 export interface TyOptions extends LspLinkOptions {
   /** Where ty searches beside its own folders, absolute, and what it would misread there (`tySearch`). */
   readonly search: TySearch;
+  /** SEAT. The Python files of the pass, whose classes are asked about first (the second look): not yet. */
+  readonly files?: PythonFiles;
   /** Each thing the user must hear of, once: a refused server or setting, another version. */
   readonly onWarning: (message: string) => void;
 }

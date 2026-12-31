@@ -185,6 +185,12 @@ async function indexed(
   };
 }
 
+/** A module whose `make` gives a list of a class with `method`, and a script beside it that uses it. */
+const storeOf = (method: string): string =>
+  `class Row:\n    def ${method}(self): return 1\ndef make(): return [Row()]\n`;
+const mainOf = (method: string): string =>
+  `from store import make\nif __name__ == '__main__':\n    make()[0].${method}()\n`;
+
 const inM = (name: string): string => `\`m.py\`/${name}`;
 
 describe.skipIf(TY === '' && process.env['CI'] === undefined)(
@@ -526,6 +532,325 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       expect(calls('use.py')).toEqual([
         '2 D `dd/dd/__init__.py`/D#',
         '2 hi `dd/dd/__init__.py`/D#hi().',
+      ]);
+    });
+
+    // Loop 15 item 2, decision 715 and C1's condition 4. `absent` is installed nowhere, so `Unres` and
+    // `Meta` are Unknown to ty. Python looks an attribute up in the class, then in each base in order: what
+    // the class or a base before the first unknown one gives is certain, anything after it is not.
+    describe('a class with a base ty does not know', () => {
+      const HEAD = [
+        'from contextlib import contextmanager',
+        'from typing import Generic, Iterator, TypeVar',
+        'from absent import Meta, Unres',
+        'T = TypeVar("T")',
+        'class Part:',
+        '    def go(self): return 1',
+        'class Early:',
+        '    def __init__(self): self.early = Part()',
+        'class Late:',
+        '    def __init__(self): self.late = Part()',
+      ];
+      const USE_ALL = ['    def use(self):', '        self.early.go()', '        self.late.go()'];
+      const OWN_PART = ['    def __init__(self): self.part = Part()'];
+      const USE_PART = ['    def use(self): self.part.go()'];
+      const GO = inM('Part#go().');
+      /** The targets of each `go` in `rows`, in order, under HEAD. */
+      const goesIn = async (rows: readonly string[], more: Files = {}): Promise<string[]> => {
+        const { calls, report } = await indexed({
+          ...more,
+          'm.py': [...HEAD, ...rows, ''].join('\n'),
+        });
+        expect(report.warnings).toEqual([]);
+        return calls('m.py').flatMap((call) => {
+          const [, name, ...to] = call.split(' ');
+          return name === 'go' ? [to.join(' ')] : [];
+        });
+      };
+
+      it.each<readonly [string, readonly string[], readonly string[]]>([
+        ['its own field', ['class A(Unres):', ...OWN_PART, ...USE_PART], [GO]],
+        [
+          'a base before the unknown one',
+          ['class A(Early, Unres, Late):', ...USE_ALL],
+          [GO, 'unresolved'],
+        ],
+        [
+          'a base after it: not known',
+          ['class A(Unres, Early, Late):', ...USE_ALL],
+          ['unresolved', 'unresolved'],
+        ],
+        [
+          'a field nothing known declares',
+          ['class A(Unres):', '    def use(self): self.gone.go()'],
+          ['unresolved'],
+        ],
+        [
+          'a field that may be what the caller gave: not known',
+          [
+            'class A(Unres):',
+            '    def __init__(self, given):',
+            '        self.part = given',
+            '        if not given: self.part = Part()',
+            ...USE_PART,
+          ],
+          ['unresolved'],
+        ],
+        [
+          'a field that is declared, or None',
+          [
+            'class A(Unres):',
+            '    def __init__(self, given: Part | None = None): self.part = given',
+            ...USE_PART,
+          ],
+          [GO],
+        ],
+        [
+          'a subclass of such a class',
+          ['class A(Unres):', ...OWN_PART, 'class B(A):', ...USE_PART],
+          [GO],
+        ],
+        [
+          'a subclass, and a base after it',
+          [
+            'class A(Unres):',
+            ...OWN_PART,
+            'class B(A, Late):',
+            ...USE_PART,
+            '    def two(self): self.late.go()',
+          ],
+          [GO, 'unresolved'],
+        ],
+        ['Generic[T] beside it', ['class A(Unres, Generic[T]):', ...OWN_PART, ...USE_PART], [GO]],
+        [
+          'a metaclass and a keyword beside it',
+          ['class A(Unres, metaclass=Meta, flag=True):', ...OWN_PART, ...USE_PART],
+          [GO],
+        ],
+        [
+          'bases over several lines, with comments',
+          [
+            'class A(',
+            "    Early,  # it's first (of three,",
+            '    Unres,',
+            '    # Late, is not known',
+            '    Late,',
+            '):',
+            ...USE_ALL,
+          ],
+          [GO, 'unresolved'],
+        ],
+      ])('%s', async (_, rows, expected) => {
+        expect(await goesIn(rows)).toEqual(expected);
+      });
+
+      it('an unknown base two modules up', async () => {
+        const got = await goesIn(
+          [
+            'from two import Two',
+            'class A(Two, Late):',
+            '    def use(self):',
+            '        self.one.run()',
+            '        self.late.go()',
+          ],
+          {
+            'one.py':
+              'from absent import Unres\nclass Held:\n    def run(self): return 1\nclass One(Unres):\n    def __init__(self): self.one = Held()\n',
+            'two.py': 'from one import One\nclass Two(One): pass\n',
+          },
+        );
+        expect(got).toEqual(['unresolved']);
+        const { calls } = await indexed({
+          'one.py':
+            'from absent import Unres\nclass Held:\n    def run(self): return 1\nclass One(Unres):\n    def __init__(self): self.one = Held()\n',
+          'two.py': 'from one import One\nclass Two(One): pass\n',
+          'm.py': 'from two import Two\nclass A(Two):\n    def use(self): self.one.run()\n',
+        });
+        expect(calls('m.py')).toEqual(['3 run `one.py`/Held#run().']);
+      });
+
+      it('a member of a library’s value is external; one through a dunder name stays open (condition 5)', async () => {
+        const { calls } = await indexed({
+          'm.py': [
+            'from absent import Unres',
+            'class A(Unres):',
+            '    def __init__(self): self.name = "x"',
+            '    def use(self):',
+            '        self.name.upper()',
+            '        self.__class__.__name__.lower()',
+            '',
+          ].join('\n'),
+        });
+        expect(calls('m.py')).toEqual(['5 upper external', '6 lower unresolved']);
+      });
+
+      // Condition 3: the answer for `super().held()` changes no other site of the file.
+      it('`super().m()` of a context manager is the method; what its `with` binds is as before', async () => {
+        const { calls } = await indexed({
+          'm.py': [
+            ...HEAD,
+            'class Cm:',
+            '    @contextmanager',
+            '    def held(self) -> Iterator[Part]: yield Part()',
+            'class Kid(Cm):',
+            '    @contextmanager',
+            '    def held(self) -> Iterator[Part]:',
+            '        with super().held() as p:',
+            '            p.go()',
+            '            yield p',
+            '    def use(self):',
+            '        with self.held() as q: q.go()',
+            '        with [Cm()][0].held() as r: r.go()',
+            '',
+          ].join('\n'),
+        });
+        const HELD = inM('Cm#held().');
+        expect(calls('m.py').filter((call) => / (?:go|held) /.test(call))).toEqual([
+          `17 held ${HELD}`,
+          `18 go ${GO}`,
+          `21 go ${GO}`,
+          `21 held ${inM('Kid#held().')}`,
+          `22 go ${GO}`,
+          `22 held ${HELD}`,
+        ]);
+      });
+
+      it.each<readonly [string, readonly string[], string]>([
+        ['the base before the unknown one has it', ['class Kid(Cm, Unres):'], inM('Cm#held().')],
+        ['the unknown one comes first', ['class Kid(Unres, Cm):'], 'unresolved'],
+        ['no known base has it', ['class Kid(Unres):'], 'unresolved'],
+      ])('`super().held()`: %s', async (_, head, expected) => {
+        const { calls } = await indexed({
+          'm.py': [
+            ...HEAD,
+            'class Cm:',
+            '    @contextmanager',
+            '    def held(self): yield Part()',
+            ...head,
+            '    @contextmanager',
+            '    def held(self):',
+            '        with super().held() as p: yield p',
+            '',
+          ].join('\n'),
+        });
+        expect(calls('m.py').filter((call) => call.includes(' held '))).toEqual([
+          `17 held ${expected}`,
+        ]);
+      });
+    });
+
+    // Loop 15 item 1: the name in `@y.setter` is what `y` was one statement above.
+    it('`@y.setter` reads the name above it: a getter is one, `y = property(f)` is no function', async () => {
+      const { uses } = await indexed({
+        'm.py': [
+          'def f(self): return 1',
+          'class D:',
+          '    y = property(f)',
+          '    @y.setter',
+          '    def y(self, v): pass',
+          'class G:',
+          '    @property',
+          '    def z(self): return 1',
+          '    @z.setter',
+          '    def z(self, v): pass',
+          '',
+        ].join('\n'),
+      });
+      expect(uses('m.py').filter((use) => use.startsWith('REFERENCES'))).toEqual([
+        `REFERENCES ${inM('G#z().')}`,
+        `REFERENCES ${inM('f().')}`,
+      ]);
+    });
+
+    // Loop 15 item 3: `python D/main.py` puts D first on sys.path; `python -m H` runs from above H.
+    describe('a module beside a script', () => {
+      it('ty reads it too, so what it gives is typed', async () => {
+        const { calls, uses } = await indexed({
+          'd/__init__.py': '',
+          'd/store.py': storeOf('go'),
+          'd/main.py': mainOf('go'),
+        });
+        expect(uses('d/main.py')).toContain('IMPORTS `d/store.py`/make().');
+        expect(calls('d/main.py')).toEqual([
+          '3 go `d/store.py`/Row#go().',
+          '3 make `d/store.py`/make().',
+        ]);
+      });
+
+      it('two scripts’ folders with one module name: neither reads the other’s', async () => {
+        const { calls } = await indexed({
+          'a/__init__.py': '',
+          'a/store.py': storeOf('go'),
+          'a/main.py': mainOf('go'),
+          'b/__init__.py': '',
+          'b/store.py': storeOf('run'),
+          'b/main.py': mainOf('run'),
+        });
+        expect(calls('a/main.py')).toEqual([
+          '3 go `a/store.py`/Row#go().',
+          '3 make `a/store.py`/make().',
+        ]);
+        // ty has one search order for all files and reads a/store.py for `store`: what python-path
+        // cannot tell of b's stays open, never a's.
+        expect(calls('b/main.py')).toEqual(['3 make `b/store.py`/make().', '3 run unresolved']);
+      });
+
+      it('a folder with a `__main__.py`, by its own name', async () => {
+        const files = {
+          'tools/__init__.py': '',
+          'tools/check/__init__.py': '',
+          'tools/check/__main__.py': 'from check.flow import start\nstart()\n',
+          'tools/check/store.py': storeOf('go'),
+          'tools/check/flow.py': 'from check.store import make\ndef start(): make()[0].go()\n',
+        };
+        const { calls } = await indexed(files);
+        expect(calls('tools/check/__main__.py')).toEqual([
+          '2 start `tools/check/flow.py`/start().',
+        ]);
+        expect(calls('tools/check/flow.py')).toEqual([
+          '2 go `tools/check/store.py`/Row#go().',
+          '2 make `tools/check/store.py`/make().',
+        ]);
+        const { 'tools/check/__main__.py': _main, ...rest } = files;
+        const without = await indexed(rest);
+        expect(without.calls('tools/check/flow.py')).toEqual([
+          '2 go unresolved',
+          '2 make unresolved',
+        ]);
+      });
+    });
+
+    // Loop 15 item 4 (decision 699), with a library that is installed nowhere and one that is here.
+    it('a name the function imports is never the module’s def of that name', async () => {
+      const { calls } = await indexed({
+        'lib.py': 'def json(): pass\n',
+        'm.py': [
+          'def json(): pass',
+          'def f():',
+          '    from absent import json',
+          '    json()',
+          'def g():',
+          '    from lib import json',
+          '    json()',
+          '    def h(): json()',
+          'def k():',
+          '    from absent import json',
+          '    def h(): json()',
+          'def n():',
+          '    from absent import json',
+          '    def json(): pass',
+          '    json()',
+          'json()',
+          '',
+        ].join('\n'),
+      });
+      expect(calls('m.py')).toEqual([
+        '4 json unresolved',
+        '7 json `lib.py`/json().',
+        '8 json `lib.py`/json().',
+        '11 json unresolved',
+        `15 json ${inM('n().json().')}`,
+        `16 json ${inM('json().')}`,
       ]);
     });
 

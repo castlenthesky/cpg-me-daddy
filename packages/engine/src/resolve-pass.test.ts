@@ -2414,3 +2414,97 @@ describe('runResolvePass: the notes for loads and sameBatch over loads (BMO-204)
     );
   });
 });
+
+/** Whether `f` of app/store.py is linked to the `g` of the module beside it. */
+const callsRows = (outcome: ResolvePassOutcome): boolean =>
+  fileOf(outcome, 'app/store.py').resolved.some(
+    (e) => e.type === 'CALLS' && e.to.key === '`app/rows.py`/g().',
+  );
+
+// Loop 15 item 3: step 2's besideScripts, step 3's option and step 4's CASCADE. `python app/main.py` puts
+// `app` first on sys.path, though `app` is a package.
+describe('runResolvePass: the modules beside a script', () => {
+  const GUARD = "if __name__ == '__main__':\n    f()\n";
+  const FILES = {
+    'app/__init__.py': '',
+    'app/main.py': `from store import f\n${GUARD}`,
+    'app/store.py': 'def f():\n    pass\n',
+    'z.py': 'import os\n',
+  };
+  const NOT_RUN = { ...FILES, 'app/main.py': 'from store import f\nf()\n' };
+  const STORE = '`app/store.py`/f().';
+
+  it.each<readonly ['auto' | readonly string[]]>([['auto'], [[]]])(
+    'python-path gets them, sourceRoots %j, and the import, the call and the load link',
+    async (sourceRoots) => {
+      const files = await extract(FILES);
+      const seen: ResolverOptions[] = [];
+      const createLinks = (o: ResolverOptions): readonly Resolver[] => {
+        seen.push(o);
+        return realLinks(o);
+      };
+      const outcome = resolved(
+        await pass(files, {
+          sourceRoots: sourceRoots === 'auto' ? sourceRoots : sourceRoots.map(wp),
+          createLinks,
+        }),
+      );
+      expect(seen).toEqual([
+        {
+          sourceRoots: [],
+          besideScripts: new Map([['app/main.py', new Map([['store', 'app/store.py']])]]),
+        },
+      ]);
+      expect(
+        fileOf(outcome, 'app/main.py')
+          .resolved.map((e) => `${e.type} ${e.to.key}`)
+          .toSorted(),
+      ).toEqual([`CALLS ${STORE}`, `IMPORTS ${STORE}`, 'LOADS `app/store.py`/']);
+    },
+  );
+
+  it('no besideScripts key when no script reads one', async () => {
+    const files = await extract(NOT_RUN);
+    const keys: string[][] = [];
+    const createLinks = (o: ResolverOptions): readonly Resolver[] => {
+      keys.push(Object.keys(o));
+      return realLinks(o);
+    };
+    const outcome = resolved(await pass(files, { createLinks }));
+    expect(keys).toEqual([['sourceRoots']]);
+    expect(fileOf(outcome, 'app/main.py').resolved.filter((e) => e.type === 'IMPORTS')).toEqual([]);
+  });
+
+  const linked = (outcome: ResolvePassOutcome): boolean =>
+    fileOf(outcome, 'app/main.py').resolved.some((e) => e.type === 'CALLS' && e.to.key === STORE);
+
+  // A file that a script reads reads its own neighbours too, and no recorded query of it says so.
+  it('a save that makes the file a script, or ends it, resolves what it reaches', async () => {
+    const more = {
+      'app/store.py': 'from rows import g\ndef f():\n    g()\n',
+      'app/rows.py': 'def g():\n    pass\n',
+    };
+    const made = await resave({ ...NOT_RUN, ...more }, { ...FILES, ...more }, ['app/main.py']);
+    expect([linked(made.first), callsRows(made.first)]).toEqual([false, false]);
+    expect([linked(made.outcome), callsRows(made.outcome)]).toEqual([true, true]);
+    const ended = await resave({ ...FILES, ...more }, { ...NOT_RUN, ...more }, ['app/main.py']);
+    expect([linked(ended.first), callsRows(ended.first)]).toEqual([true, true]);
+    expect([linked(ended.outcome), callsRows(ended.outcome)]).toEqual([false, false]);
+  });
+
+  it('the module beside it arrives, or goes', async () => {
+    const { 'app/store.py': _store, ...without } = FILES;
+    const arrived = await resave(without, FILES, ['app/store.py']);
+    expect([linked(arrived.first), linked(arrived.outcome)]).toEqual([false, true]);
+    const gone = await resave(FILES, without, ['app/store.py']);
+    expect([linked(gone.first), linked(gone.outcome)]).toEqual([true, false]);
+  });
+
+  it('a save that moves none of it resolves no other file', async () => {
+    const after = { ...FILES, 'app/main.py': `${FILES['app/main.py']}\n\nX = 1\n` };
+    const { log, outcome } = await resave(FILES, after, ['app/main.py']);
+    expect([...new Set(log.map((line) => line.split(' ')[0]))]).toEqual(['app/main.py']);
+    expect(outcome.cascade).toEqual([]);
+    expect(linked(outcome)).toBe(true);
+  });
+});

@@ -5,6 +5,7 @@ import type { WorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import type { ImportBindingRef } from './contract';
+import type { PythonPathOptions } from './python-path';
 import { tySearch, withoutModules } from './ty-search';
 
 const from = (module: string, imported: string, relativeDepth = 0): ImportBindingRef => ({
@@ -239,5 +240,105 @@ describe('withoutModules: the text ty is given', () => {
     const shown = hide('from .f import x\nfrom ..g import y\nfrom .h import z\n', '.f', '..g');
     expect(shown).not.toMatch(/\.f|\.\.g/);
     expect(shown).toContain('from .h import z');
+  });
+});
+
+/** `extraPaths`, then `<file> <module>` of each misread import. `file: statement, statement; file`. */
+function searchOf(spec: string, layout: PythonPathOptions = {}) {
+  const imports = new Map(
+    spec.split('; ').map((entry) => {
+      const [path = '', statements = ''] = entry.split(': ');
+      const bindings = statements.split(', ').flatMap((statement) => {
+        const [, dots = '', module = '', name] =
+          /^from (\.*)(\S*) import (\S+)$/.exec(statement) ?? [];
+        if (name !== undefined) return [from(module, name, dots.length)];
+        return statement === '' ? [] : [whole(statement.replace('import ', ''))];
+      });
+      return [wsPath(path), bindings] as const;
+    }),
+  );
+  const { extraPaths, misread } = tySearch('/ws', layout, imports);
+  const hidden = [...misread].flatMap(([path, { modules }]) =>
+    [...modules].map((module) => `${path} ${module}`),
+  );
+  return { extraPaths, hidden };
+}
+const besideOf = (...entries: readonly (readonly [string, string, string])[]) => ({
+  besideScripts: new Map(
+    entries.map(([file, module, path]) => [wsPath(file), new Map([[module, wsPath(path)]])]),
+  ),
+});
+
+// Loop 15 item 3: ty is told of each folder python-path reads a module in and ty would not, as long as no
+// file reads anything else for it: the folders hold for every file, before the standard library.
+describe('tySearch: the folders only python-path would search', () => {
+  it.each<readonly [string, string, PythonPathOptions, readonly string[], readonly string[]]>([
+    [
+      "a script's own folder",
+      'd/__init__.py; d/store.py; d/main.py: from store import N',
+      besideOf(['d/main.py', 'store', 'd/store.py']),
+      ['d'],
+      [],
+    ],
+    [
+      'the folder above one that is run by its name',
+      'tools/__init__.py; tools/check/__init__.py; tools/check/__main__.py; tools/check/models.py; tools/check/use.py: from check.models import N',
+      {},
+      ['tools'],
+      [],
+    ],
+    [
+      'the folder above a package that no name leads to',
+      '.github/scripts/pkg/__init__.py; .github/scripts/pkg/deep/__init__.py; .github/scripts/pkg/m.py; .github/scripts/pkg/deep/use.py: from ..m import N',
+      {},
+      ['.github/scripts'],
+      [],
+    ],
+    [
+      'none when ty finds the module by itself',
+      'pkg/__init__.py; pkg/m.py; pkg/use.py: from .m import N; use.py: from pkg.m import N',
+      {},
+      [],
+      [],
+    ],
+    [
+      'not a folder with a module named as one of the standard library',
+      'd/__init__.py; d/store.py; d/logging.py; d/main.py: from store import N',
+      besideOf(['d/main.py', 'store', 'd/store.py']),
+      [],
+      [],
+    ],
+    [
+      'nor with a package named so',
+      'd/__init__.py; d/store.py; d/json/__init__.py; d/main.py: from store import N',
+      besideOf(['d/main.py', 'store', 'd/store.py']),
+      [],
+      [],
+    ],
+    [
+      'not when another file would read its module for a library',
+      'd/__init__.py; d/store.py; d/requests.py; d/main.py: from store import N; use.py: import requests',
+      besideOf(['d/main.py', 'store', 'd/store.py']),
+      [],
+      [],
+    ],
+    [
+      'two scripts with a module of one name: the second loses only what ty never found',
+      'a/__init__.py; a/store.py; a/main.py: from store import N; b/__init__.py; b/store.py; b/main.py: from store import N',
+      besideOf(['a/main.py', 'store', 'a/store.py'], ['b/main.py', 'store', 'b/store.py']),
+      ['a', 'b'],
+      ['b/main.py store'],
+    ],
+  ])('%s', (_, spec, layout, extraPaths, hidden) => {
+    expect(searchOf(spec, layout)).toEqual({ extraPaths, hidden });
+  });
+
+  it('they come after the source roots and the projects', () => {
+    const { extraPaths } = searchOf('d/__init__.py; d/store.py; d/main.py: from store import N', {
+      sourceRoots: [wsPath('lib')],
+      projectPackages: new Map([['aa', [wsPath('a')]]]),
+      ...besideOf(['d/main.py', 'store', 'd/store.py']),
+    });
+    expect(extraPaths).toEqual(['lib', 'a', 'd']);
   });
 });

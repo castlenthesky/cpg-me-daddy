@@ -735,6 +735,30 @@ describe('when the channel is there', () => {
     expect(got).toStrictEqual(['ERROR', false, undefined]);
   });
 
+  // Loop 15 item 3: the file says that it is run as a script (the blocks of decision 164b).
+  it('a file with a script-only block has it, `script` on it; one without has no `script`', async () => {
+    const guard = "if __name__ == '__main__':";
+    const alone = await extracted('pkg/run.py', lines('import a', guard, '    a.go()'));
+    expect(alone.pythonClasses).toStrictEqual({ classes: [], renames: [], script: true });
+    const beside = await extracted(
+      'pkg/both.py',
+      lines('from m import A as B', 'class C: pass', 'def f():', `    ${guard}`, '        C()'),
+    );
+    expect(beside.pythonClasses).toMatchObject({
+      classes: [{ name: 'C' }],
+      renames: [{ imported: 'A', local: 'B' }],
+      script: true,
+    });
+    const other = await extracted(
+      'pkg/other.py',
+      lines('class C: pass', "if __name__ == 'pkg.other':", '    C()', '__name__ = "__main__"'),
+    );
+    expect(other.pythonClasses?.classes).toHaveLength(1);
+    expect(other.pythonClasses).not.toHaveProperty('script');
+    const ts = await extracted('src/run.ts', "if (__name__ == '__main__') { go(); }\n");
+    expect(ts).not.toHaveProperty('pythonClasses');
+  });
+
   it('stays out of the digest: elementDigest is the digest of the four arrays alone', async () => {
     const file = await extracted('pkg/shapes.py', SHAPES);
     expect(classesOf(file).map((c) => c.name)).toEqual(['A', 'N', 'L', 'N', 'E']);

@@ -11,6 +11,7 @@ import type {
 import { keptLocations, missOf, type PlaceContext, type PlaceSources } from './lsp/link';
 import { isModuleTarget } from './python-path';
 import { ambiguous, oneTarget, unresolved } from './resolution';
+import type { SuperAsk } from './ty-bases';
 import type { Misread } from './ty-search';
 import { answerOfUse } from './uses';
 
@@ -228,4 +229,24 @@ export async function placeBlanked(
   if (!isBranch) return answer;
   const types = typesOf(await sources.ask('textDocument/hover'));
   return types.length > 1 && types.includes('Unknown') ? missOf(ref, ctx) : answer;
+}
+
+/** SEAT. The answer of a `super().m()` that ty names nothing for, from the copy of its class (`withSupers`). */
+export async function placeSuper(
+  ref: RefSite,
+  _ask: SuperAsk,
+  ctx: PlaceContext,
+  _sources: PlaceSources,
+): Promise<Resolution> {
+  return missOf(ref, ctx);
+}
+
+/** SEAT. `answer`, of the second look, when ty knows all of what the site's member is: never yet. */
+export async function placeKnown(
+  ref: RefSite,
+  _answer: Resolution,
+  ctx: PlaceContext,
+  _sources: PlaceSources,
+): Promise<Resolution> {
+  return missOf(ref, ctx);
 }
