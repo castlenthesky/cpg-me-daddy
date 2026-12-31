@@ -94,10 +94,11 @@ export interface DefinitionLookup {
    */
   fallbackNamed?(filePath: WorkspacePath, name: string): string | undefined;
   /**
-   * The SYMBOLs of the file's IMPORT FALLBACKS (loop 15 decision 736, an additive member): each def and
-   * class, at any depth, whose `import_fallback` is `true`, unless a def or class without the mark has the
-   * same SYMBOL; in node order. Given `reader`, a place in that file, without those whose statement holds
-   * the place: what runs there runs because the import failed. `[]` when the set does not hold the file.
+   * The SYMBOLs of the file's IMPORT FALLBACKS (loop 15 decision 736, an additive member): that of each def
+   * and class, at any depth, whose `import_fallback` is `true`, unless a def or class without the mark and
+   * with the same SYMBOL stands after it; each once, in node order. Given `reader`, a place in that file,
+   * without the SYMBOLs of those whose statement holds the place: what runs there runs because the import
+   * failed. `[]` when the set does not hold the file.
    * A name that the arms of an `if`/`else` bind differently is not marked, so it is not here, certain or not.
    */
   importFallbacks?(

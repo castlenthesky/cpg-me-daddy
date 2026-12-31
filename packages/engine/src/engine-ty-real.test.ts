@@ -1460,16 +1460,33 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       const WORKSPACE: Readonly<Record<string, readonly string[]>> = {
         'p/__init__.py': [],
         'p/compat.py': [
+          'def early(): return 1',
           'try:',
-          '    from fastlib import Codec, pack, LIMIT, later',
+          '    from fastlib import Codec, pack, LIMIT, later, early, Two',
           'except ImportError:',
           '    class Codec:',
           '        def turn(self):',
-          // Only the class of this handler runs it, so its own name is certain.
+          // Only the class of this handler runs it, so its own name is certain, and so are its members.
           '            return Codec()  #= CALLS p/compat/Codec#',
-          '    def pack(x): return x',
+          '        def inside(self):',
+          '            own: Codec = self  #= USES_TYPE p/compat/Codec#',
+          '            own.turn()  #= CALLS p/compat/Codec#turn().',
+          '            self.turn()  #= CALLS p/compat/Codec#turn().',
+          '            return Codec  #= REFERENCES p/compat/Codec#',
+          '        cb = lambda self: 1',
+          '        class Meta:',
+          '            def go(self): return 1',
+          '    def pack(x): return pack(x[1:]) if x else x  #= CALLS p/compat/pack().',
           '    LIMIT = None',
           '    def later(): return 1',
+          '    def early(): return 2',
+          // Two of one name and one SYMBOL: where either runs, it is the only one.
+          '    if len(__name__) > 9:',
+          '        class Two:',
+          '            def again(self): return Two()  #= CALLS p/compat/Two#',
+          '    else:',
+          '        class Two:',
+          '            def again(self): return Two()  #= CALLS p/compat/Two#',
           // Bound again whatever became of the import; both defs have one SYMBOL (decision 546).
           'def later(): return 2',
           'def own(): return Codec().turn()  #= CALLS ?p/compat/Codec# ?p/compat/Codec#turn().',
@@ -1487,13 +1504,19 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           // LIMIT, a fallback variable, stays certain (736).
           'from .compat import Codec, pack  #= IMPORTS ?p/compat/Codec# ?p/compat/pack().',
           'from .compat import LIMIT, later  #= IMPORTS p/compat/LIMIT. p/compat/later().',
+          // The def before the `try` has the SYMBOL too, but the library's `early` takes its place.
+          'from .compat import early, Two  #= IMPORTS ?p/compat/Two# ?p/compat/early().',
           'from . import compat  #= IMPORTS p/compat/',
           'def run(x: Codec):  #= USES_TYPE ?p/compat/Codec#',
           '    x.turn()  #= CALLS ?p/compat/Codec#turn().',
+          // A field of the class is a member of it, not a fallback variable.
+          '    x.cb()  #= CALLS ?p/compat/Codec#cb.',
+          '    Codec.Meta().go()  #= CALLS ?p/compat/Codec#Meta# ?p/compat/Codec#Meta#go().; REFERENCES ?p/compat/Codec#',
           '    pack((Codec(), later()))  #= CALLS ?p/compat/Codec# ?p/compat/pack(). p/compat/later().',
           // No link yet, as above.
           '    made = compat.Codec()',
           '    made.turn()  #= CALLS ?p/compat/Codec#turn().',
+          '    early(), Two()  #= CALLS ?p/compat/Two# ?p/compat/early().',
           '    return pack  #= REFERENCES ?p/compat/pack().',
           // INHERITS_FROM has no status to say it with, so an ambiguous base has no edge (decision 126).
           'class Sub(Codec): pass  #=',
@@ -1520,10 +1543,13 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         ],
         // `__main__` is the program that was started: a script, pytest, anything. No file has that name.
         '__main__.py': ['def begin(): return 1'],
+        '__main__/sub.py': ['def under(): return 1'],
         'p/__main__.py': ['def serve(): return 2'],
         'p/started.py': [
           'import __main__  #=',
           'import __main__ as top  #=',
+          // Python: `'__main__' is not a package`.
+          'import __main__.sub  #=',
           'from __main__ import begin  #=',
           'begin()  #=',
           '__main__.begin()  #=',
@@ -1534,6 +1560,13 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           'from .__main__ import serve  #= IMPORTS p/__main__/serve().',
           'serve()  #= CALLS p/__main__/serve().',
           'own.serve()  #= CALLS p/__main__/serve().',
+        ],
+        'p/star.py': ['from __main__ import *  #=', 'begin()  #='],
+        'p/both.py': [
+          'import __main__, p.quick  #= IMPORTS p/quick/',
+          'def late():',
+          '    from __main__ import begin  #=',
+          '    return begin()  #=',
         ],
         // A script's own folder is searched first, yet `__main__` is the script itself.
         'scripts/__main__.py': ['def task(): return 3'],

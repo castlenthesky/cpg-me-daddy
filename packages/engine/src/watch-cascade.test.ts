@@ -969,16 +969,16 @@ describe('a link to what stands in for an import follows it (decision 736)', () 
     const status = async () =>
       (await w.memory.readAll()).edges
         .filter(({ type, target }) => type === 'CALLS' && target === RUN)
-        .map(({ data }) => data?.['status']);
+        .map(({ data }) => `${String(data?.['status'])} by ${String(data?.['resolvedBy'])}`);
     const other = { file: 'kit.py', swap: ['except ImportError:', 'except OSError:'] } as const;
 
-    expect(await status()).toEqual(['ambiguous']);
+    expect(await status()).toEqual(['ambiguous by checker']);
     expect(await w.save(other)).toEqual(['kit.py', 'use.py']);
-    expect(await status()).toEqual(['resolved']);
+    expect(await status()).toEqual(['resolved by checker']);
     expect(await w.save(other)).toEqual(['kit.py', 'use.py']);
-    expect(await status()).toEqual(['ambiguous']);
+    expect(await status()).toEqual(['ambiguous by checker']);
     expect(await w.save({ file: 'kit.py', swap: ['return 1', 'return 2'] })).toEqual(['kit.py']);
-    expect(await status()).toEqual(['ambiguous']);
+    expect(await status()).toEqual(['ambiguous by checker']);
   }, 60_000);
 });
 
