@@ -271,12 +271,11 @@ function sent(fake: FakeLsp, server = 0): string[] {
 // Loop 15 decision 770: the server answers from what the index read, not from the disk.
 describe('TsCheckerResolver: the files as the index read them', () => {
   const directories = { '.': ['a.ts', 'm.ts', 'lib/'], lib: ['b.d.ts'] };
-  const PATHS = ['a.ts', 'm.ts', 'n.js', 'lib/b.d.ts', 'package.json', 'x.py', 'notes.md'];
+  const CODE = ['a.ts', 'm.ts', 'v.tsx', 'm.mts', 'c.cts', 'n.js', 'j.jsx', 'e.mjs', 'r.cjs'];
+  const PATHS = [...CODE, 'lib/b.d.ts', 'package.json', 'x.py', 'notes.md'];
   const GIVEN = [
     'cpg/files',
-    'textDocument/didOpen a.ts',
-    'textDocument/didOpen m.ts',
-    'textDocument/didOpen n.js',
+    ...CODE.map((path) => `textDocument/didOpen ${path}`),
     'textDocument/didOpen lib/b.d.ts',
     'textDocument/didOpen package.json',
   ];
@@ -313,7 +312,7 @@ describe('TsCheckerResolver: the files as the index read them', () => {
       const list = fake.notifications.find(({ method }) => method === 'cpg/files');
       expect(list?.params).toEqual({ directories });
       const text = fake.notifications.find(({ params }) =>
-        JSON.stringify(params).includes('b.d.ts"'),
+        JSON.stringify(params).includes('/lib/b.d.ts"'),
       );
       expect(text?.params).toMatchObject({ textDocument: { text: '// /ws/lib/b.d.ts\n' } });
     },

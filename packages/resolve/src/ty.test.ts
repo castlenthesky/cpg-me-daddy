@@ -791,6 +791,8 @@ describe('the second look, at classes with a base ty does not know', () => {
     '%s has every file, also one with nothing to ask of, before its first question',
     async (_, n) => {
       const REST = wsPath('b/rest.py');
+      // Read by the walk, and not extracted: ty reads it all the same when an import leads there.
+      const paths = [USE, MORE, REST, wsPath('b/broken.py'), wsPath('b/s.pyi'), wsPath('b/x.ts')];
       const atQuestion: string[][] = [];
       const made: { fake?: ReturnType<typeof fakeLsp> } = {};
       const base = server('Unknown', second);
@@ -801,6 +803,7 @@ describe('the second look, at classes with a base ty does not know', () => {
             [MORE, fileWith([], [{ ...A, bases: [] }])],
             [REST, fileWith([], [])],
           ]),
+          indexed: () => ({ directories: {}, paths }),
           readText: async () => OPEN,
           search: { extraPaths: [], misread: new Map() },
         },
@@ -822,8 +825,10 @@ describe('the second look, at classes with a base ty does not know', () => {
       await link.resolve(USE, [go]);
       await link.close();
       expect(atQuestion[0]).toEqual([
+        'file:///ws/b/broken.py',
         'file:///ws/b/more.py',
         'file:///ws/b/rest.py',
+        'file:///ws/b/s.pyi',
         'file:///ws/b/use.py',
       ]);
     },
@@ -1435,6 +1440,38 @@ describe('what ty reads itself has to be what the walk found', () => {
     ]);
   });
 
+  it('the number is of the sites ty would have been asked, not of every site of the file', async () => {
+    const { importBinding: bound, ...rest } = imported;
+    if (bound === undefined) throw new Error('no import');
+    const { imported: _name, ...module } = bound;
+    const { link, warnings } = await among({ differs: ['lib.pyi'] });
+    // `import lib`: python-path's alone, never ty's.
+    await link.resolve(USE, [call, { ...rest, importBinding: { ...module, local: 'lib' } }]);
+    await link.close();
+    expect(warnings).toEqual([
+      'ty was not asked 1 site(s): lib.pyi changed while the workspace was indexed; index again',
+    ]);
+  });
+
+  it('a look that fails: ty is not asked, and both are said; the index goes on', async () => {
+    const { ask, link, warnings } = await among({
+      over: {
+        surroundings: {
+          differs: () => Promise.reject(new Error('EMFILE: too many open files')),
+          moved: async () => false,
+        },
+      },
+    });
+    expect(await ask()).toEqual(LEFT_OUT);
+    await link.close();
+    expect(warnings).toEqual([
+      expect.stringContaining('EMFILE: too many open files'),
+      expect.stringMatching(
+        /^ty was not asked 1 site\(s\): .+ while the workspace was indexed; index again$/,
+      ),
+    ]);
+  });
+
   it('something moved while ty started, and is back: that server ends, and the next is given all of it', async () => {
     const { ask, fake, link, order, warnings } = await among({ moved: [true, false] });
     expect(await ask()).toEqual(GOOD);
@@ -1472,7 +1509,8 @@ describe('what ty reads itself has to be what the walk found', () => {
     ]);
   });
 
-  it('the server of the second look reads the folders too: it is looked at after that one has resolved the imports', async () => {
+  /** Two servers: ty, and the second look at a class whose base ty does not know. */
+  async function amongTwo(moved: readonly boolean[]) {
     const base: RefSite = {
       ...plain,
       id: 'base',
@@ -1489,18 +1527,31 @@ describe('what ty reads itself has to be what the walk found', () => {
       members: [],
       writes: [],
     };
-    const { ask, fake, link, order } = await among({
+    return among({
       hover: 'Unknown',
+      moved,
       over: {
         files: new Map([[USE, fileWith([imported, base], [A])]]),
         readText: async () => 'class A(Unres):\n    x()\n',
       },
     });
+  }
+
+  it('the server of the second look reads the folders too: it is looked at after that one has resolved the imports', async () => {
+    const { ask, fake, link, order } = await amongTwo([false]);
     expect(fake.servers).toHaveLength(2);
     await ask();
     expect(order.indexOf('import 1')).toBeGreaterThan(order.indexOf('start 1'));
     expect(order.lastIndexOf('moved')).toBeGreaterThan(order.lastIndexOf('import 1'));
     await link.close();
+  });
+
+  it('something moved while that server started: it ends, and the next one is looked at the same way', async () => {
+    const { ask, fake, link, warnings } = await amongTwo([false, true, false]);
+    expect(fake.servers.map((server) => server.alive())).toEqual([true, false, true]);
+    expect(await ask()).toEqual(GOOD);
+    await link.close();
+    expect(bothLooks(warnings)).toEqual([]);
   });
 
   it('what moves later is nothing to a server that lives: it has listed the folders', async () => {
@@ -1525,12 +1576,16 @@ describe('what ty reads itself has to be what the walk found', () => {
   ])(
     'a server that starts again in the middle lists them again; %s (point 4)',
     async (_, moved, expected, said) => {
-      const { ask, fake, link, warnings } = await among({ moved });
+      const { ask, fake, link, order, warnings } = await among({ moved });
       expect(await ask()).toEqual(GOOD);
       fake.servers[0]?.exit(1);
       await settle();
       // The second time as the first: what moved once is not forgotten.
       expect([await ask(), await ask()]).toEqual([expected, expected]);
+      // Looked at once it was asked something: before that it has listed nothing.
+      const first = order.findIndex((what) => what === 'import 1' || what === 'site 1');
+      expect(first).toBeGreaterThan(-1);
+      expect(order.lastIndexOf('moved')).toBeGreaterThan(first);
       await link.close();
       expect(warnings).toEqual(said);
     },

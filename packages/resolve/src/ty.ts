@@ -28,6 +28,7 @@ import type { PythonFiles } from './python-scripts';
 import { basesToCut, withSupers, type BaseAnswer, type Cut, type SuperAsk } from './ty-bases';
 import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
+import type { IndexedFiles } from './ts-checker';
 import {
   namesOf,
   parameterImports,
@@ -50,6 +51,11 @@ export interface TySurroundings {
 }
 
 export interface TyOptions extends LspLinkOptions {
+  /**
+   * The files the walk read, of which ty is given each Python one (`files` has those that were extracted alone).
+   * SEAT (sprint 15G): not read yet.
+   */
+  readonly indexed?: () => IndexedFiles;
   /** Absent: nobody looks, and ty is asked whatever it read. SEAT (sprint 15G): not read yet. */
   readonly surroundings?: TySurroundings;
   /** Where ty searches beside its own folders, absolute, and what it would misread there (`tySearch`). */

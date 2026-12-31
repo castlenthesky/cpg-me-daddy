@@ -10,7 +10,7 @@ export interface TyInputsOptions {
   readonly revisions: ReadonlyMap<string, string>;
   /** Every part of every module and name that an import of the workspace says. */
   readonly names: ReadonlySet<string>;
-  /** Files and folders outside the workspace that ty reads: the user's own ty.toml, site-packages. */
+  /** Files and folders outside the workspace that ty reads (`outsideOfTy`). */
   readonly outside: readonly string[];
 }
 
@@ -31,4 +31,17 @@ export interface TyInputs {
 export function createTyInputs(_options: TyInputsOptions): TyInputs {
   // SEAT (sprint 15G)
   return { differs: async () => undefined, moved: async () => false, close: () => {} };
+}
+
+/**
+ * What ty reads outside the walk's folders, started in `env` on `root`: `pyproject.toml` and `ty.toml` in every
+ * folder above, the user's `ty/ty.toml`, and the folders of installed packages, of the active environment, of
+ * `.venv`, and of the first `python3` on PATH. Files that are not there are named all the same.
+ */
+export async function outsideOfTy(
+  _root: string,
+  _env: Readonly<Record<string, string | undefined>>,
+): Promise<readonly string[]> {
+  // SEAT (sprint 15G)
+  return [];
 }

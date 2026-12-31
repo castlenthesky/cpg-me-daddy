@@ -5,7 +5,14 @@ import { statSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { TsCheckerResolver, TyResolver } from '@cpg/resolve';
-import type { IndexedFiles, ProcessHost, PythonFiles, Resolver, TySearch } from '@cpg/resolve';
+import type {
+  IndexedFiles,
+  ProcessHost,
+  PythonFiles,
+  Resolver,
+  TySearch,
+  TySurroundings,
+} from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
@@ -51,7 +58,7 @@ export interface CheckerLinkOptions {
    * a harness with no walk, the link reads the disk. SEAT (sprint 15G): not given yet.
    */
   readonly readText?: (absolutePath: string) => Promise<string>;
-  /** The files and folders the walk found, asked once it is done; the TypeScript checker's alone. SEAT. */
+  /** The files and folders the walk found, asked once it is done. SEAT. */
   readonly indexed?: () => IndexedFiles;
 }
 
@@ -69,6 +76,8 @@ export interface TyLinkOptions extends CheckerLinkOptions {
   readonly search: TySearch;
   /** The pass's Python files, whose classes ty is asked about first (loop 15 decision 715). */
   readonly files?: PythonFiles;
+  /** Whether what ty reads itself is what the walk found (loop 15 decision 770). SEAT (sprint 15G): not given yet. */
+  readonly surroundings?: TySurroundings;
 }
 
 /** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */

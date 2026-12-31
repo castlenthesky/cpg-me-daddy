@@ -751,6 +751,9 @@ function give(
     });
 }
 
+const PACKAGE = (to: string): string =>
+  JSON.stringify({ name: 'w', type: 'module', imports: { '#lib': to } });
+
 const loads = (r: Raw): number => r.received.filter(progress('begin')).length;
 
 async function folder(files: Readonly<Record<string, string>>): Promise<string> {
@@ -804,6 +807,15 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
     'one.ts': makerOf('X'),
     'two.ts': `// second\n${makerOf('X')}`,
     'app.ts': ALIASED,
+  };
+
+  const EXTENDING = JSON.stringify({ extends: './base.json', include: ['**/*'] });
+  const BASE = (to: string): string =>
+    JSON.stringify({ compilerOptions: { ...OPTIONS, paths: { lib: [to] } } });
+  const HASHED = {
+    ...MOVED,
+    'tsconfig.json': CONFIG,
+    'app.ts': "import { make } from '#lib';\nmake().go();\n",
   };
 
   // Each: the files at the load; what the disk has once the walk has read; the files cpg read; go's place.
@@ -884,6 +896,34 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
       { ...MOVED, 'tsconfig.json': PATHS('./two.ts') },
       ['two.ts:1'],
     ],
+    [
+      "another text in a file that tsconfig.json extends, its paths' own",
+      { ...MOVED, 'tsconfig.json': EXTENDING, 'base.json': BASE('./one.ts') },
+      { 'base.json': BASE('./two.ts') },
+      { ...MOVED, 'tsconfig.json': EXTENDING, 'base.json': BASE('./two.ts') },
+      ['two.ts:1'],
+    ],
+    [
+      'another text in package.json, its imports',
+      { ...HASHED, 'package.json': PACKAGE('./one.ts') },
+      { 'package.json': PACKAGE('./two.ts') },
+      { ...HASHED, 'package.json': PACKAGE('./two.ts') },
+      ['two.ts:1'],
+    ],
+    [
+      'a tsconfig.json that cpg read and the disk never had',
+      MOVED,
+      {},
+      { ...MOVED, 'tsconfig.json': PATHS('./two.ts') },
+      ['two.ts:1'],
+    ],
+    [
+      'a folder that cpg read and the disk never had',
+      { 'tsconfig.json': CONFIG, 'app.ts': APP },
+      {},
+      { 'tsconfig.json': CONFIG, 'app.ts': APP, 'lib/index.ts': makerOf('X') },
+      ['lib/index.ts:0'],
+    ],
   ])('%s: the answer is that of the files cpg read', async (_, loaded, since, read, expected) => {
     const root = await folder(loaded);
     const r = await started(root);
@@ -910,6 +950,37 @@ describe('ts-checker server: the files as cpg read them', { timeout: 60_000 }, (
     const r = await started(root);
     give(r, root, { 'tsconfig.json': CONFIG, 'app.ts': APP }, ['lib.ts']);
     expect(await goOf(r, root, APP)).toHaveLength(1);
+  });
+
+  it("a folder the walk did not enter, node_modules or an ignored one, is the disk's", async () => {
+    const app = "import { make } from './gen/lib';\nmake().go();\n";
+    const read = { 'tsconfig.json': CONFIG, 'app.ts': app };
+    const root = await folder({ ...read, 'gen/lib.ts': makerOf('X') });
+    const r = await started(root);
+    give(r, root, read, ['gen']);
+    expect(await goOf(r, root, app)).toEqual(['gen/lib.ts:0']);
+  });
+
+  it("a file the walk listed and did not read, ignored or too large, is the disk's", async () => {
+    const root = await folder(OLD);
+    const r = await started(root);
+    // `app.ts` has another text, so what the server loaded is not enough.
+    const app = `\n${APP}`;
+    const params = { directories: { '.': ['tsconfig.json', 'lib.ts', 'app.ts'] } };
+    r.send({ jsonrpc: '2.0', method: 'cpg/files', params });
+    r.send({
+      jsonrpc: '2.0',
+      method: 'textDocument/didOpen',
+      params: {
+        textDocument: {
+          uri: pathToFileURL(join(root, 'app.ts')).href,
+          languageId: 'typescript',
+          version: 1,
+          text: app,
+        },
+      },
+    });
+    expect(await goOf(r, root, app)).toEqual(['lib.ts:0']);
   });
 
   it('nothing moved: it does not load again', async () => {

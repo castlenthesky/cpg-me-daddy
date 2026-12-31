@@ -165,6 +165,10 @@ describe('start and initialize', () => {
     s.tell('cpg/files', { n: 1 });
     await settle();
     expect(said(fake)).toEqual(['initialized', 'cpg/files', `textDocument/didOpen ${A} 1 a1`]);
+    // Also while it is `warming`: a server that loads needs it most.
+    fake.servers[0]?.send(progress('load', 'begin'));
+    await settle();
+    expect(s.state).toBe('warming');
     s.tell('cpg/files', { n: 2 });
     expect(said(fake).at(-1)).toBe('cpg/files');
     fake.servers[0]?.exit(1);

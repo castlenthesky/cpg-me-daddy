@@ -206,6 +206,18 @@ const hard = (part: 'X' | 'Y'): string =>
     '',
   ].join('\n');
 const X_GO = '`lib.py`/X#go().';
+/** A submodule that an import says as a name, not as a module. */
+const SUBMODULE: Files = {
+  'other.py': 'class Z:\n    def go(self): return 3\n',
+  'pkg/__init__.py': '',
+  'pkg/sub.py': lib('X'),
+  'app.py': 'from pkg import sub\n[sub.make()][0].go()\n[sub.make2()][0].go()\n',
+};
+/** `zork` is declared nowhere: no link. */
+const UNDECLARED: Files = {
+  'app.py': 'class X:\n    def go(self): return 1\n[zork()][0].go()\n',
+};
+const BUILTINS = 'from app import X\ndef zork() -> X: ...\n';
 const BOTH = [`app.py:1 ${X_GO}`, 'app.py:2 `lib.py`/Y#go().'];
 const NOT_ASKED = (what: string) => [
   expect.stringMatching(
@@ -213,6 +225,8 @@ const NOT_ASKED = (what: string) => [
       `^ty was not asked \\d+ site\\(s\\): ${what} changed while the workspace was indexed; index again$`,
     ),
   ),
+  // As for every link whose files are degraded.
+  expect.stringMatching(/^resolve: \d+ degraded batch\(es\), 0 timed-out site\(s\)/),
 ];
 
 describe.skipIf(TY === '' && process.env['CI'] === undefined)(
@@ -286,6 +300,21 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         'a package is created over an import',
         { tree: STUBBED, at: { walked: { 'lib/__init__.py': STUB } } },
         'lib/',
+      ],
+      [
+        'stubs are created for an imported module',
+        { tree: STUBBED, at: { walked: { 'lib-stubs/__init__.pyi': STUB } } },
+        'lib-stubs/',
+      ],
+      [
+        'a stub is created beside a module that is imported as a name of its package',
+        { tree: SUBMODULE, at: { walked: { 'pkg/sub.pyi': STUB } } },
+        'pkg/sub\\.pyi',
+      ],
+      [
+        'the builtins of the project are created, which no import names',
+        { tree: UNDECLARED, at: { walked: { '__builtins__.pyi': BUILTINS } } },
+        '__builtins__\\.pyi',
       ],
       [
         'an imported file is deleted, and is back before the pass ends',

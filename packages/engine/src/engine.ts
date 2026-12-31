@@ -177,6 +177,13 @@ export interface EngineDeps {
   /** Builds the ty link for one index pass. Default: `createTy` (TyResolver on `[command, 'server']`). */
   readonly createTy?: (options: TyLinkOptions) => Resolver;
   /**
+   * Loop 15 decision 770: what ty reads outside the workspace at `root`; ty is not asked when that changes while
+   * it starts. The engine reads no environment: the hosts pass `outsideOfTy` over their own. Default:
+   * `outsideOfTy` over none, so the user's ty.toml and the packages of an active environment are not looked at.
+   * SEAT (sprint 15G): not read yet.
+   */
+  readonly outsideOfTy?: (root: string) => Promise<readonly string[]>;
+  /**
    * U9.1.3 (controller decision 542): where the TypeScript checker's `typescript` is for the
    * workspace at `root`, asked once per index pass while resolve.typescript.checker is fill. The
    * engine reads no environment: the CLI passes `locateTypescript` over its own. Default:

@@ -2,11 +2,22 @@
 // workspace can reach, or a configuration file whose content changed. Nothing else is. On real folders: the
 // expected answers follow from what each test does to them, never from running the code.
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createTyInputs, type TyInputs } from './ty-inputs';
+import { createTyInputs, outsideOfTy, type TyInputs } from './ty-inputs';
 
 const roots: string[] = [];
 const made: TyInputs[] = [];
@@ -62,11 +73,51 @@ const touch = (path: string): void => {
   unlinkSync(path);
 };
 
+/** The other text comes under another name, which then takes the file's place: no moment without the file. */
+const replace = (path: string, text: string): void => {
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
+};
+
+/** How many events Linux keeps for a process that does not read them; it drops the rest. 0: no such limit here. */
+const LIMIT = '/proc/sys/fs/inotify/max_queued_events';
+const QUEUED = existsSync(LIMIT) ? Number(readFileSync(LIMIT, 'utf8')) : 0;
+
+const FDS = '/proc/self/fdinfo';
+/** How many files and folders this process watches. */
+const watched = (): number =>
+  readdirSync(FDS)
+    .map((fd) => {
+      try {
+        return readFileSync(join(FDS, fd), 'utf8').split('inotify wd').length - 1;
+      } catch {
+        return 0; // closed meanwhile
+      }
+    })
+    .reduce((sum, n) => sum + n, 0);
+
 describe('what is not as the walk found it', () => {
   it.each<readonly [string, (root: string) => void, string | undefined]>([
     ['nothing changed', () => {}, undefined],
     ['a stub beside an imported module', (r) => writeFileSync(join(r, 'lib.pyi'), ''), 'lib.pyi'],
     ['a folder over an imported module', (r) => mkdirSync(join(r, 'lib')), 'lib/'],
+    ['the stubs of an imported package', (r) => mkdirSync(join(r, 'lib-stubs')), 'lib-stubs/'],
+    [
+      'the builtins of the project, which every file sees',
+      (r) => writeFileSync(join(r, '__builtins__.pyi'), ''),
+      '__builtins__.pyi',
+    ],
+    [
+      'the stub of a package',
+      (r) => writeFileSync(join(r, 'pkg/__init__.pyi'), ''),
+      'pkg/__init__.pyi',
+    ],
+    [
+      // As the walk spells what is no regular file.
+      'a stub that is a symlink',
+      (r) => symlinkSync(join(r, 'app.py'), join(r, 'lib.pyi')),
+      'lib.pyi/',
+    ],
     ['an imported module gone', (r) => unlinkSync(join(r, 'pkg/sub.py')), 'pkg/sub.py'],
     [
       'a package that lost its __init__.py',
@@ -127,6 +178,9 @@ describe('what is not as the walk found it', () => {
     writeFileSync(user, 'a = 2\n');
     expect(await inputs.differs()).toBe(user);
     writeFileSync(user, 'a = 1\n');
+    writeFileSync(join(other, 'none.toml'), '');
+    expect(await inputs.differs()).toBe(join(other, 'none.toml'));
+    unlinkSync(join(other, 'none.toml'));
     mkdirSync(join(packages, 'two'));
     expect(await inputs.differs()).toBe(packages);
   });
@@ -181,18 +235,56 @@ describe('what came and went meanwhile', () => {
       false,
     ],
     [
-      'so many at once that the system drops some names: it may have',
+      'an imported module replaced in one step by another text: ty was given it',
+      (r) => replace(join(r, 'lib.py'), 'x = 1\n'),
+      false,
+    ],
+    [
+      'an imported module deleted, and written again',
       (r) => {
-        for (let i = 0; i < 9000; i += 1) touch(join(r, `t${String(i)}.tmp`));
+        unlinkSync(join(r, 'lib.py'));
+        writeFileSync(join(r, 'lib.py'), '');
       },
       true,
     ],
+    ['the stubs of an imported package', (r) => touch(join(r, 'lib-stubs')), true],
+    ['the builtins of the project', (r) => touch(join(r, '__builtins__.pyi')), true],
   ])('%s', async (_, change, expected) => {
     const { inputs, root } = await lookedAt();
     change(root);
     expect(await inputs.moved()).toBe(expected);
     // Each call speaks of the time since the last.
     expect(await inputs.moved()).toBe(false);
+  });
+
+  it.skipIf(QUEUED === 0 || QUEUED > 100_000)(
+    'so many at once that the system drops some names: something may have',
+    async () => {
+      const { inputs, root } = await lookedAt();
+      // Two events each: it comes, it goes.
+      for (let i = 0; i < QUEUED / 2 + 500; i += 1) touch(join(root, `t${String(i)}.tmp`));
+      expect(await inputs.moved()).toBe(true);
+      expect(await inputs.moved()).toBe(false);
+    },
+  );
+
+  it('a folder that was replaced, the same files in it: it is watched as the one before', async () => {
+    const { inputs, root } = await lookedAt();
+    renameSync(join(root, 'pkg'), join(root, 'old'));
+    mkdirSync(join(root, 'pkg'));
+    for (const name of DIRECTORIES.pkg) writeFileSync(join(root, 'pkg', name), '');
+    expect(await inputs.moved()).toBe(true);
+    expect(await inputs.differs()).toBeUndefined();
+    touch(join(root, 'pkg/sub.pyi'));
+    expect(await inputs.moved()).toBe(true);
+  });
+
+  it('a package that was installed and removed again', async () => {
+    const packages = join(folder({ 'site-packages/one/__init__.py': '' }), 'site-packages');
+    const { inputs } = await lookedAt(() => {}, [packages]);
+    mkdirSync(join(packages, 'two'));
+    rmSync(join(packages, 'two'), { recursive: true });
+    expect(await inputs.moved()).toBe(true);
   });
 
   it('a change before the first look is no movement: the look itself judges it', async () => {
@@ -208,9 +300,59 @@ describe('what came and went meanwhile', () => {
     expect(await inputs.moved()).toBe(true);
   });
 
-  it('close ends the watch, twice as once', async () => {
+  it.skipIf(!existsSync(FDS))('close ends the watch, twice as once', async () => {
+    const before = watched();
     const { inputs } = await lookedAt();
+    expect(watched()).toBeGreaterThan(before);
     inputs.close();
-    expect(() => inputs.close()).not.toThrow();
+    inputs.close();
+    expect(watched()).toBe(before);
+  });
+});
+
+describe('where ty reads outside the workspace', () => {
+  const HOME = {
+    'usr/bin/python3': '',
+    'usr/lib/python3/dist-packages/one.py': '',
+    'other/bin/python3': '',
+    'other/lib/python3.9/site-packages/one.py': '',
+    'active/lib/python3.12/site-packages/one.py': '',
+    'conda/lib/python3.11/site-packages/one.py': '',
+    'a/ws/.venv/lib/python3.13/site-packages/one.py': '',
+  };
+  it('its configuration above and the user’s, and the packages of every Python it may take', async () => {
+    const home = folder(HOME);
+    const at = (path: string): string => join(home, path);
+    const found = await outsideOfTy(at('a/ws'), {
+      CONDA_PREFIX: at('conda'),
+      PATH: [at('nowhere'), at('usr/bin'), at('other/bin')].join(delimiter),
+      VIRTUAL_ENV: at('active'),
+      XDG_CONFIG_HOME: at('config'),
+    });
+    expect(found).toEqual(
+      expect.arrayContaining([
+        at('a/pyproject.toml'),
+        at('a/ty.toml'),
+        at('pyproject.toml'),
+        at('ty.toml'),
+        at('config/ty/ty.toml'),
+        at('active/lib/python3.12/site-packages'),
+        at('conda/lib/python3.11/site-packages'),
+        at('a/ws/.venv/lib/python3.13/site-packages'),
+        at('usr/lib/python3/dist-packages'),
+      ]),
+    );
+    // The root's own are the walk's. The second python3 on PATH is never run.
+    expect(found).not.toContain(at('a/ws/ty.toml'));
+    expect(found).not.toContain(at('other/lib/python3.9/site-packages'));
+  });
+
+  it('without XDG_CONFIG_HOME the user’s is under ~/.config; with nothing set there is none', async () => {
+    const home = folder({ 'ws/app.py': '' });
+    const root = join(home, 'ws');
+    expect(await outsideOfTy(root, { HOME: home })).toContain(join(home, '.config/ty/ty.toml'));
+    const bare = await outsideOfTy(root, {});
+    expect(bare).toContain(join(home, 'ty.toml'));
+    expect(bare.filter((path) => path.includes('.config'))).toEqual([]);
   });
 });
