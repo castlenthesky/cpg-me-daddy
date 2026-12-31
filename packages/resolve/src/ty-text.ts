@@ -123,14 +123,14 @@ function classesOf(files: PythonFiles, { answerOf }: TextFacts): Classes {
 function cached(source: Source, classes: Classes, names: Names, isSecond: boolean): Edit[] {
   return source.lines.flatMap(({ head }) => {
     if (head === undefined || head.isClass || head.returns !== undefined) return [];
-    return head.decorators.flatMap(({ isCall, last, parts, span: [from, to] }, i) => {
+    return head.decorators.flatMap(({ last, parts, span: [from, to] }, i) => {
       const name = libraryName(source, parts, FUNCTOOLS, head);
       if (name === 'cache' || name === 'lru_cache') {
         if (isSecond) return [];
         return [i === 0 ? put([from, from + 1], '+') : blanked(source.text, [from, to])];
       }
       const entry = head.owner?.entry;
-      if (name !== 'cached_property' || isCall || entry === undefined) return [];
+      if (name !== 'cached_property' || entry === undefined) return [];
       const isOther =
         classes.isWritten(entry, head.name) ||
         source.imports.has('property') ||

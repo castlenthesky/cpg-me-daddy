@@ -87,7 +87,6 @@ export interface Decorator {
   /** Where its last name starts. */
   readonly last: number;
   readonly parts: readonly string[];
-  readonly isCall: boolean;
 }
 
 /** A `class` or `def` statement. */
@@ -169,7 +168,6 @@ export function sourceOf(text: string, file: PythonFile): Source {
         span: [start + indent, start + line.trimEnd().length],
         last: start + all.length - (parts.at(-1)?.length ?? 0),
         parts,
-        isCall: line.trimEnd().length > all.length,
       });
       lines.push({ span, owner, head: undefined });
       continue;
@@ -230,7 +228,6 @@ export const isBinding = (code: string, name: string): boolean =>
 export function isBoundAgain({ code, lines }: Source, name: string, head?: Head): boolean {
   const word = new RegExp(String.raw`(?<![\p{ID_Continue}.])${name}(?![\p{ID_Continue}])`, 'u');
   return lines.some(({ span, owner, head: own }) => {
-    if (own !== undefined && own === head) return false;
     const isSeen = owner === undefined || owner.isClass || (head && isIn(head, owner)) === true;
     if (isSeen && (own?.name === name || isBinding(code.slice(...span), name))) return true;
     const isAround = own?.isClass === false && head !== undefined && isIn(head, own);
@@ -249,8 +246,7 @@ export function libraryName(
   const names = (source.imports.get(first) ?? []).map(({ importBinding: binding }) => {
     if (binding === undefined || binding.relativeDepth > 0 || !modules.has(binding.module))
       return '';
-    if (binding.imported === undefined) return rest.join('.');
-    return rest.length === 0 ? binding.imported : '';
+    return binding.imported ?? rest.join('.');
   });
   const [name = ''] = names;
   if (name === '' || names.some((one) => one !== name)) return undefined;
