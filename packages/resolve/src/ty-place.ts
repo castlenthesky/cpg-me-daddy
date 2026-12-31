@@ -412,3 +412,19 @@ export async function placeBlanked(
   const types = typesOf(await sources.ask('textDocument/hover'));
   return types.length > 1 && types.includes('Unknown') ? missOf(ref, ctx) : answer;
 }
+
+/**
+ * SEAT: nothing calls it yet.
+ * `result` without the bindings of the site's name that no run has got to at the site, when order decides
+ * (RefSite.reaches): ty names every binding of a scope, wherever it stands. With none left, what ty says of
+ * the imports the name can reach. Where the name may also be a loop variable or the like, its type at the
+ * site decides: nothing of the name itself stays.
+ */
+export async function withinReach(
+  _ref: RefSite,
+  _result: unknown,
+  _ctx: PlaceContext,
+  _sources: PlaceSources,
+): Promise<unknown> {
+  throw new Error('SEAT: withinReach');
+}

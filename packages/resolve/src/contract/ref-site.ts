@@ -3,7 +3,7 @@
 
 import type { WorkspacePath } from '@cpg/model';
 import type { ImportBindingRef } from './module-bindings';
-import type { LookupPythonDecorator, LookupPythonValueType } from './python';
+import type { LookupPythonDecorator, LookupPythonReach, LookupPythonValueType } from './python';
 import type { RefKind, RefPosition, ResolutionReason } from './ref-vocabulary';
 
 /**
@@ -270,6 +270,11 @@ export interface RefSite {
    * this carrier.
    */
   readonly builtin?: 'certain' | 'wildcard';
+  /**
+   * Python only (C-EXTRACT, loop 15, sprint 15H): what the first name can reach by the order in which the
+   * code runs, set only when order decides. A resolver answers from these alone; `[]` is none.
+   */
+  readonly reaches?: readonly LookupPythonReach[];
   /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal

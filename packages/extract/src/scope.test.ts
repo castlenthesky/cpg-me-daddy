@@ -166,7 +166,6 @@ a del of a parenthesised name                    | def f():\n    del (g)\n    g(
 
 const NOT_BOUND = rows(String.raw`
 a module-level call                              | g()
-a module-level call after a module-level binding | g = 1\ng()
 an attribute target binds nothing                | def f(self):\n    self.g = 1\n    g()
 a subscript target binds nothing                 | def f(x):\n    x[0] = 1\n    g()
 a with attribute target binds nothing            | def f(self, x):\n    with x as self.g:\n        g()
@@ -191,7 +190,6 @@ a del of the name's attribute binds nothing      | def f():\n    del g.x\n    g(
 a del of the name's subscript binds nothing      | def f():\n    del g[0]\n    g()
 a global statement of several names              | def f():\n    global a, g\n    g = 1\n    g()
 a nonlocal statement of several names            | def f():\n    nonlocal a, g\n    g = 1\n    g()
-a module-level comprehension's walrus binds the module | [(g := y) and g() for y in x]
 `);
 
 describe('boundLocally: a bare name bound in an enclosing function scope (decision 147b)', () => {
@@ -207,7 +205,7 @@ describe('boundLocally: a bare name bound in an enclosing function scope (decisi
 
   it('the tables hold every row they were written with', () => {
     // Sprint 61 moved 'a class-body call is not in a function scope' to CLASS_BOUND (decision 154(3)).
-    expect([BOUND.length, NOT_BOUND.length]).toEqual([68, 27]);
+    expect([BOUND.length, NOT_BOUND.length]).toEqual([68, 25]);
   });
 
   it('marks each call by its own place: before a comprehension and inside it', async () => {
@@ -365,13 +363,11 @@ a class pattern's class binds nothing            | def f(p):\n    match p:\n    
 a keyword pattern's keyword binds nothing        | def f(p):\n    match p:\n        case K(g=0):\n            pass\n    g()
 a mapping key binds nothing                      | def f(p):\n    match p:\n        case {"g": 1}:\n            pass\n    g()
 the wildcard binds nothing                       | def f(p):\n    match p:\n        case [_, *_]:\n            pass\n    g()
-a module-level capture                           | match p:\n    case g:\n        pass\ng()
 another def's capture                            | def h(p):\n    match p:\n        case g:\n            pass\ndef f():\n    g()
 another def's type parameter                     | def h[g]():\n    pass\ndef f():\n    g()
 a def's type parameter after the def             | def f[g]():\n    pass\ng()
 a class's type parameter after the class         | class K[g]:\n    pass\ng()
 a generic class's decorator                      | @g\nclass K[g]:\n    pass
-a module-level type alias                        | type g = int\ng()
 a use before the class-level binding             | class K:\n    g()\n    g = 1
 the binding's own statement                      | class K:\n    g = g()
 a decorator of the def it names                  | class K:\n    @g\n    def g(self):\n        pass
@@ -379,7 +375,6 @@ a class-level lambda's body                      | class K:\n    g = 1\n    h = 
 a class-level comprehension's body               | class K:\n    g = 1\n    xs = [g() for y in z]
 an outer class body in a nested class            | class K:\n    g = 1\n    class J:\n        g()
 a nested class body in its own method            | class K:\n    class J:\n        g = 1\n        def f(self):\n            g()
-a global name in a class body                    | class K:\n    global g\n    g = 1\n    g()
 a class body after the class                     | class K:\n    g = 1\ng()
 a class's body in its decorator                  | @g\nclass K:\n    g = 1
 `);
@@ -410,6 +405,28 @@ describe("a call of a name imported again has no edge to the module's def (loop 
   });
 });
 
+// `g` is a def of the module in every row, bound again before the call by something that is not a def: Python
+// calls what is bound last (RefSite.reaches, loop 15 decision 764), so the def has no CALLS edge. A walrus in a
+// comprehension counts as a binding that may not run, so there the def is one of two: no certain edge either.
+const BOUND_AGAIN = rows(String.raw`
+a module-level call after a module-level binding       | g = 1\ng()
+a module-level comprehension's walrus binds the module | [(g := y) and g() for y in x]
+a module-level capture                                 | match p:\n    case g:\n        pass\ng()
+a module-level type alias                              | type g = int\ng()
+a global name in a class body                          | class K:\n    global g\n    g = 1\n    g()
+`);
+
+describe('a call of a name the module binds again above it has no edge to the def', () => {
+  it.each(BOUND_AGAIN)('%s', async (_what, source) => {
+    const file = await extractOk(`def g(): pass\n${source}\n`);
+    expect(marks(file, 'g')).toBe('-');
+  });
+
+  it('the table holds every row it was written with', () => {
+    expect(BOUND_AGAIN.length).toBe(5);
+  });
+});
+
 describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', () => {
   it.each(BOUND_154)('%s', async (_what, source) => {
     const file = await extractOk(`def g(): pass\n${source}\n`);
@@ -422,7 +439,7 @@ describe('boundLocally: decision 154 (match captures, PEP 695, class bodies)', (
   });
 
   it('the tables hold every row they were written with', () => {
-    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 22]);
+    expect([BOUND_154.length, NOT_BOUND_154.length]).toEqual([54, 19]);
   });
 
   // The row tables split on `|`, so the two union patterns are written out here.
