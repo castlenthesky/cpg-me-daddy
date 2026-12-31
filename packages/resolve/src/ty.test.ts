@@ -169,7 +169,7 @@ const named =
 
 describe('which server is used (decision 677)', () => {
   it.each([
-    [{ name: 'basedpyright', version: '1.40.2' }, 'basedpyright'],
+    [{ name: 'pyright', version: '1.1.414' }, 'pyright'],
     [undefined, '/opt/ty'],
   ])('a server that is not ty (%j) is asked nothing, and the user is told', async (info, said) => {
     const { fake, link, warnings } = await opened({}, named(info));
@@ -415,6 +415,20 @@ describe('tyOutside: where a location outside the project is', () => {
     // Where ty sends a value it knows nothing of: not the standard library's.
     [`${CACHE}/stdlib/ty_extensions/_internal.pyi`, undefined],
     ['file:///ws/.venv/lib/python3.12/site-packages/attr/__init__.py', 'library'],
+    // The interpreter ty reads, where it has its own files and its libraries': a Debian's, a virtual
+    // environment's, a framework's; and a typeshed beside one.
+    ['file:///usr/lib/python3/dist-packages/yaml/__init__.py', 'library'],
+    ['file:///venv/lib/python3.12/site-packages/pydantic/main.py', 'library'],
+    ['file:///usr/lib/python3.12/json/__init__.py', 'builtin'],
+    ['file:///usr/lib/python3/os.py', 'builtin'],
+    [
+      'file:///opt/homebrew/Cellar/python@3.12/3.12.14/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/events.py',
+      'builtin',
+    ],
+    ['file:///opt/typeshed/stdlib/os/__init__.pyi', 'builtin'],
+    ['file:///opt/typeshed/stubs/PyYAML/yaml/__init__.pyi', 'library'],
+    ['file:///home/u/project/stdlib/x.py', undefined],
+    ['file:///home/u/elsewhere/x.py', undefined],
     ['untitled:x', undefined],
   ])('%s is %s', (uri, kind) => {
     expect(tyOutside(uri)).toBe(kind);

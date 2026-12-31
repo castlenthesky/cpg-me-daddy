@@ -1,7 +1,7 @@
 // U8 gate, runtime purity (decision 174e; the M-RESOLVE-headless-cost method): zero vscode modules
 // with the LSP resolver in the chain. A plain node child installs a Module._load trap BEFORE requiring
 // the built package (dist, written by tsc -b before vitest in `bun run check`; CS-6: a trap inside
-// vitest observes nothing), then runs chain(basedpyright > python-path > null) over a language server
+// vitest observes nothing), then runs chain(ty > python-path > null) over a language server
 // scripted inside the probe. No request anywhere may name vscode, and the package itself may load
 // only its own modules, @cpg/model and node:url: no node:child_process (INV-18, the ProcessHost seam),
 // no node:fs (may_not: synchronous I/O; realpath and readText are injected).
@@ -41,7 +41,7 @@ const out = { loads, answers: null, failure: null };
         for (const ev of decoder.push(chunk)) {
           const m = ev.message;
           if (ev.kind !== 'message' || m.id === undefined || m.method === undefined) continue;
-          const result = m.method === 'initialize' ? { capabilities: {} }
+          const result = m.method === 'initialize' ? { capabilities: {}, serverInfo: { name: 'ty', version: api.TY_VERSION } }
             : m.method === 'textDocument/definition'
               ? [{ uri: 'file:///ws/util.py', range: { start: { line: 0, character: 4 }, end: { line: 0, character: 10 } } }]
               : null;
@@ -59,8 +59,9 @@ const out = { loads, answers: null, failure: null };
     symbolNamed: () => undefined, hasSymbol: (fqn) => fqn === '\`util.py\`/helper().',
     isIndexed: (p) => p === 'm.py' || p === 'util.py', importBindings: () => [], dunderAll: () => undefined };
   const chain = new api.ChainResolver([
-    new api.BasedpyrightResolver({ host, command: ['basedpyright-langserver', '--stdio'],
-      readText: async () => 'helper()\\n', realpath: async (p) => p }),
+    new api.TyResolver({ host, command: ['ty', 'server'],
+      readText: async () => 'helper()\\n', realpath: async (p) => p,
+      search: { extraPaths: [], misread: new Map() }, onWarning: (text) => { out.failure = text; } }),
     new api.PythonPathResolver(),
     new api.NullResolver(),
   ]);
@@ -141,12 +142,12 @@ function plant(body: string): string {
 
 describe('the LSP resolver in the chain loads no vscode module (U8 gate, purity proof)', () => {
   it(
-    'resolves through basedpyright with only its own modules, @cpg/model and node:url',
+    'resolves through ty with only its own modules, @cpg/model and node:url',
     { timeout: 20_000 },
     () => {
       const loaded = probe(DIST);
       expect(loaded.failure).toBeNull();
-      expect(loaded.answers).toEqual(['resolved basedpyright util.py `util.py`/helper().']);
+      expect(loaded.answers).toEqual(['resolved ty util.py `util.py`/helper().']);
       expect(violations(loaded)).toEqual([]);
     },
   );

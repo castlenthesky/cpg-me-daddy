@@ -48,6 +48,8 @@ function plantTree(rungs, ladderFiles = {}) {
   roots.push(tmp);
   mkdirSync(join(tmp, 'tools'));
   copyFileSync(SOURCE_SCRIPT, join(tmp, 'tools', 'ladder-oracle.mjs'));
+  const judge = 'loner-oracle-python.mjs'; // where basedpyright is looked for
+  copyFileSync(join(REPO, 'tools', judge), join(tmp, 'tools', judge));
   symlinkSync(join(REPO, 'node_modules'), join(tmp, 'node_modules'), 'dir');
   const ladder = join(tmp, 'fixtures', 'ladder');
   mkdirSync(ladder, { recursive: true });

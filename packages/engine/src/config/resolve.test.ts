@@ -5,7 +5,7 @@
 //     resolve 900/250, consumers.inspect false; C-WATCH trailingMs 100 / ceilingMs 500;
 //     C-RESOLVE ResolveBudget perSiteMs 250 / perFileMs 900 (owner decision 3B, 2026-11-29: was
 //     500); C-CLI DEFAULT_STORE_PORT 6382 (I-16).
-//   - 2026-12-22 (owner): basedpyright fill by default (was off); the checkers' own index budget
+//   - loop 15 decision 696 (owner): ty fills by default; 2026-12-22 (owner): the checkers' own index budget
 //     resolve.checker.perSiteMs 30000 / perFileMs 600000 (a checker is never asked on a save).
 //   - include: the sketch's "." (the whole root), spelled `**/*` in the walker's glob dialect;
 //     exclude and the 2 MiB size cap are the walker's defaults (U2a.2a).
@@ -42,7 +42,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConfigLayer, ConfigLayerInput } from '../port';
 import { DEFAULT_EXCLUDES } from '../walker/defaults';
-import { CHECKER_SWITCH, ConfigError, resolveConfig, toCpgConfigInput } from './resolve';
+import { ConfigError, resolveConfig, toCpgConfigInput } from './resolve';
 
 const at = (
   layer: ConfigLayer,
@@ -114,10 +114,9 @@ describe('resolveConfig: built-in defaults', () => {
         perFileMs: builtIn(900),
         perSiteMs: builtIn(250),
         checker: { perFileMs: builtIn(600000), perSiteMs: builtIn(30000) },
-        // Loop 15 decision 696: ty fills by default, and basedpyright is off unless a layer turns it on.
+        // Loop 15 decision 696: ty fills by default.
         python: {
           sourceRoots: builtIn('auto'),
-          basedpyright: builtIn('off'),
           checker: builtIn('fill'),
         },
         // U9.1.3 (controller decision 542): the TypeScript checker is off unless a layer turns it on.
@@ -283,7 +282,6 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'resolve.checker.perFileMs': 21,
       'resolve.checker.perSiteMs': 22,
       'resolve.python.sourceRoots': ['a/src', 'b'],
-      'resolve.python.basedpyright': 'auto',
       'resolve.python.checker': 'fill',
       'resolve.typescript.checker': 'fill',
       // BMO-160 1a R1: 'auto' from a layer (a specifier's check is the python.requiresPython block's).
@@ -358,7 +356,6 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         checker: { perFileMs: f(21), perSiteMs: f(22) },
         python: {
           sourceRoots: f(['a/src', 'b']),
-          basedpyright: f('auto'),
           checker: f('fill'),
         },
         typescript: { checker: f('fill') },
@@ -583,15 +580,12 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', ['.']],
     ['resolve.python.sourceRoots', ['']],
     ['resolve.python.sourceRoots', ['src', 'a//b']],
-    // Sprint 91a (decision 301): off or auto, nothing else.
-    ['resolve.python.basedpyright', 'on'],
-    ['resolve.python.basedpyright', true],
-    ['resolve.python.basedpyright', ''],
-    ['resolve.python.basedpyright', null],
     // Loop 15 decision 676: off or fill, nothing else (no auto).
     ['resolve.python.checker', 'auto'],
     ['resolve.python.checker', 'on'],
     ['resolve.python.checker', true],
+    ['resolve.python.checker', ''],
+    ['resolve.python.checker', null],
     // U9.1.3 (decision 542): off or fill, nothing else (no auto).
     ['resolve.typescript.checker', 'auto'],
     ['resolve.typescript.checker', 'on'],
@@ -715,10 +709,6 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.sourceRoots', 'auto'],
     ['resolve.python.sourceRoots', []],
     ['resolve.python.sourceRoots', ['src', 'packages/a/src']],
-    ['resolve.python.basedpyright', 'off'],
-    ['resolve.python.basedpyright', 'auto'],
-    // BMO-161 (decision 323): fill, a value of the same switch.
-    ['resolve.python.basedpyright', 'fill'],
     ['resolve.python.checker', 'off'],
     ['resolve.python.checker', 'fill'],
     ['resolve.typescript.checker', 'off'],
@@ -766,11 +756,6 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
   ])('%s = %j is accepted (the boundary is inclusive)', (key, ok) => {
     const r = resolveConfig([CWD, at('env', 'SRC', { [key]: ok })]);
     expect(leaf(r, key)).toEqual({ value: ok, layer: 'env', source: 'SRC' });
-  });
-
-  // BMO-161 post (sabotage R2): the switch takes exactly off, auto and fill (decision 323).
-  it('resolve.python.basedpyright takes exactly off, auto and fill', () => {
-    expect(CHECKER_SWITCH.options).toEqual(['off', 'auto', 'fill']);
   });
 
   // Decision 157b: an unknown rule id or an unknown key is a ConfigError naming the key path.
@@ -884,32 +869,18 @@ describe('resolveConfig is pure', () => {
 });
 
 describe('toCpgConfigInput', () => {
-  // Loop 15 decision 696: with nothing set, ty and nothing else. `off` leaves no Python checker: it does not
-  // bring basedpyright back. A value of basedpyright's that the user set is handed on, and the engine then
-  // says which one runs.
+  // Loop 15 decision 696: with nothing set, ty.
   it.each([
-    [undefined, undefined, 'fill', 'off'],
-    ['fill', undefined, 'fill', 'off'],
-    ['off', undefined, 'off', 'off'],
-    [undefined, 'fill', 'fill', 'fill'],
-    [undefined, 'off', 'fill', 'off'],
-    ['off', 'auto', 'off', 'auto'],
-  ] as const)(
-    'python.checker %s and basedpyright %s hand the engine %s and %s',
-    (checker, basedpyright, handedChecker, handedBasedpyright) => {
-      const r = resolveConfig([
-        CWD,
-        at('file', 'F', {
-          ...(checker === undefined ? {} : { 'resolve.python.checker': checker }),
-          ...(basedpyright === undefined ? {} : { 'resolve.python.basedpyright': basedpyright }),
-        }),
-      ]);
-      expect(toCpgConfigInput(r).resolve?.python).toMatchObject({
-        checker: handedChecker,
-        basedpyright: handedBasedpyright,
-      });
-    },
-  );
+    [undefined, 'fill'],
+    ['fill', 'fill'],
+    ['off', 'off'],
+  ] as const)('python.checker %s hands the engine %s', (checker, handed) => {
+    const r = resolveConfig([
+      CWD,
+      at('file', 'F', checker === undefined ? {} : { 'resolve.python.checker': checker }),
+    ]);
+    expect(toCpgConfigInput(r).resolve?.python).toEqual({ sourceRoots: 'auto', checker: handed });
+  });
 
   // Review r2-6: a list of source roots (decision 131) is carried as given, in its order.
   it('keeps a source-roots list, in its order', () => {
@@ -947,7 +918,7 @@ describe('toCpgConfigInput', () => {
         perFileMs: 900,
         perSiteMs: 250,
         checker: { perFileMs: 600000, perSiteMs: 30000 },
-        python: { sourceRoots: 'auto', basedpyright: 'off', checker: 'fill' },
+        python: { sourceRoots: 'auto', checker: 'fill' },
         typescript: { checker: 'off' },
       },
       python: { requiresPython: 'auto' },

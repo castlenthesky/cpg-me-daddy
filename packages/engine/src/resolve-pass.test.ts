@@ -2047,7 +2047,7 @@ describe('runResolvePass: a file whose own resolution throws fails alone (loop 1
 });
 
 // BMO-156 78b (controller decision 193 (4), C-EXTRACT and C-RESOLVE amended_by): a def nested in a
-// METHOD is a definer with a name token, so a target-less definition at that token (where basedpyright
+// METHOD is a definer with a name token, so a target-less definition at that token (where a checker
 // lands) maps to its SYMBOL through the exact symbolAt and the edge is written. n.py row 1 is
 // `    def inner():`, so `inner` starts at 1:8; the call `inner()` on row 4 is CALL:outer:0.
 const NESTED_DEF = { 'n.py': 'def outer():\n    def inner():\n        pass\n\n    inner()\n' };

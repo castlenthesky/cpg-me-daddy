@@ -1,31 +1,30 @@
-// Sprint 91a part 1 (controller decision 301; C2 (a), (b); INV-23): the engine with
-// resolve.python.basedpyright auto and the REAL basedpyright-langserver (the root devDependency,
-// 1.40.2), spawned through the production ProcessHost and the default createChecker. Expected
-// values: the ladder's hand-written [resolution] sections, owner
-// decision 188 (a landing on a parameter, local or attribute is unresolved, never an edge to the
-// enclosing function), and C-RESOLVE INV-23 (three lives spent: permanently degraded, every later
-// site backend-unavailable, resolution-health fails). Skipped, the reason in the title, only when the
-// binary is absent. Nothing is captured from running cpg.
-import { cpSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+// The engine with resolve.python.checker fill and the REAL ty server, spawned through the production ProcessHost
+// and the default createTy, over what is not ty's own: the ladder's hand-written [resolution] sections; owner decision
+// 188 (a landing on a parameter, local or attribute is unresolved, never an edge to the enclosing function); decision
+// 305 (a module is python-path's to answer); the budgets; and C-RESOLVE INV-23 (three lives spent: degraded for good,
+// every later site backend-unavailable, resolution-health fails). What ty is not shown and what it alone answers are
+// engine-ty-real.test.ts's. The binary is CPG_TY: CI fails without it, elsewhere the suite is skipped, the reason in its
+// title. Nothing is captured from running cpg.
+import { cpSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { ProcessHost, ResolveBatch, Resolver, SubprocessHandle } from '@cpg/resolve';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createBasedpyright, nodeProcessHost, type CheckerLinkOptions } from './checker';
+import { createTy, nodeProcessHost, type TyLinkOptions } from './checker';
 import { createEngine, type EngineDeps } from './engine';
 import type { CheckResult, CpgEngine, IndexConfig, IndexReport, StoreTarget } from './port';
 
-const BIN = join(__dirname, '../../../node_modules/.bin/basedpyright-langserver');
+const TY = process.env['CPG_TY'] ?? '';
 const LADDER = join(__dirname, '../../../fixtures/ladder');
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
 const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
 const never = new AbortController().signal;
 const noop = (): void => {};
 /** Budgets a loaded machine meets, so no site times out (the default warmupMs, 4000, stays). */
-const AUTO: Partial<IndexConfig> = {
-  resolve: { perFileMs: 60_000, perSiteMs: 20_000, python: { basedpyright: 'auto' } },
+const FILL: Partial<IndexConfig> = {
+  resolve: { checker: { perFileMs: 60_000, perSiteMs: 20_000 }, python: { checker: 'fill' } },
 };
 
 const roots: string[] = [];
@@ -36,7 +35,7 @@ afterEach(async () => {
 });
 
 async function scratch(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'cpg-checker-real-'));
+  const root = await mkdtemp(join(tmpdir(), 'cpg-ty-ladder-'));
   roots.push(root);
   return root;
 }
@@ -67,7 +66,7 @@ function recordingHost(onSpawn?: (handle: SubprocessHandle, n: number) => void):
 }
 
 function realDeps(host: ProcessHost): Partial<EngineDeps> {
-  return { processHost: host, locateChecker: () => ({ kind: 'found', command: BIN }) };
+  return { processHost: host, locateTy: () => ({ kind: 'found', command: TY }) };
 }
 
 async function until(cond: () => boolean, what: string): Promise<void> {
@@ -82,7 +81,7 @@ async function until(cond: () => boolean, what: string): Promise<void> {
 async function indexed(
   root: string,
   deps: Partial<EngineDeps>,
-  config: Partial<IndexConfig> = AUTO,
+  config: Partial<IndexConfig> = FILL,
 ): Promise<{ engine: CpgEngine; memory: MemoryStore; report: IndexReport }> {
   const memory = createMemoryStore();
   const engine = createEngine(
@@ -177,8 +176,8 @@ const LANDING_EDGES = [
   'CALLS file:main.py:CALL:run:3 -> `main.py`/Greeter#greet(). status=resolved',
 ];
 
-describe.skipIf(!existsSync(BIN))(
-  'the engine with the real basedpyright-langserver (skipped when node_modules/.bin/basedpyright-langserver is absent: run bun install)',
+describe.skipIf(TY === '' && process.env['CI'] === undefined)(
+  'the engine with the real ty server, over the ladder (skipped when CPG_TY is not set: `uv tool install ty==1.5.0`, then CPG_TY=$(which ty))',
   () => {
     it(
       "every Python ladder rung: the store's resolve edges equal its whole [resolution], the checker's line included",
@@ -205,7 +204,7 @@ describe.skipIf(!existsSync(BIN))(
           }
           // oxlint-disable-next-line no-await-in-loop -- one rung, one server at a time
           const row = await health(engine, root);
-          if (row.state !== 'pass' || row.detail?.endsWith('; checker basedpyright on') !== true) {
+          if (row.state !== 'pass' || row.detail?.endsWith('; checker ty on') !== true) {
             problems.push(`${rung}: resolution-health ${row.state}: ${row.detail}`);
           }
         }
@@ -234,10 +233,9 @@ describe.skipIf(!existsSync(BIN))(
       },
     );
 
-    // Sprint 93a (controller decisions 303 (a), 305 A): with the checker first, a whole-module import
-    // still lands on the module the statement names, its own SYMBOL, never on the package
-    // __init__ basedpyright points at for `import pkg.m as x`; and the `from .X import X` shape
-    // (a module named as the name it defines) lands on the definition.
+    // Sprint 93a (controller decisions 303 (a), 305 A): a whole-module import lands on the module the
+    // statement names, its own SYMBOL, never on the package's __init__; and the `from .X import X`
+    // shape (a module named as the name it defines) lands on the definition.
     it(
       'decision 305: whole-module imports land on the named module; from .clip import clip on the function',
       { timeout: 120_000 },
@@ -276,11 +274,11 @@ describe.skipIf(!existsSync(BIN))(
         );
         const row = await health(engine, root);
         expect(row.state).toBe('pass');
-        expect(row.detail?.endsWith('; checker basedpyright on')).toBe(true);
+        expect(row.detail?.endsWith('; checker ty on')).toBe(true);
       },
     );
 
-    // Round two (reviews A6, B6): the default createChecker hands the link config's budget.
+    // Round two (reviews A6, B6): the default createTy hands the link config's budget.
     it(
       'budgets from config reach the real link: a 1 ms file budget times sites out and fails the check',
       { timeout: 120_000 },
@@ -288,7 +286,7 @@ describe.skipIf(!existsSync(BIN))(
         const root = await scratch();
         await writeFile(join(root, 'main.py'), LANDINGS);
         const { engine, report } = await indexed(root, realDeps(recordingHost()), {
-          resolve: { checker: { perFileMs: 1, perSiteMs: 1 }, python: { basedpyright: 'auto' } },
+          resolve: { checker: { perFileMs: 1, perSiteMs: 1 }, python: { checker: 'fill' } },
         });
         expect(report.warnings.some((w) => w.startsWith('resolve: '))).toBe(true);
         const row = await health(engine, root);
@@ -303,8 +301,12 @@ describe.skipIf(!existsSync(BIN))(
       async () => {
         const root = await scratch();
         await writeFile(join(root, 'main.py'), LANDINGS);
-        // Round two (reviews A7, B13): a second file, resolved after main.py (set order).
-        await writeFile(join(root, 'z.py'), 'from main import helper\n\n\nhelper()\n');
+        // Round two (reviews A7, B13): a second file, resolved after main.py (set order). Its g.greet() is
+        // python-path's to leave open, so ty is asked it.
+        await writeFile(
+          join(root, 'z.py'),
+          'from main import Greeter, helper\n\n\nhelper()\n(g,) = (Greeter(),)\ng.greet()\n',
+        );
         // Each life is killed as soon as it first writes to stdout.
         const host = recordingHost((handle) => {
           let killed = false;
@@ -316,8 +318,8 @@ describe.skipIf(!existsSync(BIN))(
         });
         // The default link, its batches recorded.
         const batches: ResolveBatch[] = [];
-        const createChecker = (options: CheckerLinkOptions): Resolver => {
-          const link = createBasedpyright(options);
+        const recorded = (options: TyLinkOptions): Resolver => {
+          const link = createTy(options);
           return {
             id: link.id,
             precision: link.precision,
@@ -333,21 +335,28 @@ describe.skipIf(!existsSync(BIN))(
             close: () => link.close(),
           };
         };
-        const { memory, engine } = await indexed(root, { ...realDeps(host), createChecker });
+        const { memory, engine, report } = await indexed(root, {
+          ...realDeps(host),
+          createTy: recorded,
+        });
+        // Decision 346: never silent.
+        expect(report.warnings).toContainEqual(expect.stringContaining('ty did not answer'));
         // Three lives, never a fourth: no new server for the second file.
         expect(host.spawned).toHaveLength(3);
         // z.py, asked after the third death: every site backend-unavailable, the batch degraded.
         const z = batches.find((b) => b.diagnostics.filePath === 'z.py');
-        expect(z?.resolutions.length).toBeGreaterThan(0);
-        expect(new Set(z?.resolutions.map((r) => r.reason))).toEqual(
-          new Set(['backend-unavailable']),
-        );
+        // A receiver is no question for ty (`no-resolver`), whether its server lives or not.
+        const asked = z?.resolutions.filter((r) => r.reason !== 'no-resolver');
+        expect(asked?.length).toBeGreaterThan(0);
+        expect(new Set(asked?.map((r) => r.reason))).toEqual(new Set(['backend-unavailable']));
         expect(z?.diagnostics).toMatchObject({ backend: 'degraded', degraded: true });
         // The checker's g.greet() edge is gone; python-path's answers remain, z.py's included.
         expect(await resolutionLines(memory)).toEqual(
           [
             ...LANDING_EDGES.slice(0, 2),
             'CALLS file:z.py:CALL:$root:0 -> `main.py`/helper(). status=resolved',
+            'CALLS file:z.py:CALL:$root:1 -> `main.py`/Greeter# status=resolved',
+            'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/Greeter# status=resolved',
             'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/helper(). status=resolved',
             // BMO-204: python-path's loads, untouched by the checker's death.
             'LOADS file:z.py:IMPORT:$root:0 -> `main.py`/',
@@ -356,7 +365,7 @@ describe.skipIf(!existsSync(BIN))(
         const row = await health(engine, root);
         expect(row.state).toBe('fail');
         expect(row.localisedTo).toContain('z.py');
-        expect(row.detail).toMatch(/; backend degraded, restarts 2; checker basedpyright on$/);
+        expect(row.detail).toMatch(/; backend degraded, restarts 2; checker ty on$/);
       },
     );
   },

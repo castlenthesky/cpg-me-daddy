@@ -886,22 +886,17 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
     it('unavailable: named with its reason, and not a failure', () => {
       const unavailable: CheckerRecord = {
         state: 'unavailable',
-        reason: 'no basedpyright-langserver on PATH',
+        reason: 'no ty on PATH',
       };
       expect(resolutionHealth(ran(summary(), 6, unavailable), 6, 9)).toStrictEqual(
-        health(
-          'pass',
-          0,
-          [],
-          `${body(0)}; checker basedpyright unavailable: no basedpyright-langserver on PATH`,
-        ),
+        health('pass', 0, [], `${body(0)}; checker ty unavailable: no ty on PATH`),
       );
     });
 
     it('on, every file holding checker answers', () => {
       expect(
         resolutionHealth(ran(summary(), 6, { state: 'on', withoutChecker: [] }), 6, 9),
-      ).toStrictEqual(health('pass', 0, [], `${body(0)}; checker basedpyright on`));
+      ).toStrictEqual(health('pass', 0, [], `${body(0)}; checker ty on`));
     });
 
     it('on, with files a pass without it resolved: counted and named in code-unit order', () => {
@@ -911,15 +906,14 @@ describe('resolutionHealth (U6c.2a; CS-5, INV-21, INV-25)', () => {
           'pass',
           0,
           [],
-          `${body(0)}; checker basedpyright on, 3 file(s) hold python-path answers until the next index: a.py, src/B.py, src/b.py`,
+          `${body(0)}; checker ty on, 3 file(s) hold python-path answers until the next index: a.py, src/B.py, src/b.py`,
         ),
       );
     });
 
     it('the checker part is part of the body in the stale and fail details too', () => {
       const on: CheckerRecord = { state: 'on', withoutChecker: ['a.py'] };
-      const part =
-        '; checker basedpyright on, 1 file(s) hold python-path answers until the next index: a.py';
+      const part = '; checker ty on, 1 file(s) hold python-path answers until the next index: a.py';
       expect(resolutionHealth(ran(summary(), 4, on), 6, 9).detail).toBe(
         `resolve pass through write seq 4 lags the store's write seq 6; ${body(0)}${part}`,
       );

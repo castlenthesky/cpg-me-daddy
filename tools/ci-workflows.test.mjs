@@ -568,12 +568,13 @@ describe('resolver-harness.yml (U6c.3c, controller decision 151e)', () => {
     const ids = Object.keys(nightly.jobs);
     expect(ids).toHaveLength(1);
     const job = nightly.jobs[ids[0]];
-    // basedpyright==1.40.2 from uv (decision 141), chosen over node_modules/.bin's npm copy, which
-    // `bun run` puts first on PATH; no argument, so every golden corpus under fixtures/resolver.
+    // basedpyright==1.40.2 from uv (decision 141): no dependency of cpg, an outside judge (loop 15 decision
+    // 729), so the one case that asks it for loners runs here too; the harness with no argument, so every golden corpus under fixtures/resolver.
     expect(runs(job)).toEqual([
       'bun install --frozen-lockfile',
       'uv tool install basedpyright==1.40.2',
       'echo "CPG_BASEDPYRIGHT=$(uv tool dir --bin)/basedpyright-langserver" >> "$GITHUB_ENV"',
+      'bun run vitest run tools/loner-oracle-python.test.mjs',
       'bun run harness:resolve',
     ]);
     const at = (pred) => job.steps.findIndex(pred);

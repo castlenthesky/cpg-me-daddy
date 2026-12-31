@@ -421,6 +421,47 @@ describe('cpg-mcp: the stdio gate lines', () => {
   );
 });
 
+// Loop 15 decision 753 (the controller's C1): a server that died on an old configuration file would show the client
+// an empty error. It answers initialize, and each tool says what to write instead.
+describe('cpg-mcp: a configuration file that names basedpyright', () => {
+  it(
+    'answers initialize and lists its tools; graph_status, wait_for_ready and a query say the text, and so does stderr',
+    async () => {
+      const ws = await workspace({
+        'cpg.config.yaml': 'version: 1\nresolve: { python: { basedpyright: fill } }\n',
+        'a.py': 'def f():\n    pass\n',
+      });
+      const srv = await raw(['--workspace', ws]);
+      await initialize(srv);
+      srv.send({ id: 2, method: 'tools/list' });
+      expect((await srv.response(2))['error']).toBeUndefined();
+      // The wait ends on the error, long before its own limit: every later call is asked after it.
+      const calls = [
+        ['wait_for_ready', { timeout_ms: 30_000 }],
+        ['graph_status', {}],
+        ['find_symbol', { query: 'f' }],
+      ] as const;
+      for (const [at, [name, args]] of calls.entries()) {
+        srv.send({ id: 10 + at, method: 'tools/call', params: { name, arguments: args } });
+        // oxlint-disable-next-line no-await-in-loop -- one call after the other
+        const said = envelopeIn(await srv.response(10 + at));
+        expect([name, said['status']]).toEqual([name, 'error']);
+        for (const part of [
+          `${join(ws, 'cpg.config.yaml')}: resolve.python.basedpyright: `,
+          'ty replaced basedpyright',
+          'resolve.python.checker: fill',
+          'resolve.python.checker: off',
+        ])
+          expect(`${name}: ${JSON.stringify(said)}`).toContain(part);
+      }
+      expect(srv.err()).toContain('cpg-mcp: error: ');
+      expect(srv.err()).toContain('ty replaced basedpyright');
+      expect((await srv.eof()).code).toBe(0);
+    },
+    SPAWNED_MS,
+  );
+});
+
 describe('cpg-mcp: both protocol eras (AM-6)', () => {
   it.each([
     ['legacy (2025, initialize)', 'legacy' as const, 'legacy'],

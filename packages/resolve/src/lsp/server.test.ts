@@ -172,7 +172,7 @@ describe('start and initialize', () => {
     const s = make(fake);
     s.start();
     await settle();
-    const items = [{ section: 'python' }, { section: 'basedpyright.analysis' }];
+    const items = [{ section: 'python' }, { section: 'python.analysis' }];
     fake.servers[0]?.send({
       jsonrpc: '2.0',
       id: 1,

@@ -135,7 +135,6 @@ describe('cpg', () => {
       expect(await ended).toEqual({ code: 0, signal: null });
       expect([asked, lines(said.err, 'downloading')]).toEqual([[], []]);
       expect(lines(said.err, 'ty unavailable')).toHaveLength(warnings);
-      expect(lines(said.err, 'basedpyright')).toEqual([]);
     },
   );
 

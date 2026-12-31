@@ -789,6 +789,33 @@ describe('cpg.openGraph', () => {
   });
 });
 
+// Loop 15 decision 753 (the controller's C1): the refusal is a message on the screen, not only a line of the log.
+describe('a cpg.config.yaml that names basedpyright', () => {
+  it('one error message says what to write instead, with the log a click away; the log has it too', async () => {
+    writeFileSync(
+      join(root, 'cpg.config.yaml'),
+      'version: 1\nresolve: { python: { basedpyright: auto } }\n',
+    );
+    const { seen, run } = activate();
+    const opening = run('cpg.openGraph');
+    await until(() => seen.errors.length > 0);
+    expect(seen.errors).toHaveLength(1);
+    const [said] = seen.errors;
+    expect(said.startsWith('CPG: cannot read the configuration: ')).toBe(true);
+    for (const part of [
+      `${join(root, 'cpg.config.yaml')}: resolve.python.basedpyright: `,
+      'ty replaced basedpyright',
+      'resolve.python.checker: fill',
+      'resolve.python.checker: off',
+      'nothing has to be installed',
+    ])
+      expect(said).toContain(part);
+    expect(seen.errorButtons).toEqual([['Show Log']]);
+    expect(lines(seen, 'error').map(([, message]) => message)).toEqual([said]);
+    void opening;
+  });
+});
+
 // The log: one LogOutputChannel named CPG, which VS Code timestamps and filters by the user's log level.
 const lines = (seen, level) =>
   seen.channels[0].lines.filter(([recorded]) => level === undefined || recorded === level);

@@ -65,7 +65,6 @@ async function index(
   const seen = {
     lookedForTy: 0,
     tyAsks: [] as TyAsk[],
-    lookedForOther: 0,
     made: [] as TyLinkOptions[],
     asked: [] as string[],
   };
@@ -91,11 +90,6 @@ async function index(
         },
       };
     },
-    locateChecker: () => {
-      seen.lookedForOther += 1;
-      return { kind: 'found', command: '/opt/bp' };
-    },
-    createChecker: () => silentLink('basedpyright'),
   };
   const engine = createEngine(
     { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
@@ -123,20 +117,17 @@ async function index(
 
 describe('resolve.python.checker', () => {
   it.each([[undefined], ['off' as const]])(
-    '%s: ty is not looked for, basedpyright is as before',
+    '%s: ty is not looked for, nobody is told, and health names no checker',
     async (checker) => {
-      const run = await index({
-        basedpyright: 'fill',
-        ...(checker === undefined ? {} : { checker }),
-      });
-      expect([run.lookedForTy, run.lookedForOther, run.made.length]).toEqual([0, 1, 0]);
-      expect(run.health?.detail).toMatch(/; checker basedpyright on$/);
+      const run = await index(checker === undefined ? {} : { checker });
+      expect([run.lookedForTy, run.made.length, run.warnings]).toEqual([0, 0, []]);
+      expect(run.health?.detail).toMatch(/; backend ready, restarts 0$/);
     },
   );
 
-  it("fill: ty alone, built with the found command and the checkers' budget; health names it", async () => {
-    const run = await index({ checker: 'fill', basedpyright: 'off' });
-    expect([run.lookedForTy, run.lookedForOther, run.made.length]).toEqual([1, 0, 1]);
+  it("fill: ty, built with the found command and the checkers' budget; health names it", async () => {
+    const run = await index({ checker: 'fill' });
+    expect([run.lookedForTy, run.made.length]).toEqual([1, 1]);
     expect(run.made[0]).toMatchObject({
       command: '/opt/ty',
       budget: { perSiteMs: 56, perFileMs: 1234, warmupMs: 4000 },
@@ -148,34 +139,18 @@ describe('resolve.python.checker', () => {
 
   it('ty comes last: it is asked only what python-path leaves open', async () => {
     const source = 'def one(): pass\ndef f(x):\n    one()\n    x.go()\n';
-    const run = await index({ checker: 'fill', basedpyright: 'off' }, FOUND, 'm.py', source);
+    const run = await index({ checker: 'fill' }, FOUND, 'm.py', source);
     expect(run.asked).toContain('x.go');
     expect(run.asked).not.toContain('one');
   });
 
   it('what the link says of ty is in the report, also what it says at the end (decision 677: never silent)', async () => {
-    const run = await index({ checker: 'fill', basedpyright: 'off' }, FOUND, 'm.py', SOURCE, [
-      'ty:',
-    ]);
+    const run = await index({ checker: 'fill' }, FOUND, 'm.py', SOURCE, ['ty:']);
     expect(run.warnings).toEqual(['ty: during', 'ty: at close']);
   });
 
-  it.each([['fill' as const], ['auto' as const]])(
-    'fill beside a basedpyright the user set to %s: one warning says ty runs, and basedpyright is not looked for',
-    async (basedpyright) => {
-      const run = await index({ checker: 'fill', basedpyright });
-      expect([run.lookedForTy, run.lookedForOther]).toEqual([1, 0]);
-      expect(run.warnings).toHaveLength(1);
-      expect(run.warnings[0]).toContain('ty runs');
-      expect(run.warnings[0]).toContain('basedpyright does not');
-    },
-  );
-
   it('fill, ty not found: one warning with the reason and how to install it; python-path goes on', async () => {
-    const run = await index(
-      { checker: 'fill', basedpyright: 'off' },
-      { kind: 'unavailable', reason: 'no ty on PATH' },
-    );
+    const run = await index({ checker: 'fill' }, { kind: 'unavailable', reason: 'no ty on PATH' });
     expect(run.made).toHaveLength(0);
     expect(run.warnings).toHaveLength(1);
     for (const part of ['no ty on PATH', 'uv tool install ty==1.5.0', 'CPG_TY', 'python-path'])
@@ -320,12 +295,7 @@ describe('resolve.python.checker', () => {
   });
 
   it('fill with no Python file: ty is not looked for and nobody is told', async () => {
-    const run = await index(
-      { checker: 'fill', basedpyright: 'off' },
-      FOUND,
-      'm.ts',
-      'export {};\n',
-    );
+    const run = await index({ checker: 'fill' }, FOUND, 'm.ts', 'export {};\n');
     expect([run.lookedForTy, run.warnings]).toEqual([0, []]);
   });
 
@@ -340,7 +310,7 @@ describe('resolve.python.checker', () => {
     const session = await engine.connect(TARGET, { readOnly: false });
     const config = {
       root,
-      resolve: { python: { checker: 'fill' as const, basedpyright: 'off' as const } },
+      resolve: { python: { checker: 'fill' as const } },
     };
     const { warnings } = await engine.index({ config, session, resumeFrom: null }, () => {}, never);
     expect(warnings).toHaveLength(1);

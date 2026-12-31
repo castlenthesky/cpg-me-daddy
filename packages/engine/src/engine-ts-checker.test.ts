@@ -1,6 +1,6 @@
 // U9.1.3 (controller decision 542): resolve.typescript.checker. `fill` puts the TypeScript checker
-// LAST in an index pass's chain, through the fill adapter, as resolve.python.basedpyright: fill does
-// (decision 323): it is asked only for what the shipped links leave open, and only adds resolved,
+// LAST in an index pass's chain, through the fill adapter, as resolve.python.checker: fill does for
+// Python (decision 323): it is asked only for what the shipped links leave open, and only adds resolved,
 // external or ambiguous answers. Its budget is config's resolve.checker.perSiteMs and .perFileMs (2026-12-22) with warmupMs 60000
 // (ready() returns at the server's load end, so a large cap costs only what a load takes). A watch's
 // per-save passes run the shipped chain; the TypeScript files they resolve anew are named in
@@ -30,6 +30,7 @@ import {
   locateTypescript,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type TyLinkOptions,
   type WarmResolver,
 } from './checker';
 import { createEngine, type EngineDeps } from './engine';
@@ -151,52 +152,50 @@ function fakeTsChecker(
   };
 }
 
-function answeringBasedpyright(made: CheckerLinkOptions[]) {
-  return (options: CheckerLinkOptions): Resolver => basedpyrightLink(made, options);
-}
-
-/** A basedpyright-shaped fake: it answers b.py's open call with a.py's f, nothing else. */
-function basedpyrightLink(made: CheckerLinkOptions[], options: CheckerLinkOptions): Resolver {
-  made.push(options);
-  return {
-    id: 'basedpyright',
-    precision: 'checker',
-    capabilities: {
-      extensions: ['.py', '.pyi'],
-      kinds: ['call', 'import', 'receiver', 'receiver-type', 'base'],
-      host: 'headless',
-      maxConcurrentFiles: 4,
-    },
-    async open() {},
-    async fileChanged() {},
-    async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
-      return {
-        resolutions: refs.map((r) =>
-          filePath === 'b.py' && r.kind === 'call'
-            ? {
-                refId: r.id,
-                status: 'resolved',
-                target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
-                resolvedBy: 'basedpyright',
-                confidence: 1,
-              }
-            : unresolved(r, 'basedpyright', 'no-definition'),
-        ),
-        diagnostics: {
-          resolverId: 'basedpyright',
-          filePath,
-          siteCount: refs.length,
-          backend: 'ready',
-          degraded: false,
-          elapsedMs: 0,
-          timedOutSites: 0,
-        },
-      };
-    },
-    status: () => ({ resolverId: 'basedpyright', state: 'ready', restarts: 0 }),
-    async close() {},
+/** A fake ty: it answers b.py's open call with a.py's f, nothing else. */
+const answeringTy =
+  (made: TyLinkOptions[]) =>
+  (options: TyLinkOptions): Resolver => {
+    made.push(options);
+    return {
+      id: 'ty',
+      precision: 'checker',
+      capabilities: {
+        extensions: ['.py', '.pyi'],
+        kinds: ['call', 'import', 'receiver', 'receiver-type', 'base'],
+        host: 'headless',
+        maxConcurrentFiles: 4,
+      },
+      async open() {},
+      async fileChanged() {},
+      async resolve(filePath, refs: readonly RefSite[]): Promise<ResolveBatch> {
+        return {
+          resolutions: refs.map((r) =>
+            filePath === 'b.py' && r.kind === 'call'
+              ? {
+                  refId: r.id,
+                  status: 'resolved',
+                  target: { fqn: '`a.py`/f().', filePath: wp('a.py') },
+                  resolvedBy: 'ty',
+                  confidence: 1,
+                }
+              : unresolved(r, 'ty', 'no-definition'),
+          ),
+          diagnostics: {
+            resolverId: 'ty',
+            filePath,
+            siteCount: refs.length,
+            backend: 'ready',
+            degraded: false,
+            elapsedMs: 0,
+            timedOutSites: 0,
+          },
+        };
+      },
+      status: () => ({ resolverId: 'ty', state: 'ready', restarts: 0 }),
+      async close() {},
+    };
   };
-}
 
 const G = '`t.ts`/g().';
 /** Answers every call it is sent with g (wherever it is asked, it says so), but any `.n()`. */
@@ -292,7 +291,7 @@ const WS = {
     'export function g(): number {\n  return 1;\n}\ng();\nexport function run(k): void {\n  k.m();\n  k.n();\n}\n',
   'u.ts': "import { g } from './t';\ng();\n",
   'a.py': 'def f():\n    return 1\n\n\nf()\n',
-  // python-path leaves x.m() open (x a bare parameter, BMO-265): basedpyright's, when it is on.
+  // python-path leaves x.m() open (x a bare parameter, BMO-265): ty's, when it is on.
   'b.py': 'def run(x):\n    x.m()\n',
   // ts-path resolves h() through the file's own definer; the TypeScript checker never reads .js.
   'w.js': 'function h() {}\nh();\n',
@@ -442,24 +441,24 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     expect(row.detail).toMatch(/degradedBatches 1, timedOutSites 2; .*; checker ts-checker on$/);
   });
 
-  it('basedpyright on and typescript not found: both parts, basedpyright first', async () => {
+  it('ty on and typescript not found: both parts, ty first', async () => {
     const root = await tree(WS);
     const reason = 'no node_modules/typescript in the workspace; set CPG_TYPESCRIPT';
     const built = await indexed(
       root,
       build({
         ...tsDeps(spy(), { kind: 'unavailable', reason }),
-        locateChecker: () => ({ kind: 'found', command: '/opt/bp' }),
-        createChecker: answeringBasedpyright([]),
+        locateTy: () => ({ kind: 'found', command: '/opt/ty' }),
+        createTy: answeringTy([]),
       }),
-      { resolve: { python: { basedpyright: 'fill' }, typescript: { checker: 'fill' } } },
+      { resolve: { python: { checker: 'fill' }, typescript: { checker: 'fill' } } },
     );
     expect(await resolveEdges(built.memory)).toEqual(
       [...SHIPPED, 'CALLS file:b.py:CALL:run:0 -> `a.py`/f().'].toSorted(byText),
     );
     expect(
       (await health(built, root)).detail?.endsWith(
-        `; checker basedpyright on; checker ts-checker unavailable: ${reason}`,
+        `; checker ty on; checker ts-checker unavailable: ${reason}`,
       ),
     ).toBe(true);
   });
@@ -479,6 +478,35 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     expect(row.detail?.endsWith(`; checker ts-checker unavailable: ${reason}`)).toBe(true);
   });
 
+  // Loop 15, sprint 15E (decision 346: a silent failure is unacceptable): what the link says of its server is the
+  // user's, as ty's is (decision 677), whenever it says it: before the walk, in the pass, or at the end.
+  it('what the link says of its server is in the report, in order', async () => {
+    const root = await tree(WS);
+    const s = spy();
+    const make = fakeTsChecker(s, greedy);
+    const { report } = await indexed(
+      root,
+      build({
+        ...tsDeps(s),
+        createTsChecker: (options) => {
+          const link = make(options);
+          return {
+            ...link,
+            warm: () => options.onWarning('typescript: warming'),
+            open: async () => options.onWarning('typescript: open'),
+            close: async () => options.onWarning('typescript: at close'),
+          };
+        },
+      }),
+      FILL,
+    );
+    expect(report.warnings.filter((w) => w.startsWith('typescript: '))).toEqual([
+      'typescript: warming',
+      'typescript: open',
+      'typescript: at close',
+    ]);
+  });
+
   it('a host that passes no locateTypescript: unavailable, this host does not look for typescript', async () => {
     const root = await tree(WS);
     const s = spy();
@@ -493,26 +521,24 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
     );
   });
 
-  it('with basedpyright on too: both last, basedpyright first; both parts in health, in that order', async () => {
+  it('with ty on too: both last, ty first; both parts in health, in that order', async () => {
     const root = await tree(WS);
     const s = spy();
-    const made: CheckerLinkOptions[] = [];
+    const made: TyLinkOptions[] = [];
     const built = await indexed(
       root,
       build({
         ...tsDeps(s),
-        locateChecker: () => ({ kind: 'found', command: '/opt/bp' }),
-        createChecker: answeringBasedpyright(made),
+        locateTy: () => ({ kind: 'found', command: '/opt/ty' }),
+        createTy: answeringTy(made),
       }),
-      { resolve: { python: { basedpyright: 'fill' }, typescript: { checker: 'fill' } } },
+      { resolve: { python: { checker: 'fill' }, typescript: { checker: 'fill' } } },
     );
     expect([made.length, s.made.length]).toEqual([1, 1]);
     expect(await resolveEdges(built.memory)).toEqual(
       [...WITH_CHECKER, 'CALLS file:b.py:CALL:run:0 -> `a.py`/f().'].toSorted(byText),
     );
-    expect((await health(built, root)).detail).toMatch(
-      /; checker basedpyright on; checker ts-checker on$/,
-    );
+    expect((await health(built, root)).detail).toMatch(/; checker ty on; checker ts-checker on$/);
   });
 });
 
@@ -716,6 +742,7 @@ describe('createTsChecker (decision 542)', () => {
       },
     };
     const link = createTsChecker({
+      onWarning: () => {},
       command: TS_LIB,
       host,
       budget: { perSiteMs: 1, perFileMs: 1, warmupMs: 1 },

@@ -228,7 +228,12 @@ async function opened(
   typescript = TYPESCRIPT,
 ): Promise<Resolver> {
   // The engine's own factory: [process.execPath, -e, TS_CHECKER_SOURCE, typescript], node:fs reads.
-  const r = createTsChecker({ host: nodeProcessHost(), command: typescript, budget: BUDGET });
+  const r = createTsChecker({
+    host: nodeProcessHost(),
+    command: typescript,
+    budget: BUDGET,
+    onWarning: () => {},
+  });
   resolvers.push(r);
   await r.open({ rootPath: root, definitions: lookup(files) });
   return r;
