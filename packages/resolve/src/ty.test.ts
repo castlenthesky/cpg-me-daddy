@@ -490,10 +490,16 @@ describe('the second look, at classes with a base ty does not know', () => {
     };
   const PART = { result: [loc('file:///ws/m.py', 5, 4)] };
   const OTHER = { result: [loc('file:///ws/m.py', 6, 4)] };
+  const WRAPPER = { result: [loc('file:///ws/m.py', 8, 4)] };
+  const PART_GO = '`m.py`/Part#go().';
+  const NAMED = new Map([
+    [5, PART_GO],
+    [6, '`m.py`/Other#go().'],
+    [8, '`m.py`/deco().inner().'],
+  ]);
   const definitions = {
     ...SUITE_DEFINITIONS,
-    symbolAt: (_file: string, row: number) =>
-      row === 5 ? '`m.py`/Part#go().' : row === 6 ? '`m.py`/Other#go().' : undefined,
+    symbolAt: (_file: string, row: number) => NAMED.get(row),
   };
   async function looked(handler: Handler, over: Partial<TyOptions> = {}) {
     const made = linkOf(
@@ -871,6 +877,47 @@ describe('the second look, at classes with a base ty does not know', () => {
     expect(diagnostics.degraded).toBe(status === 'unresolved');
     await link.close();
     expect(bothLooks(warnings)).toEqual(said);
+  });
+
+  // C3: no second server for this alone, and no question where ty names the member itself.
+  it.each<
+    readonly [string, typeof PART, LookupPythonClass['container'], number, string | undefined]
+  >([
+    ['the wrapper: the copy is asked', WRAPPER, 'module', 1, PART_GO],
+    ['the wrapper, in a function’s class: no copy, no link', WRAPPER, 'function', 0, undefined],
+    ['another member of its name: that stands', PART, 'module', 0, PART_GO],
+  ])('ty answers `super().go()` with %s', async (_, given, container, copies, expected) => {
+    const text = 'class A(Unres):\n    def f(self): super().go()\n';
+    const site: RefSite = {
+      ...go,
+      position: { row: 1, column: 25 },
+      nameParts: ['go'],
+      computedReceiver: true,
+      scope: 'f',
+    };
+    const members = [{ name: 'f', kind: 'def' as const, conditional: false, node: 'f' }];
+    const hovers: string[] = [];
+    const { fake, link } = await looked(
+      (method, params, n) => {
+        const place = placeOf(params);
+        if (method === 'textDocument/hover') {
+          if (place === BASE_AT) return typed("<class 'Base'>");
+          hovers.push(place);
+          return typed('bound method A.go() -> int');
+        }
+        if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
+        return place === '1:25' ? given : PART;
+      },
+      {
+        files: new Map([[USE, fileWith([baseSite, site], [{ ...A, container, members }])]]),
+        readText: async () => text,
+      },
+    );
+    const { resolutions } = await link.resolve(USE, [site]);
+    expect(fake.servers).toHaveLength(1);
+    expect(hovers).toHaveLength(copies);
+    expect(resolutions.map((answer) => answer.target?.fqn)).toEqual([expected]);
+    await link.close();
   });
 
   const noType: Handler = (method, params, n) =>

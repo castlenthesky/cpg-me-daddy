@@ -146,6 +146,27 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
       ['d/main.py store d/store.py'],
     ],
     [
+      'a package beside it whose modules name it',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit.part import Part'],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': ['from kit.other import Other'],
+        'd/kit/other.py': [],
+      },
+      ['d/main.py kit.part d/kit/part.py', 'd/kit/part.py kit.other d/kit/other.py'],
+    ],
+    [
+      'a package beside it that wraps the library of its name',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from openai.part import Part'],
+        'd/openai/__init__.py': [],
+        'd/openai/part.py': ['from openai.types import Model'],
+      },
+      [],
+    ],
+    [
       'a module of the standard library',
       { 'd/__init__.py': [], 'd/main.py!': ['import logging'], 'd/logging.py': [] },
       [],

@@ -7,7 +7,7 @@ import { loc } from '../test/fake-lsp';
 import type { DefinitionLookup, LookupPythonClass, RefSite, Resolution } from './contract';
 import type { PlaceContext } from './lsp/link';
 import type { SuperAsk } from './ty-bases';
-import { placeBlanked, placeKnown, placeSuper, placeTy } from './ty-place';
+import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy } from './ty-place';
 
 const M = wsPath('m.py');
 const W = wsPath('w.py');
@@ -467,6 +467,7 @@ describe('`super().m()`, from the copy of its class', () => {
     asked: SuperAsk = { names: NAMES, bases: [FIRST] },
     context: PlaceContext = ctx,
     name = 'go',
+    isBehind = false,
   ) =>
     links(
       await placeSuper(
@@ -474,6 +475,7 @@ describe('`super().m()`, from the copy of its class', () => {
         asked,
         context,
         from(hover, defined),
+        isBehind,
       ),
     );
 
@@ -535,6 +537,38 @@ describe('`super().m()`, from the copy of its class', () => {
     ['(...) -> Unknown', ['resolved', fqn('H#go().')]],
   ])('`super().__init__` of type `%s`', async (type, expected) => {
     expect(await answered(type, SAME, undefined, undefined, '__init__')).toEqual(expected);
+  });
+
+  // C3: ty named what stands behind the member at the site itself, so the copy has to name the member.
+  it.each<readonly [string, string, readonly (string | number)[], readonly string[]]>([
+    ['the def under the decorator', 'go', ['H#go().'], ['resolved', fqn('H#go().')]],
+    ['the def and its wrapper', 'go', ['one().', 'H#go().'], ['resolved', fqn('H#go().')]],
+    ['a field', 'cb', ['H#cb.'], ['resolved', fqn('H#cb.')]],
+    ['the wrapper alone: no link to it', 'go', ['one().'], ['unresolved']],
+    ['nothing', 'go', [], ['unresolved']],
+  ])('ty named a wrapper at the site, and at the copy %s', async (_, name, places, expected) => {
+    const defined = { ...SAME, '100:3': at(...places), '100:8': at(...places) };
+    expect(await answered(DEF, defined, undefined, undefined, name, true)).toEqual(expected);
+  });
+
+  it.each<readonly [string, readonly (string | number)[], string, Partial<RefSite>, boolean]>([
+    ['a wrapper alone', ['one().'], 'super().', {}, true],
+    ['two wrappers', ['one().', 'two().'], 'super().', {}, true],
+    ['a variable of the workspace', [VARIABLE], 'super().', {}, true],
+    ['the member and its wrapper', ['one().', 'H#go().'], 'super().', {}, false],
+    ['the member', ['H#go().'], 'super().', {}, false],
+    ['nothing', [], 'super().', {}, false],
+    ['a wrapper, of another receiver', ['one().'], 'this().', {}, false],
+    ['a wrapper, of a site that is no call', ['one().'], 'super().', { kind: 'reference' }, false],
+  ])('ty names %s: asked at the copy or not', async (_, places, receiver, over, expected) => {
+    const ref = site('go', {
+      computedReceiver: true,
+      position: { row: 0, column: receiver.length },
+      ...over,
+    });
+    const { ask } = from(DEF, {});
+    const read = { definitions: DEFINITIONS, ask, text: `${receiver}go()` };
+    expect(await isBehindSuper(ref, at(...places), ctx, read)).toBe(expected);
   });
 
   it('no reply is a lost answer, not none', async () => {

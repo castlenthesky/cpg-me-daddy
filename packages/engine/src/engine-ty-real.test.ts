@@ -576,6 +576,11 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           [GO, 'unresolved'],
         ],
         [
+          'a base before it, after one that stands on a builtin',
+          ['class M(Exception): pass', 'class A(M, Early, Unres, Late):', ...USE_ALL],
+          [GO, 'unresolved'],
+        ],
+        [
           'a base after it: not known',
           ['class A(Unres, Early, Late):', ...USE_ALL],
           ['unresolved', 'unresolved'],
@@ -758,8 +763,9 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       });
 
       // A dataclass generates its `__init__`, and ty names the one above it for that. Under a decorator
-      // `inner` is what runs, and ty says so itself, unless `functools.wraps` declares `inner` to be the
-      // method it wraps: then the written method is the answer, though `inner` runs there too.
+      // `inner` is what runs, and the written method is the answer all the same (decision 684): `inner`
+      // is what the decorator makes of it. ty says `inner` itself without `functools.wraps`, which
+      // declares `inner` to be the method it wraps; with it, it says nothing.
       it.each<readonly [string, readonly string[], string]>([
         [
           'one a dataclass generates',
@@ -772,9 +778,9 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           inM('Mid#__init__().'),
         ],
         [
-          'one under a decorator without functools.wraps: ty’s own answer stands',
+          'one under a decorator without functools.wraps, for which ty names the wrapper',
           ['class Mid:', '    @bare', '    def __init__(self, x): pass'],
-          inM('bare().inner().'),
+          inM('Mid#__init__().'),
         ],
       ])('`super().__init__()`: %s', async (_, mid, expected) => {
         const { calls } = await indexed({
@@ -798,6 +804,62 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         });
         expect(calls('m.py').filter((call) => call.includes(' __init__ '))).toEqual([
           `16 __init__ ${expected}`,
+        ]);
+      });
+
+      // C3: where ty names only what stands behind `go`, the call goes to `go`, a def or a field, as
+      // `self.go()` does (decisions 684, 597 and 708).
+      it.each<readonly [string, readonly string[], readonly string[], string]>([
+        [
+          'a decorator used with an argument and without one',
+          ['@either', 'def go(self): pass'],
+          ['class Kid(Mid):'],
+          inM('Mid#go().'),
+        ],
+        [
+          'a field that a call gives a function',
+          ['go = proxy(dir)', ''],
+          ['class Kid(Mid):'],
+          inM('Mid#go.'),
+        ],
+        ['a function of another name', ['go = other', ''], ['class Kid(Mid):'], inM('Mid#go.')],
+        [
+          'an unknown base may hide it',
+          ['go = proxy(dir)', ''],
+          ['class Kid(Unres, Mid):'],
+          'unresolved',
+        ],
+        [
+          'the unknown base comes after it',
+          ['@either', 'def go(self): pass'],
+          ['class Kid(Mid, Unres):'],
+          inM('Mid#go().'),
+        ],
+      ])('`super().go()`: %s', async (_, body, head, expected) => {
+        const { calls } = await indexed({
+          'm.py': [
+            'from functools import wraps',
+            'from absent import Unres',
+            'def either(message):',
+            '    def decorator(func):',
+            '        @wraps(func)',
+            '        def inner(*args, **kwargs): return func(*args, **kwargs)',
+            '        return inner',
+            '    if callable(message): return decorator(message)',
+            '    return decorator',
+            'def proxy(f):',
+            '    def inner(self): return f(self)',
+            '    return inner',
+            'def other(self): pass',
+            'class Mid:',
+            ...body.map((line) => `    ${line}`),
+            ...head,
+            '    def go(self): super().go()',
+            '',
+          ].join('\n'),
+        });
+        expect(calls('m.py').filter((call) => call.includes(' go '))).toEqual([
+          `18 go ${expected}`,
         ]);
       });
 
