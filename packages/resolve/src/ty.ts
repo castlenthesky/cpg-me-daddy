@@ -131,11 +131,13 @@ interface Look {
  * CODE THAT ty MISJUDGES though the source settles it is shown to it another way (ty-text.ts), in one look or in
  * both. The second look also starts when it is shown a file otherwise than ty is.
  *
- * Known limits, each a site left open and never a wrong link, but for the first two and the last:
+ * Known limits. Each is a site left open, but 1, 2, 3, 8 and 9, which can give a WRONG link that says it is
+ * certain:
  * 1. A property that returns something callable is its getter, never what the getter gives.
  * 2. A value of type `Base | Child` is a `Base` to ty: the answer is Base's method alone, also where Child
  *    declares its own.
- * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only.
+ * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only,
+ *    also where the source says the other: `[f, g][1]()` is a call of `f`.
  * 4. A module cpg does not index (an excluded file) hides nothing: ty may read it where python-path has none.
  * 5. An import hidden from ty leaves open what rests on it: a path a test runner or `sys.path` adds, and
  *    both branches of `try: import / except ImportError:` and of `if TYPE_CHECKING: / else:`.
@@ -146,6 +148,9 @@ interface Look {
  *    copy that is asked there does not exist, or never runs.
  * 8. WRONG, with and without an unknown base: `self.z` that a class and one above it both assign is what
  *    the class's own methods assign, also when only the other's `__init__` has run.
+ * 9. WRONG, not fixed yet (loop 15 decisions 734 and 737): a name that a class body reads before it binds it is
+ *    the class's own later member (`made = dict()` above `def dict`), and `self.__class__()` ends at the
+ *    class's `__init__`, not at the class.
  */
 export class TyResolver extends LspCheckerLink {
   readonly id = 'ty';
