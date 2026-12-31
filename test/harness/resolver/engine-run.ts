@@ -1,6 +1,6 @@
 // REAL (U6c.3a, BMO-58; controller decision 144): measure what ships. The engine indexes the root
 // with its own resolve pass; the harness only watches the links and reads the payload.
-import { createEngine, defaultResolvers } from '@cpg/engine';
+import { createEngine, defaultResolvers, type EngineDeps } from '@cpg/engine';
 import {
   readNodeLocation,
   type CheckState,
@@ -51,6 +51,8 @@ export interface RunEngineOptions {
   readonly links?: (options: PythonPathOptions) => readonly Resolver[];
   /** The clock for resolveMs, in ms. Default: `performance.now()`. */
   readonly now?: () => number;
+  /** The engine's parser. Default: the one that ships. */
+  readonly createParseService?: EngineDeps['createParseService'];
 }
 
 const DEGRADED_BATCHES_RE = /\bdegradedBatches (\d+)\b/;
@@ -133,6 +135,9 @@ function parseResolutionHealth(
  * detail lacks any of `degradedBatches <n>`, `backend <word>` and `restarts <n>` (no pass ran, or the
  * pass failed); any state whose detail has all three (a degraded `fail` included) is reported.
  *
+ * Rejects with `not every file was parsed: <the index's code-tier warnings>` when a file stayed at the
+ * FILE tier (a parser that does not load, sprint 14X): such a file has no sites to measure.
+ *
  * A site's answer (call -> CALLS, import -> IMPORTS, base -> INHERITS_FROM; receiver kinds have no
  * edge type and are `unresolved`): the payload edges of that type whose source is the site's
  * `nodeId`. When any link answered the site with a `target`, only edges to those targets count;
@@ -194,7 +199,10 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
       version: 'harness',
       consumers: { inspect: false, store: 'memory', vscode: false },
     },
-    { createResolvers },
+    {
+      createResolvers,
+      ...(options.createParseService && { createParseService: options.createParseService }),
+    },
   );
   const config = {
     root: options.root,
@@ -215,6 +223,8 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
       () => {},
       controller.signal,
     );
+    const unparsed = indexReport.warnings.filter((warning) => warning.startsWith('code tier: '));
+    if (unparsed.length > 0) throw new Error(`not every file was parsed: ${unparsed.join('; ')}`);
     payload = await engine.inspect(session, config);
     verifyReport = await engine.verify(session, config, null);
   } finally {
