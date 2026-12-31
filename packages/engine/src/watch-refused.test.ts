@@ -402,16 +402,21 @@ async function problemsOf(
   const watch = await watching(root, createMemoryStore(), budget, await falkorOf(via), sink);
   const { engine, session, events, refusing, own, follow } = watch;
   const seen: string[] = [];
+  let wasLost = false;
   /* oxlint-disable no-await-in-loop -- one step after the other */
   for (const [at, step] of steps.entries()) {
     await watch.take(step);
     if (step.refuse === undefined && step.ends === undefined) continue;
+    // The first save taken after a loss brings the rescan `redelivered` counts (loop 15 decision 707): were the
+    // next step's save made while it runs, that rescan could deliver it too, and the count would be of both.
+    if (wasLost && step.ends === 'taken') await watch.settled();
     const problems = await follow(`after step ${String(at + 1)}`);
     const isLost = step.refuse !== undefined && step.ends === undefined;
     // The one limit: when no later attempt came, the hosts lack what landed with no answer until the store
     // answers about its file again. A lost save made five attempts, a drain step that halted one.
     const isLimit = refusing.isBehind && (isLost || step.ends === 'halted');
     if (!isLimit) seen.push(...problems);
+    wasLost ||= isLost;
     if (isLost) await watch.openAnother();
   }
   /* oxlint-enable no-await-in-loop */
