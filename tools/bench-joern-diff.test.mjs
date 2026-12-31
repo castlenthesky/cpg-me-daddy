@@ -285,3 +285,61 @@ describe('the memory figure, from a run to the page', () => {
     ]);
   });
 });
+
+// `x.m!()` is a call of m. Joern names it by its text, `x.m!`; cpg names it `m` (decision 782).
+const rangeOf = (line) => `${line}:0-${line}:9`;
+const cpgCall = (line, name) => ({
+  id: `file:a.ts:CALL:${line}`,
+  type: 'CALL',
+  name,
+  data: { file: 'a.ts', range: rangeOf(line), callee_name: name },
+});
+const joernCall = (line, name) => ({
+  name,
+  code: `${name}()`,
+  file: 'a.ts',
+  line,
+  col: 1,
+  callees: [],
+});
+const lines = (rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join('');
+const compared = (pairs) => {
+  const at = mkdtempSync(join(dir, 'compare-'));
+  const module = { id: 'file:a.ts', type: 'MODULE', name: 'a.ts', data: { file: 'a.ts' } };
+  write(
+    join(at, 'cpg-nodes.jsonl'),
+    lines([module, ...pairs.map(([cpg], i) => cpgCall(i + 1, cpg))]),
+  );
+  write(join(at, 'cpg-edges.jsonl'), '');
+  write(join(at, 'joern-files.jsonl'), lines([{ name: 'a.ts' }]));
+  write(join(at, 'joern-calls.jsonl'), lines(pairs.map(([, joern], i) => joernCall(i + 1, joern))));
+  must('node', [join(BENCH, 'compare.mjs'), at, at]);
+  const { calls } = JSON.parse(readFileSync(join(at, 'cmp-summary.json'), 'utf8'));
+  const rows = readFileSync(join(at, 'cmp-calls.jsonl'), 'utf8').split('\n').filter(Boolean);
+  return { matched: calls.matched, left: rows.map((row) => JSON.parse(row).name) };
+};
+
+describe('compare.mjs: a call through a non-null assertion', () => {
+  it.each([
+    ['a member', 'm', 'x.m!'],
+    ['a member of a member', 'search', 'this.provider.search!'],
+    ['a member behind another assertion', 'm', 'x!.m!'],
+    ['a private member', '#m', 'this.#m!'],
+    ['a bare name', 'resolve', 'resolve!'],
+    ['no assertion', 'm', 'm'],
+  ])('%s is paired', (_what, cpg, joern) => {
+    expect(compared([[cpg, joern]])).toEqual({ matched: 1, left: [] });
+  });
+
+  it.each([
+    ['the result of a call: `waiters.shift()!()` is no call of shift', 'shift', 'waiters.shift()!'],
+    ['an element: `releases[0]!()` has no name', 'releases', 'releases[0]!'],
+    ['an element by a text with a point', 'b', 'x["a.b"]!'],
+  ])('%s is not', (_what, cpg, joern) => {
+    expect(compared([[cpg, joern]])).toEqual({ matched: 0, left: [cpg, joern] });
+  });
+
+  it('another member is not, and the row that is left names the member', () => {
+    expect(compared([['n', 'x.m!']])).toEqual({ matched: 0, left: ['n', 'm'] });
+  });
+});
