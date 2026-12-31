@@ -14,6 +14,8 @@ export { createDefinitionLookup } from './lookup';
 export { NullResolver } from './null';
 export { PythonPathResolver } from './python-path';
 export type { PythonPathOptions } from './python-path';
+export { modulesBesideScripts } from './python-scripts';
+export type { ModulesBeside, PythonFile, PythonFiles } from './python-scripts';
 export { TsPathResolver } from './ts-path';
 export type {
   JsonValue,

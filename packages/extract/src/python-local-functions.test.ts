@@ -634,6 +634,38 @@ describe('another binding of the name in the deciding scope (decision 491 d)', (
     },
   );
 
+  // Loop 15 item 4 (C1): an import that stands before the def binds the name first, so the def is what a
+  // call after it reaches.
+  it.each<readonly [string, string, readonly string[]]>([
+    ['a call after both', 'from g import f;;def f(): pass;;f()', ['outer().f().']],
+    ['two imports', 'import f;;from g import f;;def f(): pass;;f()', ['outer().f().']],
+    [
+      'an import in a branch',
+      'try:;;    from g import f;;except E: pass;;def f(): pass;;f()',
+      ['outer().f().'],
+    ],
+    [
+      'a call from a def that stands after both, and from its own body',
+      'from g import f;;def f():;;    f();;def h():;;    f()',
+      ['outer().f().', 'outer().f().'],
+    ],
+    ['a call between them', 'from g import f;;f();;def f(): pass', ['-']],
+    [
+      'a def between them may run before the second or after it',
+      'from g import f;;def h():;;    f();;def f(): pass',
+      ['-'],
+    ],
+    ['a default of the def is read before it is bound', 'import f;;def f(a=f()): pass', ['-']],
+    ['the def is in a branch', 'from g import f;;if c:;;    def f(): pass;;f()', ['-']],
+    ['the import comes last', 'def f(): pass;;from g import f;;f()', ['-']],
+    ['an import on either side', 'import f;;def f(): pass;;from g import f;;f()', ['-']],
+    ['another binding too', 'from g import f;;def f(): pass;;f = 1;;f()', ['-']],
+    ['another binding first', 'f = 1;;from g import f;;def f(): pass;;f()', ['-']],
+  ])('an import before the def: %s', async (_, body, expected) => {
+    const lines = body.split(';;').map((line) => `    ${line}`);
+    expect(await fs(['def outer(c):', ...lines].join('\n'))).toEqual(expected);
+  });
+
   it('the other binding counts wherever it stands: after the call, and for a call from a nested def', async () => {
     expect(
       await fs(`
@@ -915,6 +947,7 @@ describe('localFunctionDecorators (decision 491 c)', () => {
       '@d',
     ],
     ['an argument bound in the function', { body: 'n = 1', line: '@d(n)' }, '@d()'],
+    ['an import of the def’s own name before it', { body: 'from g import f' }, '@d'],
   ])('%s: carried', async (_name, context, shown) => {
     expect(await lastF(decorated(context))).toBe(`outer().f(). ${shown}`);
   });

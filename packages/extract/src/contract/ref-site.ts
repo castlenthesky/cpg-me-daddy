@@ -176,7 +176,8 @@ export interface RefSite {
    * reads it.
    *
    * Python (BMO-257, controller decision 491), on the same sites: the SYMBOL fqn of the METHOD of the
-   * `def` or `async def` that is the only binding of N in the scope that decides it. That scope is the
+   * `def` or `async def` that is the only binding of N in the scope that decides it, or that binds N there
+   * after every import of N, for a site after it (loop 15 item 4). That scope is the
    * language reference's 4.2: the innermost def, lambda or comprehension scope, from the call outward,
    * that binds N (a class body only for a call directly in it; `global` and `nonlocal` obeyed), and it
    * must be a def's. `python-local-functions.ts` (`pythonLocalFunctionsOf`) states every rule and every

@@ -6,7 +6,8 @@ import { wsPath } from '../test/chain-contract';
 import { loc } from '../test/fake-lsp';
 import type { DefinitionLookup, LookupPythonClass, RefSite, Resolution } from './contract';
 import type { PlaceContext } from './lsp/link';
-import { placeBlanked, placeTy } from './ty-place';
+import type { SuperAsk } from './ty-bases';
+import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy } from './ty-place';
 
 const M = wsPath('m.py');
 const W = wsPath('w.py');
@@ -21,6 +22,9 @@ const DEFINERS: readonly string[] = [
   'H#cb.',
   'H#go().',
   '',
+  'P#y.',
+  'P#y().',
+  'P#y().',
 ];
 const fqn = (name: string) => `\`m.py\`/${name}`;
 const VARIABLE = 50;
@@ -314,5 +318,352 @@ describe('in a file with a hidden wildcard import (decision 694)', () => {
     const method = site('len', { computedReceiver: true });
     const answer = await placeBlanked(method, at('H#go().'), ctx, sources(), hidden);
     expect(links(answer)).toEqual(['resolved', fqn('H#go().')]);
+  });
+});
+
+const rowOf = (file: string, row: number) => loc(`file:///ws/${file}`, row, 4);
+type Member = LookupPythonClass['members'][number];
+/** `m.py` has a class with those members. */
+const definesY = (...members: readonly Member[]) => ({
+  pythonClasses: (file: string) =>
+    file === M
+      ? {
+          classes: [
+            {
+              name: 'P',
+              position: { row: 8, column: 6 },
+              container: 'module' as const,
+              decorators: [],
+              bases: [],
+              members,
+              writes: [],
+            },
+          ],
+          renames: [],
+        }
+      : undefined,
+});
+
+// Loop 15 item 1. `y = property(f)` and then `@y.setter def y`: Python reads the `y` of the first line, and
+// ty names both. Rows 9 to 11 of `m.py`: that field, and two defs named `y`.
+describe('the name a decorator `@y.setter` reads', () => {
+  const member = (over: Partial<Member>): Member => ({
+    name: 'y',
+    kind: 'def',
+    conditional: false,
+    fqn: fqn('P#y().'),
+    ...over,
+  });
+  const SETTER = member({ decorators: [{ parts: ['y', 'setter'], call: false }] });
+  const at10 = { kind: 'reference' as const, position: { row: 10, column: 5 } };
+
+  it.each<readonly [string, readonly unknown[], object, Partial<RefSite>, readonly string[]]>([
+    [
+      'the def it decorates is not it',
+      [rowOf('m.py', 9), rowOf('m.py', 10)],
+      definesY(SETTER),
+      {},
+      [],
+    ],
+    ...['getter', 'deleter'].map(
+      (part) =>
+        [
+          `nor with \`@y.${part}\``,
+          [rowOf('m.py', 9), rowOf('m.py', 10)],
+          definesY(member({ decorators: [{ parts: ['y', part], call: false }] })),
+          {},
+          [],
+        ] as const,
+    ),
+    [
+      'nor is a later def of the name',
+      [rowOf('m.py', 9), rowOf('m.py', 11)],
+      definesY(SETTER),
+      {},
+      [],
+    ],
+    [
+      'the getter above it is',
+      [rowOf('m.py', 10), rowOf('m.py', 11)],
+      definesY(member({}), SETTER),
+      { position: { row: 11, column: 5 } },
+      [fqn('P#y().')],
+    ],
+    [
+      'a name that decorates nothing of its own name keeps the def',
+      [rowOf('m.py', 10)],
+      definesY(member({ decorators: [{ parts: ['cache'], call: false }] })),
+      {},
+      [fqn('P#y().')],
+    ],
+    [
+      'so does a decorator that is the bare name',
+      [rowOf('m.py', 10)],
+      definesY(member({ decorators: [{ parts: ['y'], call: false }] })),
+      {},
+      [fqn('P#y().')],
+    ],
+    [
+      'and a member read, `x.y`',
+      [rowOf('m.py', 10)],
+      definesY(SETTER),
+      { nameParts: ['x', 'y'] },
+      [fqn('P#y().')],
+    ],
+    ['and a call', [rowOf('m.py', 10)], definesY(SETTER), { kind: 'call' }, [fqn('P#y().')]],
+    [
+      'and a site of another file',
+      [rowOf('m.py', 10)],
+      definesY(SETTER),
+      { filePath: W },
+      [fqn('P#y().')],
+    ],
+  ])('%s', async (_, result, over, ref, expected) => {
+    const answer = await placeTy(
+      site('y', { ...at10, ...ref }),
+      result,
+      ctx,
+      sources(undefined, [], over),
+    );
+    expect(links(answer).slice(1)).toEqual(expected);
+  });
+});
+
+// Decision 715 and C1: what `super().m()` is, asked at a copy of its class. ty prints `& Unknown` on what a
+// base it does not know may hide.
+describe('`super().m()`, from the copy of its class', () => {
+  const NAMES = [
+    { row: 100, column: 3 },
+    { row: 100, column: 8 },
+  ] as const;
+  const FIRST = [
+    { row: 5, column: 9 },
+    { row: 99, column: 9 },
+  ] as const;
+  const SECOND = [
+    { row: 5, column: 20 },
+    { row: 99, column: 20 },
+  ] as const;
+  const DEF = 'def go(self) -> int';
+  /** What is defined at each place, `row:column`, and the type at the object's name. */
+  const from = (
+    hover: string | undefined,
+    defined: Readonly<Record<string, readonly unknown[]>>,
+  ) => ({
+    definitions: DEFINITIONS,
+    ask: async (method: string, position = { row: -1, column: -1 }) => {
+      const { row, column } = position;
+      if (method !== 'textDocument/hover')
+        return defined[`${String(row)}:${String(column)}`] ?? null;
+      const isObject = row === NAMES[1].row && column === NAMES[1].column;
+      return isObject && hover !== undefined ? { contents: { value: hover } } : null;
+    },
+  });
+  const GO = at('H#go().');
+  const SAME = { '100:3': GO, '100:8': GO, '5:9': at('Base#'), '99:9': at('Base#') };
+  const answered = async (
+    hover: string | undefined,
+    defined: Readonly<Record<string, readonly unknown[]>>,
+    asked: SuperAsk = { names: NAMES, bases: [FIRST] },
+    context: PlaceContext = ctx,
+    name = 'go',
+    isBehind = false,
+  ) =>
+    links(
+      await placeSuper(
+        site(name, { computedReceiver: true }),
+        asked,
+        context,
+        from(hover, defined),
+        isBehind,
+      ),
+    );
+
+  it('the method both names lead to, each base the class’s own', async () => {
+    expect(await answered(DEF, SAME)).toEqual(['resolved', fqn('H#go().')]);
+    expect(await answered('_GeneratorContextManager[Part, None, None]', SAME)).toEqual([
+      'resolved',
+      fqn('H#go().'),
+    ]);
+  });
+
+  it.each<readonly [string, string | undefined, Readonly<Record<string, readonly unknown[]>>]>([
+    ['no type', undefined, SAME],
+    ['an unknown type', 'Unknown', SAME],
+    ['a base ty does not know may hide it', '(def go(self) -> int) & Unknown', SAME],
+    ['one member of a union may be hidden', '(def go(self) -> int) | (int & Unknown)', SAME],
+    [
+      'the class and its object lead to two things: a metaclass method',
+      DEF,
+      { ...SAME, '100:3': at('one().') },
+    ],
+    ['nothing on the object', DEF, { ...SAME, '100:8': [] }],
+    ['nothing on either', DEF, { ...SAME, '100:3': [], '100:8': [] }],
+    ['the copy’s base is another class: `class A(A)`', DEF, { ...SAME, '99:9': at('Child#') }],
+    ['a base with no definition', DEF, { ...SAME, '5:9': [], '99:9': [] }],
+    ['a field, not a function', DEF, { ...SAME, '100:3': at('H#cb.'), '100:8': at('H#cb.') }],
+    ['a class, not a function', DEF, { ...SAME, '100:3': at('Base#'), '100:8': at('Base#') }],
+  ])('%s: no link', async (_, hover, defined) => {
+    expect(await answered(hover, defined)).toEqual(['unresolved']);
+  });
+
+  it('every base is compared, not the first alone', async () => {
+    const both = { names: NAMES, bases: [FIRST, SECOND] };
+    const same = { ...SAME, '5:20': at('Child#'), '99:20': at('Child#') };
+    expect(await answered(DEF, same, both)).toEqual(['resolved', fqn('H#go().')]);
+    expect(await answered(DEF, { ...same, '99:20': at('Tool#') }, both)).toEqual(['unresolved']);
+  });
+
+  it('a method of a library is external', async () => {
+    const outside: PlaceContext = {
+      ...ctx,
+      canonical: async () => undefined,
+      outside: () => 'library',
+    };
+    expect(await answered(DEF, SAME, undefined, outside)).toEqual(['external']);
+    // Found while reading pydantic-ai: ty names `object.__init__` for the one a dataclass generates.
+    expect(await answered('(x: int) -> None', SAME, undefined, outside, '__init__')).toEqual([
+      'unresolved',
+    ]);
+  });
+
+  // A dataclass between the class and a written `__init__` generates its own, which ty shows by its fields
+  // and names the written one for. A def shows as one; one under a decorator with no types shows `(...)`.
+  it.each<readonly [string, readonly string[]]>([
+    ['(x: int) -> None', ['unresolved']],
+    ['() -> None', ['unresolved']],
+    ['bound method Kid.__init__(x: int) -> None', ['resolved', fqn('H#go().')]],
+    ['def __init__(x: int) -> None', ['resolved', fqn('H#go().')]],
+    ['(...) -> Unknown', ['resolved', fqn('H#go().')]],
+  ])('`super().__init__` of type `%s`', async (type, expected) => {
+    expect(await answered(type, SAME, undefined, undefined, '__init__')).toEqual(expected);
+  });
+
+  // C3: ty named what stands behind the member at the site itself, so the copy has to name the member.
+  it.each<readonly [string, string, readonly (string | number)[], readonly string[]]>([
+    ['the def under the decorator', 'go', ['H#go().'], ['resolved', fqn('H#go().')]],
+    ['the def and its wrapper', 'go', ['one().', 'H#go().'], ['resolved', fqn('H#go().')]],
+    ['a field', 'cb', ['H#cb.'], ['resolved', fqn('H#cb.')]],
+    ['the wrapper alone: no link to it', 'go', ['one().'], ['unresolved']],
+    ['nothing', 'go', [], ['unresolved']],
+  ])('ty named a wrapper at the site, and at the copy %s', async (_, name, places, expected) => {
+    const defined = { ...SAME, '100:3': at(...places), '100:8': at(...places) };
+    expect(await answered(DEF, defined, undefined, undefined, name, true)).toEqual(expected);
+  });
+
+  it.each<readonly [string, readonly (string | number)[], string, Partial<RefSite>, boolean]>([
+    ['a wrapper alone', ['one().'], 'super().', {}, true],
+    ['two wrappers', ['one().', 'two().'], 'super().', {}, true],
+    ['a variable of the workspace', [VARIABLE], 'super().', {}, true],
+    ['the member and its wrapper', ['one().', 'H#go().'], 'super().', {}, false],
+    ['the member', ['H#go().'], 'super().', {}, false],
+    ['nothing', [], 'super().', {}, false],
+    ['a wrapper, of another receiver', ['one().'], 'this().', {}, false],
+    ['a wrapper, of a site that is no call', ['one().'], 'super().', { kind: 'reference' }, false],
+  ])('ty names %s: asked at the copy or not', async (_, places, receiver, over, expected) => {
+    const ref = site('go', {
+      computedReceiver: true,
+      position: { row: 0, column: receiver.length },
+      ...over,
+    });
+    const { ask } = from(DEF, {});
+    const read = { definitions: DEFINITIONS, ask, text: `${receiver}go()` };
+    expect(await isBehindSuper(ref, at(...places), ctx, read)).toBe(expected);
+  });
+
+  it('a type without a name is no generated `__init__` under any other name', async () => {
+    expect(await answered('(x: int) -> None', SAME)).toEqual(['resolved', fqn('H#go().')]);
+  });
+
+  it('no reply is a lost answer, not none', async () => {
+    const answer = await placeSuper(
+      site('go', { computedReceiver: true }),
+      { names: NAMES, bases: [FIRST] },
+      ctx,
+      { definitions: DEFINITIONS, ask: async () => undefined },
+    );
+    expect(answer).toMatchObject({ status: 'unresolved', reason: 'provider-error' });
+  });
+});
+
+const knownOf = async (hover: string | undefined, name = 'H#go().') => {
+  const ref = site('go', { computedReceiver: true });
+  const answer = await placeTy(ref, at(name), ctx, sources());
+  return links(await placeKnown(ref, answer, ctx, sources(hover)));
+};
+
+// Decision 715: strict for the links only the second look gives.
+describe('an answer of the second look', () => {
+  it.each([
+    'bound method H.go() -> Unknown',
+    'bound method H.go() -> int & Unknown',
+    '(bound method H.go() -> int) | (bound method Child.go() -> int)',
+    'def go(self) -> A | Unknown',
+    '(x: int) -> str',
+    // The type of what a property gives: the property is still the one named.
+    'int | None',
+  ])('stands when ty knows what the member is: %s', async (type) => {
+    expect(await knownOf(type)).toEqual(['resolved', fqn('H#go().')]);
+  });
+
+  it.each([
+    'Unknown | (bound method H.go() -> int)',
+    '(bound method H.go() -> int) | Unknown',
+    '(bound method H.go() -> int) & Unknown',
+    'int | ((bound method H.go() -> int) & Unknown)',
+    'Any | (bound method H.go() -> int)',
+    '(bound method H.go() -> int) & Any',
+    // These three are also all that is left of `Unknown | Unknown`, `Any | Any` and `Unknown | object`, for
+    // a receiver that is known in part. Nothing here says what the receiver is.
+    'Unknown',
+    'Any',
+    'object',
+    '',
+  ])('is none when it may be another: %s', async (type) => {
+    expect(await knownOf(type)).toEqual(['unresolved']);
+  });
+
+  // `self.part.go()`: a type that says too little is looked behind, at `part`; a doubt it shows is enough.
+  it.each<readonly [string, string | undefined, readonly string[]]>([
+    ['Unknown', 'Part', ['resolved', fqn('H#go().')]],
+    ['object', 'Part', ['resolved', fqn('H#go().')]],
+    ['Unknown', 'Unknown | Part', ['unresolved']],
+    ['Any | (bound method H.go() -> int)', 'Part', ['unresolved']],
+    ['Unknown | (bound method H.go() -> int)', 'Part', ['unresolved']],
+    ['Unknown', undefined, ['unresolved', 'provider-error']],
+  ])('a member of type %s, read of %s', async (type, receiver, expected) => {
+    const text = 'self.part.go()';
+    const ref = site('go', {
+      nameParts: ['self', 'part', 'go'],
+      position: { row: 0, column: text.indexOf('go') },
+    });
+    const answer = await placeTy(ref, at('H#go().'), ctx, sources(type));
+    const ask = async (method: string, position?: { row: number; column: number }) => {
+      if (position === undefined) return sources(type).ask(method);
+      expect(position).toEqual({ row: 0, column: text.indexOf('part') });
+      return receiver === undefined ? undefined : sources(receiver).ask(method);
+    };
+    const known = await placeKnown(ref, answer, ctx, { definitions: DEFINITIONS, ask, text });
+    expect([...links(known), ...(receiver === undefined ? [known.reason] : [])]).toEqual(expected);
+  });
+
+  it('no type at all is no answer; no reply is a lost one', async () => {
+    expect(await knownOf(undefined)).toEqual(['unresolved']);
+    const ref = site('go');
+    const answer = await placeTy(ref, at('H#go().'), ctx, sources('def go() -> int'));
+    const silent = { ...sources(), ask: async () => undefined };
+    expect(await placeKnown(ref, answer, ctx, silent)).toMatchObject({
+      status: 'unresolved',
+      reason: 'provider-error',
+    });
+  });
+
+  it('nothing found is not asked about', async () => {
+    const ref = site('go');
+    const none = await placeTy(ref, [], ctx, sources());
+    const asked: string[] = [];
+    const ask = async (method: string) => asked.push(method);
+    expect(await placeKnown(ref, none, ctx, { ...sources(), ask })).toBe(none);
+    expect(asked).toEqual([]);
   });
 });

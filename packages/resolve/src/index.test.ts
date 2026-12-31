@@ -37,6 +37,8 @@ describe('@cpg/resolve front door', () => {
         'TY_VERSION',
         'tyOutside',
         'tySearch',
+        // Sprint 15C, decision 728: the folders a script's imports are read from.
+        'modulesBesideScripts',
       ]),
     );
   });

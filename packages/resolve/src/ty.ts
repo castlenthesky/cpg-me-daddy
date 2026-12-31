@@ -8,6 +8,7 @@ import type {
   Resolution,
   ResolutionReason,
   ResolverCapabilities,
+  ResolverStatus,
   ResolverWorkspace,
 } from './contract';
 import { fileURLToPath } from 'node:url';
@@ -15,13 +16,24 @@ import { pythonOutside } from './basedpyright';
 import {
   absPath,
   LspCheckerLink,
+  missOf,
+  parseLocations,
   type LinkServerOptions,
   type LspLinkOptions,
   type OutsideKind,
   type PlaceContext,
   type PlaceSources,
 } from './lsp/link';
-import { placeBlanked, placeTy } from './ty-place';
+import type { PythonFiles } from './python-scripts';
+import {
+  basesToCut,
+  withoutBases,
+  withSupers,
+  type BaseAnswer,
+  type Cut,
+  type SuperAsk,
+} from './ty-bases';
+import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
 
 /** The release every rule here was read off; another one runs, and the user is told (loop 15 decision 677). */
@@ -30,6 +42,8 @@ export const TY_VERSION = '1.5.0';
 export interface TyOptions extends LspLinkOptions {
   /** Where ty searches beside its own folders, absolute, and what it would misread there (`tySearch`). */
   readonly search: TySearch;
+  /** The Python files of the pass: their classes are asked about first (the second look). Absent: none are. */
+  readonly files?: PythonFiles;
   /** Each thing the user must hear of, once: a refused server or setting, another version. */
   readonly onWarning: (message: string) => void;
 }
@@ -62,6 +76,32 @@ const LOST: ReadonlySet<ResolutionReason> = new Set([
   'timeout',
 ]);
 
+const isLost = ({ reason }: Resolution): boolean => reason !== undefined && LOST.has(reason);
+
+/** Whether the site names a member of something: `x.m`, `f().m`. */
+const isMember = ({ computedReceiver, kind, nameParts }: RefSite): boolean =>
+  (kind === 'call' || kind === 'reference') && (computedReceiver === true || nameParts.length > 1);
+
+/**
+ * Whether the second look's answer names what the site does. Of the bases left out only `object` still
+ * stands behind the class, and `object` declares nothing but dunder names: an answer outside the workspace
+ * through any other name is the class's own, a known base's, or the value's. A computed receiver does not
+ * say what it goes through: `type(self).__name__.lower()`.
+ */
+const isKnownMember = ({ status }: Resolution, { computedReceiver, nameParts }: RefSite): boolean =>
+  status === 'external'
+    ? computedReceiver !== true && !nameParts.some((name) => /^__\w+__$/.test(name))
+    : status === 'resolved' || status === 'ambiguous';
+
+/** Whether a base of these types is one ty knows nothing of: a union is no class to it either. */
+const isUnknown = (types: readonly string[]): boolean =>
+  types.length > 1 ||
+  types.some((type) =>
+    /^(?:Unknown|Any|<special-form 'typing\.Any'>|type\[(?:Unknown|Any)\]|.*& (?:Unknown|Any))$/s.test(
+      type,
+    ),
+  );
+
 /**
  * id `ty`, precision `checker`; extensions `['.py', '.pyi']`, kinds `['call', 'import', 'base',
  * 'reference', 'type']`, host `headless`, maxConcurrentFiles 1. Which definers an answer reaches is
@@ -72,13 +112,29 @@ const LOST: ReadonlySet<ResolutionReason> = new Set([
  * its `[[overrides]]` can turn the inference off for some files, and `replace-imports-with-any` makes the
  * modules it lists unknown. Either leaves sites open, with nothing said.
  *
- * Known limits, each a site left open and never a wrong link, but for the first two:
+ * THE SECOND LOOK (loop 15 decision 715). ty names no member of a class with a base it knows nothing of. When
+ * the workspace has such a class, a second server is shown the same files without those bases (ty-bases.ts),
+ * and fills the sites of a member that the first has no location for. It is strict: a member counts only
+ * when it is certain which one it is (`placeKnown`), as the class itself or a base before the unknown one
+ * declares it. The first server is not: it goes past a base it does not know to the declaring one after it.
+ * In the seven projects of the benchmark it links 188 calls so, which stay as they were, and the second look
+ * refuses 16 of the same kind.
+ *
+ * Known limits, each a site left open and never a wrong link, but for the first two and the last:
  * 1. A property that returns something callable is its getter, never what the getter gives.
- * 2. A value of type `Base | Child` whose child does not redeclare the method is answered with Base's.
+ * 2. A value of type `Base | Child` is a `Base` to ty: the answer is Base's method alone, also where Child
+ *    declares its own.
  * 3. Two functions, or two objects with `__call__`, of one signature: ty folds them and names the first only.
  * 4. A module cpg does not index (an excluded file) hides nothing: ty may read it where python-path has none.
  * 5. An import hidden from ty leaves open what rests on it: a path a test runner or `sys.path` adds, and
  *    both branches of `try: import / except ImportError:` and of `if TYPE_CHECKING: / else:`.
+ * 6. Under an unknown base: a property whose own value is known in part; what a base declares itself when
+ *    what is above it comes again after the unknown one; and what Python finds through `__getattr__`,
+ *    `__getitem__` in a loop, or a reflected operator (`REFLECTED`).
+ * 7. `super().m()` in a class that is not at module level, or in a module that ends in `sys.exit()`: the
+ *    copy that is asked there does not exist, or never runs.
+ * 8. WRONG, with and without an unknown base: `self.z` that a class and one above it both assign is what
+ *    the class's own methods assign, also when only the other's `__init__` has run.
  */
 export class TyResolver extends LspCheckerLink {
   readonly id = 'ty';
@@ -94,14 +150,31 @@ export class TyResolver extends LspCheckerLink {
   private readonly unread = new Map<WorkspacePath, string>();
   /** The sites ty gave no answer to: it died, hung or was late. */
   private lost = 0;
+  /** The second look: another server, shown the same files without what `cuts` names. */
+  private second: TyResolver | undefined;
+  /** The sites of a member that ty has nothing for, of the file being resolved, by `refId`. */
+  private readonly unnamed = new Set<string>();
+  /** Where each `super().m()` of a file ty was given is asked again, by the site's id. */
+  private readonly supers = new Map<WorkspacePath, ReadonlyMap<string, SuperAsk>>();
+  /** The sites that the second look owed an answer. */
+  private missed = 0;
+  /** Whether ty left a base unsaid, so that the second look may lack a class. */
+  private isPartial = false;
 
-  constructor(private readonly ty: TyOptions) {
+  /** `cuts`: this is the second look, at files without those bases; it says nothing of its own. */
+  constructor(
+    private readonly ty: TyOptions,
+    private readonly cuts?: ReadonlyMap<WorkspacePath, readonly Cut[]>,
+  ) {
     super(ty);
   }
 
   /**
    * `resolve`, degraded whenever ty left a site without an answer: a server that is starting again at the
    * end of a batch is not `degraded`, and the batch's sites are lost all the same.
+   *
+   * The second look is asked about the members at the same time; it answers those that ty, shown the whole
+   * file, names nothing for.
    */
   override async resolve(
     filePath: WorkspacePath,
@@ -113,21 +186,40 @@ export class TyResolver extends LspCheckerLink {
       this.unread.delete(filePath);
       await this.fileChanged(filePath, null);
     }
-    const batch = await super.resolve(filePath, refs, ctx);
-    const lost = batch.resolutions.filter(({ reason }) => reason !== undefined && LOST.has(reason));
-    this.lost += lost.length;
-    return lost.length === 0
-      ? batch
-      : { ...batch, diagnostics: { ...batch.diagnostics, degraded: true } };
+    this.unnamed.clear();
+    const members = this.second === undefined ? [] : refs.filter(isMember);
+    const [batch, look] = await Promise.all([
+      super.resolve(filePath, refs, ctx),
+      members.length === 0 ? undefined : this.second?.resolve(filePath, members, ctx),
+    ]);
+    const lost = batch.resolutions.filter(isLost).length;
+    this.lost += lost;
+    const seen = new Map(look?.resolutions.map((answer) => [answer.refId, answer]));
+    let missed = 0;
+    const resolutions = batch.resolutions.map((answer, i) => {
+      const ref = refs[i];
+      if (ref === undefined || !this.unnamed.has(ref.id)) return answer;
+      const again = seen.get(ref.id);
+      if (again !== undefined && isKnownMember(again, ref)) return again;
+      if (this.isPartial || (again !== undefined && isLost(again))) missed += 1;
+      return answer;
+    });
+    this.missed += missed;
+    const isDegraded = batch.diagnostics.degraded || lost + missed > 0;
+    return { resolutions, diagnostics: { ...batch.diagnostics, degraded: isDegraded } };
   }
 
   /**
    * Opens every file ty would misread an import of before the first question, so no other file's answer
-   * rests on it either (loop 15 decision 686).
+   * rests on it either (loop 15 decision 686), and every file the second look is shown otherwise. Then asks
+   * ty about the bases of the classes, and starts the second look when it knows nothing of one.
    */
   override async open(workspace: ResolverWorkspace): Promise<void> {
     await super.open(workspace);
-    for (const filePath of this.ty.search.misread.keys()) {
+    for (const filePath of new Set([
+      ...this.ty.search.misread.keys(),
+      ...(this.cuts?.keys() ?? []),
+    ])) {
       const path = absPath(workspace.rootPath, filePath);
       const text = await this.textOf(path);
       await this.fileChanged(filePath, text ?? '');
@@ -136,20 +228,156 @@ export class TyResolver extends LspCheckerLink {
       this.unread.set(filePath, path);
       this.warn(`${filePath} could not be read; what other files use of it stays unresolved by ty`);
     }
+    const cuts = await this.unknownBases(workspace.rootPath);
+    if (cuts.size === 0) return;
+    const second = new TyResolver({ ...this.ty, onWarning: (message) => this.warn(message) }, cuts);
+    await second.open(workspace);
+    this.second = second;
+  }
+
+  /** The bases the second look leaves out (`basesToCut`), as ty says what each base of the workspace is. */
+  private async unknownBases(
+    rootPath: string,
+  ): Promise<ReadonlyMap<WorkspacePath, readonly Cut[]>> {
+    const { files } = this.ty;
+    if (files === undefined || this.cuts !== undefined) return new Map();
+    const answers = new Map<string, BaseAnswer>();
+    const bases = [...files].flatMap(([filePath, { refSites }]) =>
+      refSites.flatMap(({ builtin, id, kind, nameParts, position }) => {
+        if (kind !== 'base') return [];
+        if (builtin !== 'certain') return [{ filePath, id, nameParts, position }];
+        answers.set(`${filePath}\0${id}`, { isUnknown: false, places: [undefined] });
+        return [];
+      }),
+    );
+    if (bases.length === 0) return new Map();
+    // Every file first: ty drops the questions it is at when it is given another.
+    await Promise.all(
+      [...new Set(bases.map(({ filePath }) => filePath))].map(async (filePath) => {
+        if (this.ty.search.misread.has(filePath)) return;
+        const text = await this.textOf(absPath(rootPath, filePath));
+        if (text !== undefined) await this.fileChanged(filePath, text);
+      }),
+    );
+    const said = await this.askAll([
+      ...bases.map((base) => ({ ...base, method: 'textDocument/hover' as const })),
+      ...bases.map((base) => ({ ...base, method: 'textDocument/definition' as const })),
+    ]);
+    const unplaced: { readonly key: string; readonly at: (typeof bases)[number] }[] = [];
+    for (const [i, base] of bases.entries()) {
+      const { filePath, id } = base;
+      const hover = said[i];
+      const definition = said[i + bases.length];
+      if (hover === undefined || definition === undefined) {
+        this.isPartial = true;
+        continue;
+      }
+      const places = (parseLocations(definition) ?? []).map(async ({ uri, position }) => {
+        const place = await this.pathOf(uri);
+        return place === undefined ? undefined : { filePath: place, position };
+      });
+      const key = `${filePath}\0${id}`;
+      const found = await Promise.all(places);
+      const isOpen = isUnknown(typesOf(hover));
+      answers.set(key, {
+        isUnknown: isOpen,
+        places: isOpen ? found.filter((place) => !this.isLibrary(place)) : found,
+      });
+      if (isOpen && found.length === 0) unplaced.push({ key, at: base });
+    }
+    await this.placeByFirstName(unplaced, answers);
+    return basesToCut(files, (filePath, id) => answers.get(`${filePath}\0${id}`));
+  }
+
+  /**
+   * Whether an unknown base that ty places at `place` is the library's: outside the workspace, or an import
+   * of a module that is not installed. A relative import names a file of the workspace that is not indexed,
+   * and one that is hidden from ty is a module cpg knows: what those give may lead to any class.
+   */
+  private isLibrary(place: BaseAnswer['places'][number]): boolean {
+    if (place === undefined) return true;
+    const misread = this.ty.search.misread.get(place.filePath)?.modules;
+    return (this.ty.files?.get(place.filePath)?.refSites ?? []).some(
+      ({ importBinding, position }) =>
+        importBinding !== undefined &&
+        position.row === place.position.row &&
+        importBinding.relativeDepth === 0 &&
+        !importBinding.module
+          .split('.')
+          .some((_, i, names) => misread?.has(names.slice(0, i + 1).join('.')) === true),
+    );
+  }
+
+  /** ty places no `V` of `lib.V` when it does not find `lib`: then it is asked where `lib` comes from. */
+  private async placeByFirstName(
+    bases: readonly {
+      readonly key: string;
+      readonly at: Pick<RefSite, 'filePath' | 'position' | 'nameParts'>;
+    }[],
+    answers: Map<string, BaseAnswer>,
+  ): Promise<void> {
+    const said = await this.askAll(
+      bases.map(({ at: { filePath, nameParts, position } }) => {
+        const before = nameParts.slice(0, -1).join('.').length;
+        const column = Math.max(0, position.column - before - (before > 0 ? 1 : 0));
+        return {
+          filePath,
+          position: { row: position.row, column },
+          method: 'textDocument/definition' as const,
+        };
+      }),
+    );
+    for (const [i, { key, at }] of bases.entries()) {
+      if (said[i] === undefined) this.isPartial = true;
+      const [first] = parseLocations(said[i]) ?? [];
+      const filePath = first && (await this.pathOf(first.uri));
+      const place = filePath && { filePath, position: first.position };
+      // Nowhere at all: the name itself is unknown, and may be any class.
+      const isKnown = first !== undefined && this.isLibrary(place);
+      answers.set(key, {
+        isUnknown: true,
+        places: isKnown ? [] : [place ?? { filePath: at.filePath, position: at.position }],
+      });
+    }
   }
 
   /** Every text ty is given, at any time, is without the modules it would misread. */
   protected override shown(filePath: WorkspacePath, text: string): string {
     const misread = this.ty.search.misread.get(filePath);
-    return misread === undefined ? text : withoutModules(text, misread.modules);
+    const shown = misread === undefined ? text : withoutModules(text, misread.modules);
+    const file = this.ty.files?.get(filePath);
+    if (this.cuts !== undefined) return withoutBases(shown, this.cuts.get(filePath) ?? []);
+    if (file === undefined) return shown;
+    const copies = withSupers(shown, file);
+    this.supers.set(filePath, copies.asks);
+    return copies.text;
   }
 
-  /** Says once what the pass did not get from ty, and why, before its server ends. */
+  /** The state of the server that is worse off, and both servers' restarts. */
+  override status(): ResolverStatus {
+    const own = super.status();
+    const other = this.second?.status();
+    if (other === undefined) return own;
+    const worse = own.state !== 'degraded' && other.state === 'degraded' ? other : own;
+    return { ...worse, restarts: own.restarts + other.restarts };
+  }
+
+  /** Says once what the pass did not get from ty, and why, before its servers end. */
   override async close(): Promise<void> {
+    if (this.cuts !== undefined) return super.close();
+    const because = (link: TyResolver | undefined): string => {
+      const why = link?.isSilent === true ? 'it stopped answering' : link?.status().lastError;
+      if (why === undefined) return '';
+      return ` (${typeof why === 'string' ? why : why.message})`;
+    };
     if (this.lost > 0) {
-      const why = this.isSilent ? 'it stopped answering' : this.status().lastError?.message;
       this.warn(
-        `ty did not answer ${String(this.lost)} site(s)${why === undefined ? '' : ` (${why})`}; they keep python-path's answers`,
+        `ty did not answer ${String(this.lost)} site(s)${because(this)}; they keep python-path's answers`,
+      );
+    }
+    if (this.missed > 0) {
+      this.warn(
+        `ty's second look, at classes with a base it does not know, is short of ${String(this.missed)} site(s)${because(this.isPartial ? this : this.second)}; links to what such a class declares or inherits may be missing`,
       );
     }
     // ty unpacks its standard library into its cache, and says nothing when it cannot.
@@ -158,7 +386,7 @@ export class TyResolver extends LspCheckerLink {
       this.warn(
         'ty finds no definition in the standard library, as when it cannot write its cache; calls into it stay unresolved',
       );
-    await super.close();
+    await Promise.all([super.close(), this.second?.close()]);
   }
 
   protected reads(filePath: WorkspacePath): boolean {
@@ -216,15 +444,24 @@ export class TyResolver extends LspCheckerLink {
     };
   }
 
-  protected override place(
+  protected override async place(
     ref: RefSite,
     result: unknown,
     ctx: PlaceContext,
     sources: PlaceSources,
   ): Promise<Resolution> {
+    const ask = this.supers.get(ref.filePath)?.get(ref.id);
+    if (await isBehindSuper(ref, result, ctx, sources))
+      return ask === undefined ? missOf(ref, ctx) : placeSuper(ref, ask, ctx, sources, true);
+    if (isMember(ref) && parseLocations(result)?.length === 0) {
+      const answer = ask === undefined ? undefined : await placeSuper(ref, ask, ctx, sources);
+      if (answer !== undefined && (answer.status !== 'unresolved' || isLost(answer))) return answer;
+      this.unnamed.add(ref.id);
+    }
     const misread = this.ty.search.misread.get(ref.filePath);
-    return misread === undefined
+    const answer = await (misread === undefined
       ? placeTy(ref, result, ctx, sources)
-      : placeBlanked(ref, result, ctx, sources, misread);
+      : placeBlanked(ref, result, ctx, sources, misread));
+    return this.cuts === undefined ? answer : placeKnown(ref, answer, ctx, sources);
   }
 }

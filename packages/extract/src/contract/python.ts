@@ -32,6 +32,11 @@ export interface PythonClasses {
    * Absent, never empty, when there is none. python-decorators.ts states the rule.
    */
   readonly givesBack?: readonly PythonGivesBack[];
+  /**
+   * `true` when the file says that it is run as a script: it has a script-only block, the one
+   * `is_main_only` names (`if __name__ == '__main__':`, controller decision 164b). Absent otherwise.
+   */
+  readonly script?: true;
 }
 
 /** A function f that gives back the class it decorates (PythonClasses.givesBack); never without a form. */

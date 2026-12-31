@@ -10,10 +10,12 @@ import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } f
 import {
   applyFile,
   ChainResolver,
+  modulesBesideScripts,
   reportOf,
   sumTallies,
   type ApplyTally,
   type BackendState,
+  type ModulesBeside,
   type PythonPathOptions,
   type Resolution,
   type ResolveBatch,
@@ -335,7 +337,7 @@ export interface ResolvePassOptions {
   };
 }
 
-/** What a pass gives a link of the workspace's Python layout: step 2's two answers. */
+/** What a pass gives a link of the workspace's Python layout: step 2's first two answers. */
 interface PythonLayout {
   readonly sourceRoots: readonly WorkspacePath[];
   readonly projectPackages: ReadonlyMap<string, readonly WorkspacePath[]>;
@@ -397,15 +399,42 @@ function layoutMoved(
   );
 }
 
+/** Whether two answers of `modulesBesideScripts` are the same. */
+const sameBeside = (a: ModulesBeside, b: ModulesBeside): boolean =>
+  a.size === b.size &&
+  [...a].every(([file, modules]) => {
+    const others = b.get(file);
+    return (
+      others?.size === modules.size &&
+      [...modules].every(([module, path]) => others.get(module) === path)
+    );
+  });
+
+/** Whether the workspace's scripts read other modules beside themselves than before the batch. */
+function besideMoved(
+  { rootPath }: ResolvePassOptions,
+  { files }: PassWorkspace,
+  before: ReadonlyMap<WorkspacePath, HeldFile | undefined>,
+  { layout, besideScripts }: { layout: PythonLayout; besideScripts: ModulesBeside },
+): boolean {
+  const filesBefore = new Map<WorkspacePath, PassFile>(files);
+  for (const [path, held] of before) {
+    if (held === undefined) filesBefore.delete(path);
+    else filesBefore.set(path, held);
+  }
+  return !sameBeside(modulesBesideScripts(rootPath, layout, filesBefore), besideScripts);
+}
+
 /** CASCADE (step 4): undefined resolves every held file whole. */
 function cascadeOf(
   options: ResolvePassOptions,
   workspace: PassWorkspace,
-  layout: PythonLayout,
+  python: { readonly layout: PythonLayout; readonly besideScripts: ModulesBeside },
 ): ReadonlySet<WorkspacePath> | undefined {
   if (options.cascade === undefined) return undefined;
   const { index, before } = options.cascade;
-  if (layoutMoved(options, workspace, before, layout)) return undefined;
+  if (layoutMoved(options, workspace, before, python.layout)) return undefined;
+  if (besideMoved(options, workspace, before, python)) return undefined;
   const reached = index.cascade(before, workspace, workspace.definitions);
   const failed = [...(options.failed?.keys() ?? [])];
   for (const path of index.readersOf(before, workspace, failed)) reached.add(path);
@@ -630,10 +659,13 @@ function summaryOf(
  * 2. `sourceRoots` = `options.sourceRoots` when it is a list (as given), else `autoSourceRoots` of the
  *    set's paths. `projectPackages` = `projectPackagesOf(options.projects.now, the set's paths,
  *    sourceRoots)` when `options.sourceRoots` is `'auto'` and `options.projects` is given, else empty: a
- *    configured list is exact (BMO-258, controller decision 489).
+ *    configured list is exact (BMO-258, controller decision 489). `besideScripts` =
+ *    `modulesBesideScripts` of the set's files with those two (loop 15 item 3).
  * 3. `chain = new ChainResolver(options.createLinks({ sourceRoots, projectPackages, tsProject }))`
- *    (`projectPackages` only when it has an entry, `tsProject` only when `options.tsProject` is given), then `await chain.open({ rootPath: options.rootPath,
- *    definitions: recorder.lookup })`, once, where `recorder = new ReadRecorder(lookup)` (U7.1.1). CASCADE (step 4) is worked out before any link is made.
+ *    (`projectPackages` and `besideScripts` only with an entry, `tsProject` only when `options.tsProject`
+ *    is given), then `await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup })`,
+ *    once, where `recorder = new ReadRecorder(lookup)` (U7.1.1). CASCADE (step 4) is worked out before any
+ *    link is made.
  * 4. Each file of the set, in set order, one at a time, is either RESOLVED WHOLE or keeps its held
  *    batch (no link is asked about it). Resolved whole: `recorder.begin(path, the fqns of its
  *    symbols)`, `batch = await chain.resolve(path, file.refSites)`; then its MODULE QUESTIONS
@@ -680,7 +712,8 @@ function summaryOf(
  *    and `autoSourceRoots` of the set's paths differs from `autoSourceRoots` of the paths before the
  *    batch (the set's paths, less each path `before` maps to undefined, plus each path it maps to a
  *    HeldFile), or, with `options.projects`, the `projectPackages` of those paths before the batch, their
- *    `autoSourceRoots` and `projects.before` (else `now`) differs from step 2's: python-path's roots
+ *    `autoSourceRoots` and `projects.before` (else `now`) differs from step 2's; or, whatever
+ *    `sourceRoots` is, when `besideScripts` of the files before the batch does: what python-path searches
  *    moved, and no recorded query sees that. Otherwise CASCADE is
  *    `options.cascade.index.cascade(options.cascade.before, set, lookup)`, with the paths of
  *    `options.failed` that read a file of `before`, whatever it answers now (ReadIndex.readersOf).
@@ -724,12 +757,14 @@ export async function runResolvePass(
     const duplicates = workspace.take(files, options.ambient);
     if (duplicates.length > 0) return failed(`duplicate paths: ${duplicates.join(', ')}`);
     const layout = pythonLayout(options, workspace);
-    cascadeSet = cascadeOf(options, workspace, layout);
+    const besideScripts = modulesBesideScripts(options.rootPath, layout, workspace.files);
+    cascadeSet = cascadeOf(options, workspace, { layout, besideScripts });
 
     chain = new ChainResolver(
       options.createLinks({
         sourceRoots: layout.sourceRoots,
         ...(layout.projectPackages.size > 0 ? { projectPackages: layout.projectPackages } : {}),
+        ...(besideScripts.size > 0 ? { besideScripts } : {}),
         ...(options.tsProject === undefined ? {} : { tsProject: options.tsProject }),
       }),
     );

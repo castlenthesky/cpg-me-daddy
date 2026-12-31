@@ -86,6 +86,8 @@ function spellingRefuses(name: string, holders: readonly SyntaxNode[]): boolean 
 
 interface LocalDef {
   readonly fqn: string;
+  /** Where the name is the def: from the start of its body on. Absent: everywhere (it has no other binding). */
+  readonly from?: number;
   readonly decorators: readonly PythonDecorator[];
 }
 
@@ -127,7 +129,10 @@ interface LocalDef {
  * (python.ts), D's parameters and D's type parameters. So no carrier when D also binds N by a
  * parameter, an assignment (an annotation without a value included), an augmented assignment, a `for`,
  * `with`, `except` or `match` target, a walrus, an import, a `del`, a class, a `type` alias, or a
- * second def. No carrier either when:
+ * second def. One exception (loop 15 item 4): imports that all stand before the def, when the def is a
+ * statement of D's body itself, in no other statement. The def then binds N last, whatever ran before, so a
+ * site after it, or in its own body, has the carrier; one before it (a def between the two included, which
+ * may run before or after) has none. No carrier either when:
  * - a def or a class body nested in D declares N `nonlocal`, reaches D by it, and binds N;
  * - any `named_expression` in D's definition, at any depth, names N (a walrus in a nested def's default,
  *   annotation, or a nested class's bases binds in D, and functionScope's forms do not hold it).
@@ -220,7 +225,9 @@ export function pythonLocalFunctionsOf(
     if (scope.kind !== 'function') return undefined;
     const { node } = scope;
     const body = collectScopeBindings(node.childForFieldName('body')).bindings;
-    const [only, ...others] = body.filter((b) => b.name === name);
+    const bound = body.filter((b) => b.name === name);
+    const [only, ...others] = bound.filter((b) => !b.imported);
+    const imports = bound.filter((b) => b.imported);
     if (only === undefined || others.length > 0) return undefined;
     if (parameterNames(node.childForFieldName('parameters')).includes(name)) return undefined;
     if (nonlocalWrites.get(scope)?.has(name) === true) return undefined;
@@ -231,7 +238,14 @@ export function pythonLocalFunctionsOf(
     const def = definition.at(-1);
     if (fqn === undefined || def === undefined) return undefined;
     const decorators = decoratorsOf(def, definition.at(-2));
-    return decorators.every((d) => readable(d, definition)) ? { fqn, decorators } : undefined;
+    if (!decorators.every((d) => readable(d, definition))) return undefined;
+    if (imports.length === 0) return { fqn, decorators };
+    const depth = definition.at(-2)?.type === 'decorated_definition' ? -3 : -2;
+    const isLast =
+      definition.at(depth)?.startIndex === node.childForFieldName('body')?.startIndex &&
+      imports.every((b) => b.node.startIndex < def.startIndex);
+    const from = def.childForFieldName('body')?.startIndex;
+    return isLast && from !== undefined ? { fqn, decorators, from } : undefined;
   };
   const locals = new Map<Scope, Map<string, LocalDef | undefined>>();
   const localOf = (scope: Scope, name: string): LocalDef | undefined => {
@@ -263,7 +277,8 @@ export function pythonLocalFunctionsOf(
       if (bases.some((child) => child.type !== 'comment')) return undefined;
       if (body !== null && hasDynamicBody(body)) return undefined;
     }
-    return localOf(deciding(chain, name), name);
+    const local = localOf(deciding(chain, name), name);
+    return token.startIndex < (local?.from ?? 0) ? undefined : local;
   };
 
   let changed = false;

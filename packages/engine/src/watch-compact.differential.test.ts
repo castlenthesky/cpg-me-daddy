@@ -365,14 +365,18 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
     expect(seen.i11Restored).toBe(0);
   });
 
-  it('I11, same file: a method-level import stops resolving, and the CALLS to the module-level def comes back', async () => {
+  // Loop 15 decision 699: g's own import binds helper there, so when a.py stops defining it Python raises
+  // ImportError and never calls b.py's helper. The extractor writes no CALLS to it, before the save or
+  // after it (it was `i11Restored > 0`).
+  it('I11, same file: a method-level import stops resolving, and no CALLS to the module-level def comes back (699: the import binds helper)', async () => {
     const steps = [{ write: { 'a.py': 'def nothing():\n    return 2\n' } }];
     const { problems, seen } = await differential(
       { 'a.py': 'def helper():\n    return 2\n', 'b.py': B_HELPER },
       steps,
     );
     expect(problems).toEqual([]);
-    expect(seen.i11Restored).toBeGreaterThan(0);
+    expect(seen.dependents).toBeGreaterThan(0);
+    expect(seen.i11Restored).toBe(0);
   });
 
   it('the carrier: an import stops resolving (carrier set), then resolves again (carrier cleared)', async () => {
@@ -405,8 +409,8 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
       dependents: 0,
     };
     const problems: unknown[] = [];
-    // Seed 73 (decision 347j) is for coverage, not an expected value: since 347e only a same-file
-    // CALLS can come back, and among 12 seeds probed only 73's sequence has one.
+    // Seed 73 (decision 347j) was added for a same-file CALLS that came back: a def's own import of a name
+    // the module defines. Since loop 15 decision 699 that call is of the import, so none comes back.
     for (const seed of [5, 17, 29, 43, 73]) {
       const r = lcg(seed);
       const files = Object.fromEntries(MODULES.map((m) => [`${m}.py`, source(r, m, seed)]));
@@ -428,7 +432,7 @@ describe('the compact held form writes what the full one wrote (BMO-157)', () =>
       for (const key of SEEN_KEYS) total[key] += run.seen[key];
     }
     expect(problems).toEqual([]);
-    expect(Object.entries(total).filter(([, n]) => n === 0)).toEqual([]);
+    expect(Object.entries(total).filter(([, n]) => n === 0)).toEqual([['i11Restored', 0]]);
   }, 120_000);
 
   it('round two (review A9), as decision 197 amends it: a dependent whose store slice does not match its held file is never written, and the batch is not degraded', async () => {
