@@ -49,6 +49,7 @@ import {
 import {
   addReceipt,
   startBatch,
+  type BatchContext,
   type BatchRun,
   type CascadeRewrite,
   type ResolvedOutcome,
@@ -142,15 +143,16 @@ const noop = (): void => {};
  *    throws before anything is written).
  * 2. One `{ kind: 'delete-file', file, seq: deps.nextWriteSeq() }` per `plan.deletes` entry, in order.
  * 3. The merge-filesystem op.
- * 4. Per `plan.replaces` entry, in order: the file's bytes, read once now (`probe.read(path)`); then
- *    `deps.codeTier.run({ path, parent: its parent directory ('.' for a top-level path), language,
- *    sizeBytes: change.sizeBytes ?? 0, revision_id: change.revision_id }, bytes)`. Nothing re-hashes
- *    (C-WATCH INV-26): the nodes carry the change's `revision_id` even when the bytes changed after
- *    the session's digest, and the batch that change brings rewrites them. Each extracted file is
+ * 4. Per `plan.replaces` entry, in order: the file's bytes, read now (`readText`, as every read of a batch);
+ *    then `deps.codeTier.run({ path, parent: its parent directory ('.' for a top-level path), language,
+ *    sizeBytes: change.sizeBytes ?? 0, revision_id: the bytes' sha256 }, bytes)`. The bytes may be another
+ *    text than the one the session digested (C-WATCH INV-26, loop 15 decision 711): the nodes carry their
+ *    own hash, and `onBatch` resolves with the hash of each file the attempt read (`undefined`: it could
+ *    not), so that the session takes up again by itself each one that differs. Each extracted file is
  *    collected in plan order (not written yet). A read that rejects is a failure
  *    `{ code: 'read-failed', message: the rejection's message }`. A failure (decisions 258, 259)
- *    writes, before the next planned file is read, `errorFileOp(path, change.revision_id,
- *    deps.nextWriteSeq(), errorReason(code, message))`, held as the change's replace op with no
+ *    writes, before the next planned file is read, `errorFileOp(path, the bytes' hash, or the change's
+ *    when it was not read, deps.nextWriteSeq(), errorReason(code, message))`, held as the change's replace op with no
  *    ids; the file is then CODELESS for the batch: for the resolve pass it is as a deleted file is
  *    (dropped from the pass's files, its HeldFile before the batch in `before`, and enough on its
  *    own to run the pass), and after the batch it is forgotten from the held files and the held
@@ -159,7 +161,7 @@ const noop = (): void => {};
  *    configuration texts (`IndexRun.configTexts` at the start): for each change in order, every
  *    held path equal to, or under, a deleted change's `path` or a moved change's `fromPath` is
  *    dropped; then a created, changed or moved change whose `entry` is `'file'` and whose path
- *    `isTsProjectFile` accepts is read now, `decodeConfigText(await probe.read(path))`, `undefined`
+ *    `isTsProjectFile` accepts is read now, `decodeConfigText` of its bytes, `undefined`
  *    when the read rejects, and set by its path. Then (sprint W1, controller decision 349b (a)), for
  *    every batch, `unread = await unreadLinkerFiles(those texts, look, walk)`, `look` through the
  *    session's probe and `walk` the watch's admission, as `runIndex` builds them; each path
@@ -611,6 +613,9 @@ export async function runWatch(
           seedFiles.set(file.path, file.revision_id);
         }
         for (const [path, revision] of indexRun.ambientRevisions) seedFiles.set(path, revision);
+        // Read by the index as two texts: known, at no revision, so that the first batch brings the file as it is,
+        // or its deletion (C-WATCH INV-26, loop 15 decision 711).
+        for (const path of indexRun.readOtherwise.keys()) seedFiles.set(path, '');
         const seedDirectories = new Set<WorkspacePath>();
         for (const dir of indexRun.walk.directories) {
           if (dir.path !== WORKSPACE_ROOT) seedDirectories.add(dir.path);
@@ -875,9 +880,8 @@ export async function runWatch(
         };
 
         /** One batch, as the doc comment's steps: each phase awaited before the next. */
-        const processBatch = async (rawBatch: ChangeBatch): Promise<void> => {
+        const processBatch = async (ctx: BatchContext): Promise<void> => {
           if (stop !== undefined) return;
-          const ctx = startBatch(rawBatch, state, isSidePath);
           const { batch } = ctx;
           const hasChanges = batch.changes.length > 0 || ctx.sideChanges.length > 0;
 
@@ -928,7 +932,7 @@ export async function runWatch(
 
         const sink: WatchSink = {
           async onBatch(batch) {
-            // SEAT (loop 15 decision 711): it does not say what it read, so the session is told that nothing was.
+            // The session is closing: it asks for nothing more.
             if (stop !== undefined) return new Map();
             batchRunning = true;
             batchWaiting = true;
@@ -938,9 +942,10 @@ export async function runWatch(
               if (drainRunning !== undefined) await drainRunning;
               batchWaiting = false;
               drainHalted = false;
-              await processBatch(batch);
+              const ctx = startBatch(batch, state, isSidePath);
+              await processBatch(ctx);
               noteWritten(batch);
-              return new Map();
+              return ctx.read;
             } finally {
               batchRunning = false;
               batchWaiting = false;

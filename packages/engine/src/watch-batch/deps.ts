@@ -74,6 +74,11 @@ export interface IndexRun {
    */
   readonly configUnread: ReadonlyMap<WorkspacePath, string>;
   /**
+   * The extends targets that were another text, or none, when the index read them again after its walk
+   * (`ProjectConfiguration.readOtherwise`). The facts of each are of two texts, so the watch looks at it anew.
+   */
+  readonly readOtherwise: ReadonlyMap<WorkspacePath, string>;
+  /**
    * Schema version 15 (ND-17, U5b): each walked pyproject.toml's text (`undefined` when unreadable),
    * for the Python half of the package scope; and (BMO-258) each walked setup.cfg's, for what the
    * Python projects ship (`isPythonProjectFile`). Empty for an

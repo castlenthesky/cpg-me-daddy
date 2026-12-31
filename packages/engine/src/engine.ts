@@ -64,7 +64,7 @@ import {
   type EngineStoreSettings,
   type OpenFalkor,
 } from './falkor-session';
-import { readConfiguration } from './index-run/configuration';
+import { atReadRevisions, readConfiguration } from './index-run/configuration';
 import { startIndex, type IndexDeps, type TsPass } from './index-run/context';
 import { judgeFiles } from './index-run/judge';
 import { finishedRun, interruptedRun } from './index-run/report';
@@ -657,7 +657,12 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const configuration = await readConfiguration(indexDeps, ctx, walked.result);
     const judged = await judgeFiles(indexDeps, ctx, walked.pythonTargets);
     const pass = await resolveFiles(indexDeps, ctx, configuration, judged.extractedFiles, ts);
-    const stages: IndexStages = { walked, configuration, judged, pass };
+    const stages: IndexStages = {
+      walked: atReadRevisions(walked, configuration),
+      configuration,
+      judged,
+      pass,
+    };
     const written = await writeGraph(indexDeps, ctx, stages);
     return finishedRun(indexDeps, ctx, stages, written);
   }

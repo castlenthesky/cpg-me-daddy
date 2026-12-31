@@ -1,7 +1,7 @@
 // The code tier of an index (U6a.3-2; controller decisions 96, 100, 101): the walker's bytes in, one
 // ExtractedFile per adapter file out, through ONE ParseService per engine. The engine reads the
 // bytes once (03-architecture §4: the walker's read is that read) and hands PARSE text, never a path
-// (C-PARSE I19); the walker's revision_id travels through and nothing re-hashes (C-WATCH INV-26).
+// (C-PARSE I19); the revision_id given with the bytes is theirs and travels through (C-WATCH INV-26).
 // attachSourceFile is ported from f18ee71:packages/engine/src/indexer/source-file.ts (C-EXTRACT Q8),
 // and lineCountOf from f18ee71:packages/engine/src/indexer/index-workspace.ts:204.
 

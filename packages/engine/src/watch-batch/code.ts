@@ -18,6 +18,7 @@ import {
 import {
   addReceipt,
   batchOrigins,
+  readText,
   recordCodeWrite,
   type BatchContext,
   type BatchRun,
@@ -82,7 +83,10 @@ async function writeCodeless(
   ctx.codeless.push(path);
 }
 
-/** Step 4: reads and extracts each planned replace; a failed one is written now, codeless. */
+/**
+ * Step 4: reads and extracts each planned replace; a failed one is written now, codeless. The facts carry the
+ * revision of the bytes read (C-WATCH INV-26), those of a file that could not be read the change's own.
+ */
 export async function extractFiles(
   run: BatchRun,
   ctx: BatchContext,
@@ -93,9 +97,9 @@ export async function extractFiles(
     if (run.stopped()) return 'stopped';
     const change = ctx.batch.changes[entry.change];
     if (change === undefined || change.revision_id === undefined) continue;
-    let bytes: Uint8Array;
+    let text: Awaited<ReturnType<typeof readText>>;
     try {
-      bytes = await run.probe.read(change.path);
+      text = await readText(run, ctx, change.path);
     } catch (error) {
       await writeCodeless(run, ctx, change.revision_id, {
         path: change.path,
@@ -106,19 +110,20 @@ export async function extractFiles(
       continue;
     }
     if (run.stopped()) return 'stopped';
+    const { bytes, revision } = text;
     const result = await deps.codeTier.run(
       {
         path: change.path,
         parent: parentOf(change.path),
         language: entry.language,
         sizeBytes: change.sizeBytes ?? 0,
-        revision_id: change.revision_id,
+        revision_id: revision,
       },
       bytes,
     );
     if (run.stopped()) return 'stopped';
     if (result.kind === 'failed') {
-      await writeCodeless(run, ctx, change.revision_id, {
+      await writeCodeless(run, ctx, revision, {
         path: change.path,
         language: entry.language,
         code: result.code,
