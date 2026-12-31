@@ -213,7 +213,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const isScript =
       request.grammarId === 'python' &&
       tree.type !== 'ERROR' &&
-      (fileAdapter.mainBlocks?.(request.root) ?? []).length > 0;
+      (fileAdapter.mainBlocks?.(tree) ?? []).length > 0;
     const beside = {
       ...(receivers !== undefined && receivers.variables.length > 0
         ? { variables: receivers.variables }
