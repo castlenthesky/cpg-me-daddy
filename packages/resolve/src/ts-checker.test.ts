@@ -397,6 +397,48 @@ describe('TsCheckerResolver: a site the server leaves unanswered is said', () =>
     expect(warnings).toEqual(["typescript did not answer 1 site(s); they keep ts-path's answers"]);
   });
 
+  it("a file's first site, asked alone, is counted as any other", async () => {
+    const warnings: string[] = [];
+    const r = await linkOf((method, _params, life) => {
+      if (method !== 'textDocument/definition') return undefined;
+      return life === 0 ? 'exit' : { result: [loc(B_TS, 0, 16)] };
+    }, warnings);
+    const { resolutions, diagnostics } = await r.resolve(wsPath('m.ts'), [site(2, 3), site(3, 3)]);
+    expect(resolutions.map((x) => x.reason ?? x.status)).toEqual([
+      'backend-unavailable',
+      'resolved',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'ready', degraded: true, timedOutSites: 0 });
+    await r.close();
+    expect(warnings).toEqual([
+      "typescript did not answer 1 site(s) (language server exited with code 1); they keep ts-path's answers",
+    ]);
+  });
+
+  // C-RESOLVE INV-23 gives every site of a dead server's file one reason; the count is of what it would have
+  // been asked, or the user reads of more links lost than there can be.
+  it('a server dead for good: every site is backend-unavailable, and only the calls are counted', async () => {
+    const warnings: string[] = [];
+    const r = await linkOf(() => 'exit', warnings);
+    const { resolutions, diagnostics } = await r.resolve(wsPath('m.ts'), [
+      site(0, 0, 'import'),
+      site(2, 3),
+      site(3, 3, 'receiver'),
+      site(4, 3),
+    ]);
+    expect(resolutions.map((x) => x.reason)).toEqual([
+      'backend-unavailable',
+      'backend-unavailable',
+      'backend-unavailable',
+      'backend-unavailable',
+    ]);
+    expect(diagnostics).toMatchObject({ backend: 'degraded', degraded: true });
+    await r.close();
+    expect(warnings).toEqual([
+      "typescript did not answer 2 site(s) (language server exited with code 1); they keep ts-path's answers",
+    ]);
+  });
+
   it('every site answered: nothing is said', async () => {
     const warnings: string[] = [];
     const r = await linkOf(table({ '2:3': [loc(B_TS, 0, 16)] }), warnings);
@@ -450,8 +492,9 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
 
   it('gives a server that never answers the allowance once, not once a file', async () => {
     const fake = fakeLsp((method) => (method === 'textDocument/definition' ? 'hang' : undefined));
+    const warnings: string[] = [];
     const r = new TsCheckerResolver({
-      onWarning: () => {},
+      onWarning: (message) => warnings.push(message),
       host: fake.host,
       command: ['node'],
       readText: async () => '',
@@ -470,6 +513,8 @@ describe("TsCheckerResolver: a file's first site is asked cold (decision 544)", 
     };
     expect(await timed('m.ts')).toBeGreaterThan(190);
     expect(await timed('a.ts')).toBeLessThan(150);
+    await r.close();
+    expect(warnings).toEqual(["typescript did not answer 2 site(s); they keep ts-path's answers"]);
   });
 });
 
@@ -499,6 +544,7 @@ function buildOutside(fake: FakeLsp, outsideExternal: boolean, base = false): Ls
     command: ['node', '-e', 'server'] as const,
     readText: async (path: string) => `// ${path}\n`,
     realpath: async (path: string) => path,
+    onWarning: () => {},
     outsideExternal,
   };
   const r = base ? new PlainOutside(options) : new TsCheckerResolver(options);

@@ -301,12 +301,14 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       async () => {
         const root = await scratch();
         await writeFile(join(root, 'main.py'), LANDINGS);
-        // Round two (reviews A7, B13): a second file, resolved after main.py (set order). Its g.greet() is
-        // python-path's to leave open, so ty is asked it.
-        await writeFile(
-          join(root, 'z.py'),
-          'from main import Greeter, helper\n\n\nhelper()\n(g,) = (Greeter(),)\ng.greet()\n',
-        );
+        // Round two (reviews A7, B13): two more files, resolved after main.py (set order). Each has a g.greet(),
+        // python-path's to leave open, so each takes a life with it at least, and z.py's is the third.
+        const user =
+          'from main import Greeter, helper\n\n\nhelper()\n(g,) = (Greeter(),)\ng.greet()\n';
+        for (const name of ['y.py', 'z.py']) {
+          // oxlint-disable-next-line no-await-in-loop -- one file after the other
+          await writeFile(join(root, name), user);
+        }
         // Each life is killed as soon as it first writes to stdout.
         const host = recordingHost((handle) => {
           let killed = false;
@@ -341,11 +343,11 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         });
         // Decision 346: never silent.
         expect(report.warnings).toContainEqual(expect.stringContaining('ty did not answer'));
-        // Three lives, never a fourth: no new server for the second file.
+        // Three lives, never a fourth.
         expect(host.spawned).toHaveLength(3);
-        // z.py, asked after the third death: every site backend-unavailable, the batch degraded.
+        // z.py, whose sites the third death took: every one backend-unavailable, the batch degraded.
         const z = batches.find((b) => b.diagnostics.filePath === 'z.py');
-        // A receiver is no question for ty (`no-resolver`), whether its server lives or not.
+        // The server lived when z.py was begun, so a receiver, no question for ty, was declined (`no-resolver`).
         const asked = z?.resolutions.filter((r) => r.reason !== 'no-resolver');
         expect(asked?.length).toBeGreaterThan(0);
         expect(new Set(asked?.map((r) => r.reason))).toEqual(new Set(['backend-unavailable']));
@@ -354,12 +356,14 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         expect(await resolutionLines(memory)).toEqual(
           [
             ...LANDING_EDGES.slice(0, 2),
-            'CALLS file:z.py:CALL:$root:0 -> `main.py`/helper(). status=resolved',
-            'CALLS file:z.py:CALL:$root:1 -> `main.py`/Greeter# status=resolved',
-            'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/Greeter# status=resolved',
-            'IMPORTS file:z.py:IMPORT:$root:0 -> `main.py`/helper(). status=resolved',
-            // BMO-204: python-path's loads, untouched by the checker's death.
-            'LOADS file:z.py:IMPORT:$root:0 -> `main.py`/',
+            // BMO-204: python-path's loads too, untouched by the checker's death.
+            ...['y.py', 'z.py'].flatMap((file) => [
+              `CALLS file:${file}:CALL:$root:0 -> \`main.py\`/helper(). status=resolved`,
+              `CALLS file:${file}:CALL:$root:1 -> \`main.py\`/Greeter# status=resolved`,
+              `IMPORTS file:${file}:IMPORT:$root:0 -> \`main.py\`/Greeter# status=resolved`,
+              `IMPORTS file:${file}:IMPORT:$root:0 -> \`main.py\`/helper(). status=resolved`,
+              `LOADS file:${file}:IMPORT:$root:0 -> \`main.py\`/`,
+            ]),
           ].toSorted(),
         );
         const row = await health(engine, root);

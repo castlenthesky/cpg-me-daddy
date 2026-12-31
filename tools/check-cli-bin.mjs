@@ -113,7 +113,7 @@ try {
   // and two FILEs, two HAS_ENTRY; then b.py's replace-file (U6a.3-2): its MODULE, module SYMBOL and
   // FILE rows, DEFINES and SOURCE_FILE; and (U6a.2-3) Pass A's MEMBER `b`, its SYMBOL, DECLARES and
   // DEFINES. Sprint 84 (U6b.1a): a.ts's replace-file before it, the same rows for the MEMBER `a`.
-  expectRun(['index', ws], 0, 'stdout', /^written nodes=13 edges=10 dryRun=false$/m);
+  expectRun(['index', ws], 0, 'stdout', /^node writes=13 edge writes=10 dryRun=false$/m);
   // The code tier at runtime (U6a.3-2, controller decision 100; BMO-154 unit 2, decision 180): the
   // built bin parses with the native addon beside its own @cpg/parse (the package anchor), every grammar
   // compiled in. CPG_GRAMMAR_DIR feeds nothing since sprint 82: whatever it says, b.py parses. An

@@ -490,11 +490,16 @@ describe('resolve.typescript.checker: fill (decision 542)', () => {
         ...tsDeps(s),
         createTsChecker: (options) => {
           const link = make(options);
+          // The run closes it once more than the pass does; a link says a thing once.
+          let isClosed = false;
           return {
             ...link,
             warm: () => options.onWarning('typescript: warming'),
             open: async () => options.onWarning('typescript: open'),
-            close: async () => options.onWarning('typescript: at close'),
+            close: async () => {
+              if (!isClosed) options.onWarning('typescript: at close');
+              isClosed = true;
+            },
           };
         },
       }),
@@ -755,5 +760,38 @@ describe('createTsChecker (decision 542)', () => {
       command: process.execPath,
       args: ['-e', TS_CHECKER_SOURCE, TS_LIB],
     });
+  });
+
+  it('what the link has to say reaches the caller: a site its server never answered', async () => {
+    const dead: SubprocessHandle = {
+      write() {},
+      onStdout() {},
+      onExit(listener) {
+        listener(1);
+      },
+      kill() {},
+    };
+    const warnings: string[] = [];
+    const link = createTsChecker({
+      onWarning: (message) => warnings.push(message),
+      command: TS_LIB,
+      host: { spawn: () => dead },
+      budget: { perSiteMs: 1, perFileMs: 1, warmupMs: 1 },
+    });
+    await link.open({ rootPath: '/ws', definitions: NO_DEFINITIONS });
+    const filePath = wp('x.ts');
+    await link.resolve(filePath, [
+      {
+        id: 'x.ts@0:0',
+        nodeId: 'x.ts@0:0',
+        filePath,
+        kind: 'call',
+        scope: '$root',
+        position: { row: 0, column: 0 },
+        nameParts: ['f'],
+      },
+    ]);
+    await link.close();
+    expect(warnings).toEqual([expect.stringContaining('typescript did not answer 1 site(s)')]);
   });
 });

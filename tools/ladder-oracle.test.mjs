@@ -9,6 +9,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -105,6 +106,14 @@ function refusalProblems(r, mustInclude) {
   }
   return problems;
 }
+
+it('finds basedpyright as the loner oracle does (CPG_BASEDPYRIGHT, else PATH): it is no dependency of cpg', () => {
+  const text = readFileSync(SOURCE_SCRIPT, 'utf8');
+  expect(text).toMatch(
+    /import \{[^}]*\bserverCommand\b[^}]*\} from '\.\/loner-oracle-python\.mjs'/,
+  );
+  expect(text).not.toContain('basedpyright/package.json');
+});
 
 describe('ladder-oracle preflight checks (decision 346)', () => {
   it('exits 2 before building when an asked rung does not exist', { timeout: 60_000 }, () => {

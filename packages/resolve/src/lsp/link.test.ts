@@ -445,8 +445,9 @@ describe('before asking', () => {
   it('a read that rejects: every site provider-error, nothing asked', async () => {
     const fake = fakeLsp(table({ '4:4': [loc(UTIL, 0, 4)] }));
     const r = await opened(fake, { readText: () => Promise.reject(new Error('EACCES')) });
-    const { resolutions } = await r.resolve(M, [site(4, 4), site(5, 4)]);
+    const { resolutions, diagnostics } = await r.resolve(M, [site(4, 4), site(5, 4)]);
     expect(resolutions.map((x) => x.reason)).toEqual(['provider-error', 'provider-error']);
+    expect(diagnostics.degraded).toBe(true);
     expect(methods(fake)).toEqual(['initialize -']);
   });
 });

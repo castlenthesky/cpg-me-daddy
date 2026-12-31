@@ -5,6 +5,7 @@
 // The oracle stays installed and pinned for the test suites (C-PARSE pins both versions). Expected
 // values come from the ticket's acceptance criteria, never from running the change.
 
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,6 +74,19 @@ describe('BMO-220: the oracle packages leave the runtime dependency lists', () =
       readFileSync(join(ROOT, path), 'utf8').includes('basedpyright'),
     );
     expect(named).toEqual([]);
+  });
+
+  // The one word is still right in the refusal of the old key, so the names it had in code are looked for.
+  it('no code but a test names what basedpyright had: its link, its search, its two engine members, its bench', () => {
+    const names =
+      'BasedpyrightResolver|(locate|bundled|create)Basedpyright|locateChecker|createChecker|checker-latency';
+    const { status, stdout } = spawnSync(
+      'git',
+      ['grep', '-lE', names, '--', 'package.json', 'packages', 'apps', 'bench', ':!*.test.*'],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    expect(stdout).toBe('');
+    expect(status).toBe(1); // git grep: 1 is no match, more is a failure
   });
 
   it("bun.lock's workspace entries match the manifests", () => {

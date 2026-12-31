@@ -114,7 +114,7 @@ describe('cpg', () => {
       for (const part of ['github.com', 'uv tool install ty==', 'CPG_TY'])
         expect(warnings[0]).toContain(part);
       expect(said.err.indexOf('downloading ty')).toBeLessThan(said.err.indexOf('ty unavailable'));
-      expect(said.out).toContain('written nodes=');
+      expect(said.out).toContain('node writes=');
       expect(said.out).not.toContain('downloading');
     },
   );
@@ -178,7 +178,7 @@ describe('cpg', () => {
     child.kill('SIGINT');
     expect(await ended).toEqual({ code: 130, signal: null });
     expect(performance.now() - begun).toBeLessThan(2000);
-    expect(said.out).toContain('written nodes=0 edges=0');
+    expect(said.out).toContain('node writes=0 edge writes=0');
   });
 });
 
