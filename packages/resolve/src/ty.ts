@@ -28,7 +28,15 @@ import type { PythonFiles } from './python-scripts';
 import { basesToCut, withSupers, type BaseAnswer, type Cut, type SuperAsk } from './ty-bases';
 import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
-import { namesIn, parameterImports, textsOf, type TextFacts, type Texts } from './ty-text';
+import {
+  namesOf,
+  parameterImports,
+  perFileOf,
+  safely,
+  textsOf,
+  type TextFacts,
+  type Texts,
+} from './ty-text';
 
 /** The release every rule here was read off; another one runs, and the user is told (loop 15 decision 677). */
 export const TY_VERSION = '1.5.0';
@@ -153,6 +161,13 @@ export class TyResolver extends LspCheckerLink {
   private readonly unread = new Map<WorkspacePath, string>();
   /** The sites ty gave no answer to: it died, hung or was late. */
   private lost = 0;
+  /** A rule that throws on a file costs that file alone, which ty is then shown as it is written. */
+  private readonly perFile = perFileOf((filePath, error) => {
+    const why = error instanceof Error ? error.message : String(error);
+    this.warn(
+      `${filePath} is shown to ty as it is written, since cpg could not read it (${why}); links in it may be missing`,
+    );
+  });
   /** What ty is shown in place of what it misjudges; absent until it has said what the bases are. */
   private texts: Texts | undefined;
   /** The second look: another server, shown the same files without what `cuts` names. */
@@ -244,14 +259,19 @@ export class TyResolver extends LspCheckerLink {
       }),
     );
     const facts = await this.factsOf(files, written);
-    const texts = textsOf(files, facts);
+    const texts = safely(textsOf(files, facts), this.perFile);
     this.texts = texts;
     const cuts = new Map(basesToCut(files, facts.answerOf));
     let isOther = cuts.size > 0;
-    for (const [filePath, text] of written) {
-      const first = texts.first(filePath, text);
+    // Every file first: a rule may read another one, and throw on it.
+    const shown = [...written].map(([filePath, text]) => ({
+      filePath,
+      text,
+      looks: [texts.first(filePath, text), texts.second(filePath, text)] as const,
+    }));
+    for (const { filePath, looks, text } of shown) {
+      const [first, again] = this.perFile(filePath, () => looks, [text, text]);
       if (first !== text) await this.fileChanged(filePath, text);
-      const again = texts.second(filePath, text);
       if (again === first && again === text) continue;
       if (!cuts.has(filePath)) cuts.set(filePath, []);
       isOther ||= again !== first;
@@ -270,7 +290,7 @@ export class TyResolver extends LspCheckerLink {
   ): Promise<TextFacts> {
     const answers = new Map<string, BaseAnswer>();
     const unknown = new Set<string>();
-    const facts: TextFacts = Object.assign(namesIn([...written.values()]), {
+    const facts: TextFacts = Object.assign(namesOf(written, this.perFile), {
       answerOf: (filePath: WorkspacePath, id: string) => answers.get(`${filePath}\0${id}`),
       isUnknown: (filePath: WorkspacePath, id: string) => unknown.has(`${filePath}\0${id}`),
     });
@@ -283,7 +303,9 @@ export class TyResolver extends LspCheckerLink {
       }),
     );
     const imports = [...files].flatMap(([filePath, file]) =>
-      parameterImports(file, written.get(filePath) ?? '').map((site) => ({ ...site, filePath })),
+      this.perFile(filePath, () => parameterImports(file, written.get(filePath) ?? ''), []).map(
+        (site) => ({ ...site, filePath }),
+      ),
     );
     if (bases.length + imports.length === 0) return facts;
     // Every file first: ty drops the questions it is at when it is given another.
@@ -391,7 +413,11 @@ export class TyResolver extends LspCheckerLink {
     const file = this.ty.files?.get(filePath);
     if (this.look !== undefined) return shown;
     if (file === undefined) return shown;
-    const copies = withSupers(shown, file);
+    const asWritten = misread === undefined ? text : withoutModules(text, misread.modules);
+    const copies = this.perFile(filePath, () => withSupers(shown, file), {
+      asks: new Map<string, SuperAsk>(),
+      text: asWritten,
+    });
     this.supers.set(filePath, copies.asks);
     return copies.text;
   }

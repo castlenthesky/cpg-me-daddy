@@ -434,14 +434,55 @@ function writtenIn(text: string): ReadonlySet<string> {
   return written;
 }
 
-/** The names of `Names` that a text, or some texts, say. What is written is looked for when it is first asked. */
-export function namesIn(of: string | readonly string[]): Names {
-  const texts = [of].flat();
+/** The names of `Names` that a text says. */
+export const namesIn = (text: string): Names => ({
+  bounds: boundsIn(text),
+  get written() {
+    return writtenIn(text);
+  },
+});
+
+/** What `read` gives of a file; `instead` when it throws, and for that file from then on. */
+export type PerFile = <T>(filePath: WorkspacePath, read: () => T, instead: T) => T;
+
+/** `onThrow` hears of each file once. */
+export function perFileOf(onThrow: (filePath: WorkspacePath, error: unknown) => void): PerFile {
+  const failed = new Set<WorkspacePath>();
+  return (filePath, read, instead) => {
+    if (failed.has(filePath)) return instead;
+    try {
+      return read();
+    } catch (error) {
+      failed.add(filePath);
+      onThrow(filePath, error);
+      return instead;
+    }
+  };
+}
+
+const NAMES_BEHIND_DOTS = new RegExp(String.raw`(?<=\.[ \t]*)${NAME}`, 'gu');
+
+/**
+ * The names that the files say. Of a file that cannot be read, each name behind a dot may be given a value.
+ * What is written is looked for when it is first asked.
+ */
+export function namesOf(files: ReadonlyMap<WorkspacePath, string>, perFile: PerFile): Names {
+  const all = [...files].map(([filePath, text]) => ({
+    filePath,
+    text,
+    names: perFile(filePath, () => namesIn(text), undefined),
+  }));
   let written: ReadonlySet<string> | undefined;
   return {
-    bounds: new Set(texts.flatMap((text) => [...boundsIn(text)])),
+    bounds: new Set(all.flatMap(({ names }) => [...(names?.bounds ?? [])])),
     get written() {
-      return (written ??= new Set(texts.flatMap((text) => [...writtenIn(text)])));
+      return (written ??= new Set(
+        all.flatMap(({ filePath, names, text }) => [
+          ...(perFile(filePath, () => names?.written, undefined) ??
+            text.match(NAMES_BEHIND_DOTS) ??
+            []),
+        ]),
+      ));
     },
   };
 }
@@ -486,3 +527,10 @@ export function textsOf(files: PythonFiles, facts: TextFacts): Texts {
     },
   };
 }
+
+/** `texts`, with a file that a rule throws on as it is written. */
+export const safely = (texts: Texts, perFile: PerFile): Texts => ({
+  first: (filePath, text) => perFile(filePath, () => texts.first(filePath, text), text),
+  second: (filePath, text, cuts) =>
+    perFile(filePath, () => texts.second(filePath, text, cuts), text),
+});

@@ -82,8 +82,15 @@ function outside(code: string, [from, to]: Span, chars: string): number {
 
 /** The parts of `span` that commas outside brackets divide. */
 export function partsOf(code: string, [from, to]: Span): readonly Span[] {
-  const end = outside(code, [from, to], ',');
-  return end === to ? [[from, to]] : [[from, end], ...partsOf(code, [end + 1, to])];
+  const parts: Span[] = [];
+  let start = from;
+  let end = outside(code, [start, to], ',');
+  while (end < to) {
+    parts.push([start, end]);
+    start = end + 1;
+    end = outside(code, [start, to], ',');
+  }
+  return [...parts, [start, to]];
 }
 
 interface Decorator {
