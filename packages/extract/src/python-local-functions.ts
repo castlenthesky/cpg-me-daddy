@@ -58,6 +58,24 @@ export const scopeDeciding =
     return moduleScope;
   };
 
+type RegionBinding = ReturnType<typeof collectScopeBindings>['bindings'][number];
+
+interface ScopeNames {
+  readonly bindings: ReadonlyMap<string, readonly RegionBinding[]>;
+  readonly parameters: ReadonlySet<string>;
+}
+
+/** The bindings of a region under their names. */
+function byNameOf(region: SyntaxNode | null): ReadonlyMap<string, readonly RegionBinding[]> {
+  const byName = new Map<string, RegionBinding[]>();
+  for (const binding of collectScopeBindings(region).bindings) {
+    const known = byName.get(binding.name);
+    if (known === undefined) byName.set(binding.name, [binding]);
+    else known.push(binding);
+  }
+  return byName;
+}
+
 /** Every walrus of the tree under its name. */
 function walrusesOf(root: SyntaxNode): ReadonlyMap<string, readonly SyntaxNode[]> {
   const found = new Map<string, SyntaxNode[]>();
@@ -200,7 +218,7 @@ export function pythonLocalFunctionsOf(
   const { moduleScope, chainOf, scanWrites, nonlocalWrites } = scopeModel(root, scopeReaders);
   const globalWrites = scanWrites(); // fills nonlocalWrites too
   const walruses = walrusesOf(root);
-  const moduleBindings = collectScopeBindings(root).bindings;
+  const moduleBindings = byNameOf(root);
 
   const deciding = scopeDeciding(moduleScope);
 
@@ -209,7 +227,7 @@ export function pythonLocalFunctionsOf(
     const [head] = decorator.parts ?? [];
     const decorated = definition.at(-1);
     if (head === undefined || decorated === undefined) return false;
-    const bound = moduleBindings.filter((b) => b.name === head);
+    const bound = moduleBindings.get(head) ?? [];
     return (
       deciding(chainOf(decorated), head) === moduleScope &&
       !spellingRefuses(head, definition) &&
@@ -220,16 +238,30 @@ export function pythonLocalFunctionsOf(
     );
   };
 
+  /** What a def's own region and its parameters bind, read once for all the names asked of it. */
+  const scopeNames = new Map<Scope, ScopeNames>();
+  const namesIn = (scope: Scope): ScopeNames => {
+    let names = scopeNames.get(scope);
+    if (names === undefined) {
+      names = {
+        bindings: byNameOf(scope.node.childForFieldName('body')),
+        parameters: new Set(parameterNames(scope.node.childForFieldName('parameters'))),
+      };
+      scopeNames.set(scope, names);
+    }
+    return names;
+  };
+
   /** ONE DEF, METHOD and DECORATORS: what `name` is in the scope that decides it. */
   const readLocal = (scope: Scope, name: string): LocalDef | undefined => {
     if (scope.kind !== 'function') return undefined;
     const { node } = scope;
-    const body = collectScopeBindings(node.childForFieldName('body')).bindings;
-    const bound = body.filter((b) => b.name === name);
+    const { bindings, parameters } = namesIn(scope);
+    const bound = bindings.get(name) ?? [];
     const [only, ...others] = bound.filter((b) => !b.imported);
     const imports = bound.filter((b) => b.imported);
     if (only === undefined || others.length > 0) return undefined;
-    if (parameterNames(node.childForFieldName('parameters')).includes(name)) return undefined;
+    if (parameters.has(name)) return undefined;
     if (nonlocalWrites.get(scope)?.has(name) === true) return undefined;
     if (walruses.get(name)?.some((walrus) => within(node, walrus)) === true) return undefined;
     const { row, column } = only.node.startPosition;

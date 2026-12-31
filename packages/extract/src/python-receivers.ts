@@ -7,7 +7,7 @@ import { nodesAt, scopeDeciding } from './python-local-functions';
 import {
   collectScopeBindings,
   dottedBase,
-  importBindingOf,
+  importBindingsOf,
   scopeReaders,
   TARGET_CONTAINERS,
   typeParameterNames,
@@ -398,7 +398,9 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     const lists = new Map<string, Binding[]>();
     for (const { name, node, foreign = false, fallback = false } of all) {
       const binding = { node, form: forms.get(node.startIndex), foreign, fallback };
-      lists.set(name, [...(lists.get(name) ?? []), binding]);
+      const known = lists.get(name);
+      if (known === undefined) lists.set(name, [binding]);
+      else known.push(binding);
     }
     byName = lists;
     memo.set(scope, byName);
@@ -422,6 +424,14 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     )
       return all;
     return reachingOf(root, scope.node, all, path, token.startIndex);
+  };
+
+  /** The binding of `name` that an import statement makes: each statement is read once. */
+  const importsMade = new Map<SyntaxNode, ReturnType<typeof importBindingsOf>>();
+  const importBindingOf = (statement: SyntaxNode, name: string) => {
+    const made = importsMade.get(statement) ?? importBindingsOf(statement);
+    importsMade.set(statement, made);
+    return made.get(name);
   };
 
   /** `type`, its name written at `at`, as a reader at the file's module level can look it up. */
@@ -580,12 +590,17 @@ export function pythonReceiversOf(root: SyntaxNode, refSites: readonly RefSite[]
     return readable(pythonReceiver) ? { ...site, pythonReceiver } : site;
   });
 
+  const written = new Map<string, { attribute: string; objects: readonly SyntaxNode[] }[]>();
+  for (const [key, objects] of attributeWrites) {
+    const [x = '', attribute = ''] = key.split('.');
+    const known = written.get(x) ?? [];
+    known.push({ attribute, objects });
+    written.set(x, known);
+  }
   const writesOf = (name: string): string[] =>
-    [...attributeWrites].flatMap(([key, objects]) => {
-      const [x, attribute = ''] = key.split('.');
-      if (x !== name) return [];
-      return objects.some((o) => deciding(chainOf(o), name) === moduleScope) ? [attribute] : [];
-    });
+    (written.get(name) ?? []).flatMap(({ attribute, objects }) =>
+      objects.some((o) => deciding(chainOf(o), name) === moduleScope) ? [attribute] : [],
+    );
   const variables: PythonVariable[] = [];
   for (const [name, all] of bindingsIn(moduleScope)) {
     steps = 0;
