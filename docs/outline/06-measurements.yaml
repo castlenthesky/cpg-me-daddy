@@ -214,6 +214,12 @@ resolution:
     cost: "cpg verify, median of 3; memory is the peak RSS of the whole process tree. Before decision 544 (master 27f61ad0): fill 4.0 s and 825 MB on private-ts, 10.6 s and 1,378 MB on cpg. After it (85538d4d), off -> fill: private-ts with dependencies 1.8 -> 2.7 s, 268 -> 814 MB; cpg 6.0 -> 7.5 s, 540 -> 1,359 MB. The memory is TypeScript's own: its program holds @types/node, the lib files and every package's types. Index passes only"
     corrects: "the first version of this entry (2026-12-21) gave the largest single process as the memory (cpg 1.02 GB, private-ts 334 MB), measured private-ts without its dependencies, and said most unresolved receivers are parameters and locals with nothing to link to. The receiver's NAME is one; the method it calls has a declaration, outside the workspace. The second version said 68 of private-ts's unresolved calls go to the workspace: its script missed the awaited calls"
     boundary: "two workspaces, one machine"
+  M-RESOLVE-ty:
+    value: "resolve.python.checker fill (loop 15 decisions 676 to 703), ty 1.5.0, agent-framework (1,069 files), against basedpyright filling on the same base. Calls to a function or class: 6,218 only ty links, 244 only basedpyright links, 39,142 the same. INHERITS_FROM 200 only ty; USES_TYPE 2,738 only ty, 52 only basedpyright"
+    losses: "of the 244 calls, 120 name the enclosing call's target, which is wrong; 124 are right and ty lacks them: 68 through a module beside the script or above it, 56 others, most of them attributes of a class ty has no type for"
+    hidden_imports: "links refused because an import is hidden from ty, default index: langchain 0 of 2,178, agent-framework 6 of 16,751, pydantic-ai 0 of 11,541; with tests/ indexed: langchain 3 of 7,015, agent-framework 268 of 79,173. 20 of the 268 drawn at random and read: all were right links"
+    cost: "agent-framework, one run each: dump 50.0 s against 213.6 s with basedpyright; ty is asked for 7.1 s of it and peaks at 0.42 GB (basedpyright 2.77 GB). Opening the 8 files with a hidden import first takes 14 ms and no memory that shows"
+    boundary: "one project for the comparison, one machine; tests/ is outside the default index"
 
 legibility:
   M-LEGIBILITY-noise:
