@@ -672,6 +672,8 @@ describe('cpg.rescan (decision 79)', () => {
     // <reason>`), so the crawl is still seen saying nothing new; the crawl changes no configuration.
     writeFileSync(join(root, 'w.js'), 'w\n');
     writeFileSync(join(root, 'tsconfig.json'), '{');
+    vi.stubEnv('CPG_TY', '/nowhere/ty');
+    onTestFinished(() => vi.unstubAllEnvs());
     const { seen, run, panel } = await opened();
     // Post-implementation: the first graph brings the index's own warning; the crawl adds none.
     const said = [...seen.warnings];
@@ -695,7 +697,10 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    expect(said).toEqual(['CPG: ts config: tsconfig.json: not valid JSON']);
+    // Loop 15 decision 696: b.py is Python, and the ty named is not there.
+    expect(said).toEqual([
+      'CPG: ts config: tsconfig.json: not valid JSON; ty unavailable: CPG_TY is /nowhere/ty, which is not a file; Python resolves with python-path. Install it with `uv tool install ty==1.5.0`, or set CPG_TY to its path',
+    ]);
     expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
 
@@ -781,6 +786,33 @@ describe('cpg.openGraph', () => {
     const { seen, run } = activate(null);
     await run('cpg.openGraph');
     expect([seen.errors, seen.panels]).toEqual([['CPG: open a folder first'], []]);
+  });
+});
+
+// Loop 15 decision 753 (the controller's C1): the refusal is a message on the screen, not only a line of the log.
+describe('a cpg.config.yaml that names basedpyright', () => {
+  it('one error message says what to write instead, with the log a click away; the log has it too', async () => {
+    writeFileSync(
+      join(root, 'cpg.config.yaml'),
+      'version: 1\nresolve: { python: { basedpyright: auto } }\n',
+    );
+    const { seen, run } = activate();
+    const opening = run('cpg.openGraph');
+    await until(() => seen.errors.length > 0);
+    expect(seen.errors).toHaveLength(1);
+    const [said] = seen.errors;
+    expect(said.startsWith('CPG: cannot read the configuration: ')).toBe(true);
+    for (const part of [
+      `${join(root, 'cpg.config.yaml')}: resolve.python.basedpyright: `,
+      'ty replaced basedpyright',
+      'resolve.python.checker: fill',
+      'resolve.python.checker: off',
+      'nothing has to be installed',
+    ])
+      expect(said).toContain(part);
+    expect(seen.errorButtons).toEqual([['Show Log']]);
+    expect(lines(seen, 'error').map(([, message]) => message)).toEqual([said]);
+    void opening;
   });
 });
 
@@ -1599,11 +1631,12 @@ registerHooks({
     };
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     onTestFinished(() => vi.unstubAllEnvs());
-    const config = 'version: 1\nresolve: { python: { checker: fill } }\n';
-    writeFileSync(join(root, 'cpg.config.yaml'), config);
     const { seen, run, panel } = await opened();
     const logged = () => lines(seen, 'info').filter(([, line]) => line.includes('downloading ty'));
     expect([asked, logged().length]).toEqual([['CONNECT github.com:443 HTTP/1.1'], 1]);
+    // The user is shown it, once, and not only the log.
+    const shown = seen.warnings.filter((message) => message.includes('ty unavailable'));
+    expect(shown).toEqual([expect.stringMatching(/github\.com.*Python resolves with python-path/)]);
     await made[0].worker.terminate();
     await until(() => seen.errors.length > 0);
     await run('cpg.openGraph');

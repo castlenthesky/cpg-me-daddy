@@ -40,6 +40,9 @@ async function workspace(files: Readonly<Record<string, string>>): Promise<strin
   const root = await mkdtemp(join(tmpdir(), 'cpg-py-validity-bin-'));
   dirs.push(root);
   await mkdir(join(root, '.git'));
+  // These cases are about CPython alone: without ty no warning is ty's.
+  const noTy = 'version: 1\nresolve: { python: { checker: off } }\n';
+  await writeFile(join(root, 'cpg.config.yaml'), noTy);
   for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
   return root;
 }

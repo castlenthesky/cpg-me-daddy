@@ -113,6 +113,7 @@ function main() {
   }
 
   for (const key of ENV_KEYS) delete process.env[key];
+  process.env.CPG_TY_DOWNLOAD = 'off'; // the ladder has Python files, and no gate downloads ty
   process.argv = [process.execPath, BIN, 'index', '--dry-run', FIXTURE];
 
   const req = createRequire(import.meta.url);

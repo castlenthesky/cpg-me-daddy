@@ -11,14 +11,7 @@ import type { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import {
-  bundledBasedpyright,
-  createEngine,
-  isFileSync,
-  locateBasedpyright,
-  resolveConfig,
-  toCpgConfigInput,
-} from '@cpg/engine';
+import { createEngine, resolveConfig, toCpgConfigInput } from '@cpg/engine';
 import { CPG_SCHEMA, type GraphPayload } from '@cpg/model';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -58,13 +51,17 @@ async function manifest(): Promise<{ bin: string; version: string }> {
   return { bin: join(APP, bin), version };
 }
 
-/** The caller's environment less anything CPG_ (the server reads none; a stray one proves nothing). */
+/** The caller's environment less anything CPG_ (a stray one proves nothing), and no ty: not the machine's either. */
 function cleanEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = { CPG_TY: '/nowhere/ty' };
   for (const [k, v] of Object.entries(process.env))
     if (v !== undefined && !k.startsWith('CPG_')) env[k] = v;
   return env;
 }
+
+/** The real ty: CI has it (loop 15 decision 677, D7) and fails here without it; a laptop may skip. */
+const TY = process.env['CPG_TY'] ?? '';
+const NO_TY = TY === '' && process.env['CI'] === undefined;
 
 /** A temp workspace under its own `.git`: a fixture's `ws/` copied in, else `files`. */
 async function workspace(
@@ -424,6 +421,47 @@ describe('cpg-mcp: the stdio gate lines', () => {
   );
 });
 
+// Loop 15 decision 753 (the controller's C1): a server that died on an old configuration file would show the client
+// an empty error. It answers initialize, and each tool says what to write instead.
+describe('cpg-mcp: a configuration file that names basedpyright', () => {
+  it(
+    'answers initialize and lists its tools; graph_status, wait_for_ready and a query say the text, and so does stderr',
+    async () => {
+      const ws = await workspace({
+        'cpg.config.yaml': 'version: 1\nresolve: { python: { basedpyright: fill } }\n',
+        'a.py': 'def f():\n    pass\n',
+      });
+      const srv = await raw(['--workspace', ws]);
+      await initialize(srv);
+      srv.send({ id: 2, method: 'tools/list' });
+      expect((await srv.response(2))['error']).toBeUndefined();
+      // The wait ends on the error, long before its own limit: every later call is asked after it.
+      const calls = [
+        ['wait_for_ready', { timeout_ms: 30_000 }],
+        ['graph_status', {}],
+        ['find_symbol', { query: 'f' }],
+      ] as const;
+      for (const [at, [name, args]] of calls.entries()) {
+        srv.send({ id: 10 + at, method: 'tools/call', params: { name, arguments: args } });
+        // oxlint-disable-next-line no-await-in-loop -- one call after the other
+        const said = envelopeIn(await srv.response(10 + at));
+        expect([name, said['status']]).toEqual([name, 'error']);
+        for (const part of [
+          `${join(ws, 'cpg.config.yaml')}: resolve.python.basedpyright: `,
+          'ty replaced basedpyright',
+          'resolve.python.checker: fill',
+          'resolve.python.checker: off',
+        ])
+          expect(`${name}: ${JSON.stringify(said)}`).toContain(part);
+      }
+      expect(srv.err()).toContain('cpg-mcp: error: ');
+      expect(srv.err()).toContain('ty replaced basedpyright');
+      expect((await srv.eof()).code).toBe(0);
+    },
+    SPAWNED_MS,
+  );
+});
+
 describe('cpg-mcp: both protocol eras (AM-6)', () => {
   it.each([
     ['legacy (2025, initialize)', 'legacy' as const, 'legacy'],
@@ -464,16 +502,16 @@ describe('cpg-mcp: both protocol eras (AM-6)', () => {
 });
 
 /**
- * The engine's own graph of a workspace (memory store, the config defaults, and cpg-mcp's lookup
- * for basedpyright, which is on by default since 2026-12-22): the oracle.
+ * The engine's own graph of a workspace (memory store, the config defaults): the oracle. `ty`: the program that
+ * fills it, as CPG_TY names it to the server; without one python-path answers alone in both.
  */
-async function enginePayload(root: string): Promise<GraphPayload> {
+async function enginePayload(root: string, ty?: string): Promise<GraphPayload> {
   const config = toCpgConfigInput(
     resolveConfig([{ layer: 'flag', source: '--workspace', values: { root } }]),
   );
   const engine = createEngine(
     { version: '0', consumers: { inspect: false, vscode: false, store: 'memory' } },
-    { locateChecker: () => locateBasedpyright(cleanEnv(), isFileSync, bundledBasedpyright()) },
+    ty === undefined ? {} : { locateTy: async () => ({ kind: 'found', command: ty }) },
   );
   const target = { host: config.store.host, port: config.store.port, graph: config.store.graph };
   const session = await engine.connect(target, { readOnly: false });
@@ -1059,12 +1097,12 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
     SPAWNED_MS,
   );
 
-  it(
-    "answers the get_all_items calls by their receivers' declared types (basedpyright, on by default)",
+  it.skipIf(NO_TY)(
+    "answers the get_all_items calls by their receivers' declared types (ty, on by default; skipped when CPG_TY is not set)",
     async () => {
       const ws = await workspace({}, 'python-layered');
-      const payload = await enginePayload(ws);
-      const client = await sdk(['--workspace', ws], 'legacy');
+      const payload = await enginePayload(ws, TY);
+      const client = await sdk(['--workspace', ws], 'legacy', { CPG_TY: TY });
       await readyStatus(client);
       const id = 'file:src/services/item_service.py:METHOD:ItemService.get_all_items';
       const fqn = payload.nodes.find((n) => n.id === symbolIn(payload, id))?.data?.['fqn'];
@@ -1072,8 +1110,8 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
       const env = await call(client, 'callers_of', { target: fqn });
       // The source: routes.py 49-56 keeps `item_service: ItemService` as self.service, so line 66's
       // self.service.get_all_items() calls ItemService's. item_service.py 23-30 keeps `database:
-      // Database` as self.db, so lines 123 and 197 call Database's, not this one (owner decision
-      // 2026-12-22: python-path left all three receiver-unknown; basedpyright fills them).
+      // Database` as self.db, so lines 123 and 197 call Database's, not this one (python-path leaves all
+      // three receiver-unknown; ty fills them, loop 15 decision 696).
       expect(resultIn(env)).toMatchObject({ total: 1, attributed: 1, target: { id } });
       expect(
         rowsIn(env).map((r) => [r['file'], lineOf(r), r['receiver_text'], r['attributed']]),
@@ -1091,12 +1129,12 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
     SPAWNED_MS,
   );
 
-  it(
-    'lists every call of python-layered main across pages, each with the engine’s answer',
+  it.skipIf(NO_TY)(
+    'lists every call of python-layered main across pages, each with the engine’s answer (skipped when CPG_TY is not set)',
     async () => {
       const ws = await workspace({}, 'python-layered');
-      const payload = await enginePayload(ws);
-      const client = await sdk(['--workspace', ws], 'legacy');
+      const payload = await enginePayload(ws, TY);
+      const client = await sdk(['--workspace', ws], 'legacy', { CPG_TY: TY });
       await readyStatus(client);
       const main = 'file:src/main.py:METHOD:main';
       const rows: Record<string, unknown>[] = [];
@@ -1147,7 +1185,7 @@ describe('cpg-mcp: callers_of and callees_of against the engine (I-11, I-22, I-2
         new Set(['resolved', 'external']),
       );
       // Database.initialize_schema calls three methods of sqlite3 objects: the standard library,
-      // external with no callee in the graph (basedpyright lands in typeshed's stdlib; 2026-12-22).
+      // external with no callee in the graph (ty lands in its own typeshed's stdlib).
       const schema = await call(client, 'callees_of', {
         target: 'file:src/database/db.py:METHOD:Database.initialize_schema',
       });

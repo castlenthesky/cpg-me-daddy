@@ -9,7 +9,6 @@ import { DEFAULT_EXCLUDES } from '../walker/defaults';
 import {
   CONSUMER_STORE,
   ConfigError,
-  CHECKER_SWITCH,
   FILL_SWITCH,
   GLOB_LIST,
   NON_EMPTY_STRING,
@@ -24,6 +23,10 @@ import {
 } from './resolve';
 
 export const CONFIG_FILE_NAME = 'cpg.config.yaml';
+
+/** What a file from before loop 15 decision 696 is told: read as nothing, its `off` would bring ty. */
+const TY_REPLACED =
+  'ty replaced basedpyright as the Python checker. Remove this key; for ty (the default) write `resolve.python.checker: fill`, for no checker `resolve.python.checker: off`; nothing has to be installed';
 
 // `analyze` (decision 157b): snake_case thresholds, every object strict, every key optional. hub's
 // `top` and `min_count`, centrality's `top` (G1a) and community's `top` (G1b) and `foundation`
@@ -130,7 +133,7 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
       python: z
         .strictObject({
           source_roots: SOURCE_ROOTS.exactOptional(),
-          basedpyright: CHECKER_SWITCH.exactOptional(),
+          basedpyright: z.never({ error: TY_REPLACED }).exactOptional(),
           checker: FILL_SWITCH.exactOptional(),
         })
         .exactOptional(),
@@ -257,7 +260,6 @@ export function configFileLayer(
     'resolve.checker.perFileMs': resolve?.checker?.per_file_ms,
     'resolve.checker.perSiteMs': resolve?.checker?.per_site_ms,
     'resolve.python.sourceRoots': resolve?.python?.source_roots,
-    'resolve.python.basedpyright': resolve?.python?.basedpyright,
     'resolve.python.checker': resolve?.python?.checker,
     'resolve.typescript.checker': resolve?.typescript?.checker,
     'python.requiresPython': doc.python?.requires_python,

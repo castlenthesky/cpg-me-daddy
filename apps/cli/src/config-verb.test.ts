@@ -55,8 +55,6 @@ const KEYS = [
   'resolve.checker.perFileMs',
   'resolve.checker.perSiteMs',
   'resolve.python.sourceRoots',
-  // Sprint 91a (controller decision 301): the checker switch.
-  'resolve.python.basedpyright',
   // Loop 15 decision 676: ty's switch.
   'resolve.python.checker',
   // U9.1.3 (controller decision 542): the TypeScript checker switch.
@@ -228,8 +226,8 @@ const plainDefaults = (root: string) => ({
     perFileMs: 900,
     perSiteMs: 250,
     checker: { perFileMs: 600000, perSiteMs: 30000 },
-    // Owner decision 2026-12-22: basedpyright fills by default.
-    python: { sourceRoots: 'auto', basedpyright: 'fill', checker: 'off' },
+    // Loop 15 decision 696: ty fills by default.
+    python: { sourceRoots: 'auto', checker: 'fill' },
     typescript: { checker: 'off' },
   },
   // BMO-160 1a R1: auto, each file's range from its governing pyproject.toml.
@@ -687,8 +685,8 @@ describe('cpg config --format=text', () => {
     expect(r.stdout).toContain('consumers.vscode false default built-in');
     // Controller decision 131.
     expect(r.stdout).toContain('resolve.python.sourceRoots "auto" default built-in');
-    // Owner decision 2026-12-22: fill by default (sprint 91a's decision 301 had it off).
-    expect(r.stdout).toContain('resolve.python.basedpyright "fill" default built-in');
+    // Loop 15 decision 696: ty fills by default.
+    expect(r.stdout).toContain('resolve.python.checker "fill" default built-in');
     expect(r.stdout).toContain('resolve.checker.perFileMs 600000 default built-in');
     // BMO-160 1a R1: the range override is auto unless a layer sets a specifier.
     expect(r.stdout).toContain('python.requiresPython "auto" default built-in');

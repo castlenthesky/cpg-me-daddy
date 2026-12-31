@@ -7,7 +7,7 @@
  *
  * Measured at checkpoint S1 (reports/PV1-checkpoint.md): tree-sitter reads 122 of 150 planted forms
  * CPython rejects with no damage, 63 of them caught only by compile() (ast.parse accepts them);
- * basedpyright is silent on 41 of the 150, so it is not used.
+ * A type checker was silent on 41 of the 150, so none is used.
  */
 import type { ExtractedFile } from '@cpg/extract';
 import { isRecord } from '@cpg/model';

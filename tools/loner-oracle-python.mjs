@@ -1,9 +1,10 @@
 // The loner oracle's Python half (owner request 2026-12-22: basedpyright, never a name match, is the
-// ground truth for Python). tools/loner-oracle.mjs hands it the Python loners; it asks basedpyright, the
-// type checker cpg resolves Python with, for every reference to each one and judges the loner from them.
+// ground truth for Python). tools/loner-oracle.mjs hands it the Python loners; it asks basedpyright, a type
+// checker cpg does not use (loop 15 decision 729: an outside judge), for every reference to each one and
+// judges the loner from them.
 //
-// One basedpyright-langserver over stdio (`<repo>/node_modules/.bin/basedpyright-langserver`, or
-// CPG_BASEDPYRIGHT), rooted at the workspace. For each loner, in order: the loner's file is opened
+// One basedpyright-langserver over stdio (CPG_BASEDPYRIGHT, else the one on PATH: `uv tool install
+// basedpyright==1.40.2`), rooted at the workspace. For each loner, in order: the loner's file is opened
 // (didOpen, its text from disk), then `textDocument/references` at its name position (name_range start,
 // else range start) with includeDeclaration false. A request that does not settle within REQUEST_MS is
 // `timeout`. A request answered `[]` or timed out is asked once more after every other loner,
@@ -26,7 +27,7 @@
 // called, used, dunder and decorated are live code the graph has no edge for; test-only and
 // unreferenced are what a dead-code rule would report.
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -77,13 +78,30 @@ export function pythonVerdict(name, refs, lines, defRow) {
   return 'unreferenced';
 }
 
-/** The basedpyright-langserver argv: CPG_BASEDPYRIGHT, else the repo's own. */
-export function serverCommand(repo) {
-  const override = process.env['CPG_BASEDPYRIGHT'];
-  if (override) return override;
-  const own = join(repo, 'node_modules', '.bin', 'basedpyright-langserver');
-  if (!existsSync(own)) throw new Error(`no basedpyright-langserver at ${own}; run bun install`);
-  return own;
+const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+
+/**
+ * The path of basedpyright-langserver, as the resolver harness finds its oracle (decision 141): with
+ * `env.CPG_BASEDPYRIGHT` set, that file or nothing; else the first on `env.PATH`, empty entries skipped.
+ */
+export function findBasedpyright(env) {
+  const named = env.CPG_BASEDPYRIGHT ?? '';
+  if (named !== '') return isFile(named) ? named : undefined;
+  return (env.PATH ?? '')
+    .split(':')
+    .filter((dir) => dir !== '')
+    .map((dir) => join(dir, 'basedpyright-langserver'))
+    .find(isFile);
+}
+
+/** `findBasedpyright`, or an error that says how to get it. */
+export function serverCommand(env = process.env) {
+  const command = findBasedpyright(env);
+  if (command === undefined)
+    throw new Error(
+      'no basedpyright-langserver: install it with `uv tool install basedpyright==1.40.2`, or set CPG_BASEDPYRIGHT to its path',
+    );
+  return command;
 }
 
 /** A minimal LSP client: Content-Length framing, requests by id, every notification ignored. */
@@ -147,8 +165,8 @@ export function lspClient(command, root) {
  * One verdict per Python loner, by id. `loners` are graph nodes with `data.file`, `data.range` and,
  * when they have one, `data.name_range` (rows 1-based there). `onProgress(done, total)` is optional.
  */
-export async function pythonVerdicts(repo, root, loners, onProgress) {
-  const client = lspClient(serverCommand(repo), root);
+export async function pythonVerdicts(root, loners, onProgress) {
+  const client = lspClient(serverCommand(), root);
   const rootUri = pathToFileURL(root).href;
   const init = await client.request('initialize', {
     processId: process.pid,

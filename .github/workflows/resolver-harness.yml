@@ -6,9 +6,10 @@ name: Resolver harness
 # measure) fails the job. It never runs on a push or a pull request: `bun run check` stays the
 # merge gate, and this job needs a language server a laptop may not have.
 #
-# The oracle is basedpyright 1.40.2 from PyPI, installed with uv (decision 141). `bun run` puts
-# node_modules/.bin first on PATH, where the npm devDependency's copy lives, so CPG_BASEDPYRIGHT
-# names uv's binary. report.json records the binary and its `--version` (decision 154).
+# The oracle is basedpyright 1.40.2 from PyPI, installed with uv (decision 141) and named by
+# CPG_BASEDPYRIGHT: cpg does not depend on it (loop 15 decision 729), it judges from outside.
+# report.json records the binary and its `--version` (decision 154). tools/loner-oracle-python.test.mjs,
+# whose one case asks the same judge, is skipped where there is none; here it runs.
 
 on:
   schedule:
@@ -44,6 +45,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: uv tool install basedpyright==1.40.2
       - run: echo "CPG_BASEDPYRIGHT=$(uv tool dir --bin)/basedpyright-langserver" >> "$GITHUB_ENV"
+      - run: bun run vitest run tools/loner-oracle-python.test.mjs
       # The Rust napi addon the engine parses with, as in ci.yml; `harness:resolve` builds it (sprint 14X).
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-12-01
         with:

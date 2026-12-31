@@ -271,21 +271,6 @@ describe('parseConfigFile', () => {
     });
   });
 
-  // Sprint 91a (controller decision 301): the file key is resolve.python.basedpyright.
-  it.each([['off'], ['auto'], ['fill']])(
-    'resolve.python.basedpyright %s maps to the same key',
-    (value) => {
-      const doc = parseConfigFile(
-        `version: 1\nresolve: { python: { basedpyright: ${value} } }\n`,
-        SRC,
-      );
-      const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
-      expect(layer.values['resolve.python.basedpyright']).toBe(value);
-      const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
-      expect(r.resolve.python.basedpyright).toEqual({ value, layer: 'file', source: SRC });
-    },
-  );
-
   // Loop 15 decision 676: the file key is resolve.python.checker.
   it.each([['off'], ['fill']])('resolve.python.checker %s maps to the same key', (value) => {
     const doc = parseConfigFile(`version: 1\nresolve: { python: { checker: ${value} } }\n`, SRC);
@@ -293,12 +278,46 @@ describe('parseConfigFile', () => {
     expect(layer.values['resolve.python.checker']).toBe(value);
   });
 
-  it('resolve.python.basedpyright is fill when the file does not set it (owner decision 2026-12-22)', () => {
+  it('a file that does not set it: ty fills (loop 15 decision 696)', () => {
     const doc = parseConfigFile('version: 1\nresolve: { python: { source_roots: auto } }\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
-    expect(layer.values['resolve.python.basedpyright']).toBeUndefined();
+    expect(layer.values['resolve.python.checker']).toBeUndefined();
     const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
-    expect(r.resolve.python.basedpyright.value).toBe('fill');
+    expect(r.resolve.python.checker).toEqual({
+      value: 'fill',
+      layer: 'default',
+      source: 'built-in',
+    });
+  });
+
+  // Loop 15 decisions 696 and 753: basedpyright is gone from cpg. A file that names it is refused, whatever
+  // it says: read as nothing, `off` would bring ty and its download, which nobody asked for. The text says
+  // what took its place and the two things to write instead, and that there is nothing to install.
+  it.each([
+    ['off'],
+    ['auto'],
+    ['fill'],
+    ['on'],
+    ['true'],
+    ['null'],
+    ['""'],
+    ['{ path: /x }'],
+    ['fill, checker: fill'],
+    ['off, checker: off'],
+  ])('resolve.python.basedpyright: %s is refused by name', (value) => {
+    const text = `version: 1\nresolve: { python: { basedpyright: ${value} } }\n`;
+    const e = configError(() => parseConfigFile(text, SRC));
+    expect([e.key, e.layer, e.source]).toEqual(['resolve.python.basedpyright', 'file', SRC]);
+    expect(e.message.startsWith(`${SRC}: resolve.python.basedpyright: `)).toBe(true);
+    for (const part of [
+      'ty replaced basedpyright',
+      'resolve.python.checker: fill',
+      'resolve.python.checker: off',
+      'nothing has to be installed',
+    ])
+      expect(e.message).toContain(part);
+    // One sentence of cpg's own: none of zod's about the value beside it.
+    expect(e.message).not.toMatch(/invalid|expected|unrecognized/i);
   });
 
   it("resolve.checker.per_file_ms and per_site_ms are the checkers' budget (2026-12-22)", () => {
@@ -689,16 +708,11 @@ describe('parseConfigFile', () => {
       'resolve.python.source_roots.0',
     ],
     ['a zero per_file_ms', 'version: 1\nresolve: { per_file_ms: 0 }\n', 'resolve.per_file_ms'],
-    // Sprint 91a (decision 301): off or auto only; BMO-161 (decision 323) adds fill.
+    // Loop 15 decision 676: off or fill, no auto.
     [
       'a Python checker switch that is neither off nor fill',
       'version: 1\nresolve: { python: { checker: auto } }\n',
       'resolve.python.checker',
-    ],
-    [
-      'a basedpyright switch that is neither off, auto nor fill',
-      'version: 1\nresolve: { python: { basedpyright: on } }\n',
-      'resolve.python.basedpyright',
     ],
     [
       'a fractional per_site_ms',

@@ -23,10 +23,8 @@ import {
 import {
   CHECKER_PER_FILE_MS,
   CHECKER_PER_SITE_MS,
-  createBasedpyright,
   createTsChecker,
   createTy,
-  hostDoesNotLook,
   hostDoesNotLookForTy,
   hostDoesNotLookForTypescript,
   nodeProcessHost,
@@ -69,7 +67,7 @@ import {
   type OpenFalkor,
 } from './falkor-session';
 import { atReadRevisions, readConfiguration } from './index-run/configuration';
-import { startIndex, type IndexDeps, type TsPass } from './index-run/context';
+import { startIndex, type IndexContext, type IndexDeps, type TsPass } from './index-run/context';
 import { judgeFiles } from './index-run/judge';
 import { finishedRun, interruptedRun } from './index-run/report';
 import { resolveFiles } from './index-run/resolve';
@@ -164,22 +162,10 @@ export interface EngineDeps {
    */
   readonly createResolvers?: (options: ResolverOptions) => readonly Resolver[];
   /**
-   * The host the basedpyright checker is spawned through (sprint 91a, decision 301). Default:
+   * The host the checkers are spawned through (sprint 91a, decision 301). Default:
    * `nodeProcessHost()`.
    */
   readonly processHost?: ProcessHost;
-  /**
-   * Where the checker's server is, asked once per index pass while resolve.python.basedpyright is
-   * auto. The engine reads no environment: the composition root passes decision 141 over its own
-   * (`locateBasedpyright` over its environment, `isFileSync`). Default: unavailable, `this host does
-   * not look for basedpyright-langserver`.
-   */
-  readonly locateChecker?: () => CheckerLocation;
-  /**
-   * Builds the checker link for one index pass. Default: `createBasedpyright` (BasedpyrightResolver
-   * on `[command, '--stdio']`).
-   */
-  readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
    * Loop 15 decision 677: where ty is, asked once per index pass while resolve.python.checker is fill
    * and the pass extracted a Python file. The hosts pass one `tyFinder` over their environment, which
@@ -400,8 +386,6 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
   const createLinks = deps.createResolvers ?? defaultResolvers;
   const processHost = deps.processHost ?? nodeProcessHost();
-  const locateChecker = deps.locateChecker ?? hostDoesNotLook;
-  const createChecker = deps.createChecker ?? createBasedpyright;
   const locateTyOf = deps.locateTy ?? hostDoesNotLookForTy;
   const createTyOf = deps.createTy ?? createTy;
   // The checker as the last index pass found it, and the Python files a watch's per-save pass
@@ -514,8 +498,6 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     createValidator,
     createLinks,
     processHost,
-    locateChecker,
-    createChecker,
     locateTy: locateTyOf,
     createTy: createTyOf,
     resetCheckers: () => {
@@ -550,7 +532,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * resolve.typescript.checker is fill: its link, already warming on the root, so TypeScript loads
    * its projects while the run walks and extracts; or why there is none.
    */
-  function startTsChecker({ root, resolve }: IndexRequest['config']): TsPass | undefined {
+  function startTsChecker({ req, warnings }: IndexContext): TsPass | undefined {
+    const { root, resolve } = req.config;
     if (resolve?.typescript?.checker !== 'fill') return undefined;
     const location = locateTs(root);
     if (location.kind === 'unavailable') return location;
@@ -564,6 +547,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       },
       // The TypeScript checker only ever fills (decision 542).
       outsideExternal: true,
+      onWarning: (message) => warnings.push(message),
     });
     link.warm?.(root);
     return { kind: 'started', link };
@@ -575,9 +559,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     onProgress: (progress: IndexProgress) => void,
     signal: AbortSignal,
   ): Promise<IndexRun> {
-    const ts = startTsChecker(req.config);
+    if (req.resumeFrom !== null) {
+      throw new Error('SEAT: resumeFrom: v1 index is not resumable; pass null');
+    }
+    const ctx = startIndex(req, onProgress, signal);
+    const ts = startTsChecker(ctx);
     try {
-      return await runIndexWith(req, onProgress, signal, ts);
+      return await runIndexWith(ctx, ts);
     } finally {
       if (ts?.kind === 'started') await ts.link.close();
     }
@@ -658,16 +646,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    *   `unreadable, so nothing stored at or under them was removed: <path> (<reason>), ...`, one item per
    *   entry of `report.unreadable`, in its order, joined by `, `.
    */
-  async function runIndexWith(
-    req: IndexRequest,
-    onProgress: (progress: IndexProgress) => void,
-    signal: AbortSignal,
-    ts: TsPass | undefined,
-  ): Promise<IndexRun> {
-    if (req.resumeFrom !== null) {
-      throw new Error('SEAT: resumeFrom: v1 index is not resumable; pass null');
-    }
-    const ctx = startIndex(req, onProgress, signal);
+  async function runIndexWith(ctx: IndexContext, ts: TsPass | undefined): Promise<IndexRun> {
+    const { req, signal } = ctx;
     const walked = finishWalk(indexDeps, ctx, await walkFiles(indexDeps, ctx));
     if (signal.aborted) return interruptedRun(indexDeps, ctx, walked);
     const configuration = await readConfiguration(indexDeps, ctx, walked.result);

@@ -1,27 +1,23 @@
-// Sprint 91a part 1 (controller decision 301): the CLI is the composition root that tells the engine
-// where basedpyright is, by decision 141 over its own environment (CPG_BASEDPYRIGHT, else PATH); the
-// engine reads no environment itself. Driven through the built bin (apps/cli/dist, which `tsc -b`
-// builds before vitest in `bun run check`), `cpg verify --format=json` (it indexes first) over
-// ladder rung 08. Expected values: the warning and detail texts decision 301 fixes, rung 08's
-// [resolution] (one CALLS edge without the checker, two with it). Nothing is captured from cpg.
+// The CLI is the composition root that tells the engine where the Python checker is, over its own environment;
+// the engine reads none itself. Driven through the built bin (apps/cli/dist, which `tsc -b` builds before vitest
+// in `bun run check`), `cpg verify --format=json` (it indexes first) over ladder rung 08. Expected values: the
+// warning and detail texts of decisions 301 and 677, rung 08's [resolution] (one CALLS edge without a checker,
+// two with one). Nothing is captured from cpg.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 const APP = join(__dirname, '..');
-const BIN = join(__dirname, '../../../node_modules/.bin/basedpyright-langserver');
 /** Rung 08 with g unpacked, which python-path leaves open (BMO-265) and the checker answers. */
 const UNPACKED =
   'class Greeter:\n    def greet(self):\n        pass\n\n\ndef main():\n    (g,) = (Greeter(),)\n    g.greet()\n';
-const AUTO_FILE = 'version: 1\nresolve: { python: { basedpyright: auto } }\n';
-/** Budgets a loaded machine meets, so a cold server times nothing out (they reach the link). */
-const AUTO_GENEROUS =
-  'version: 1\nresolve: { checker: { per_file_ms: 60000, per_site_ms: 20000 }, python: { basedpyright: auto } }\n';
-/** Owner decision 2026-12-22: on by default, so off is a file's choice. */
-const OFF_FILE = 'version: 1\nresolve: { python: { basedpyright: off } }\n';
+/** Loop 15 decision 696: ty is on by default, so no checker at all is a file's choice. */
+const OFF_FILE = 'version: 1\nresolve: { python: { checker: off } }\n';
+/** The real ty: CI has it (decision 677, D7) and fails here without it; a laptop may skip. */
+const TY = process.env['CPG_TY'] ?? '';
+const NO_TY = TY === '' && process.env['CI'] === undefined;
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -56,6 +52,7 @@ async function verify(
 ): Promise<{ code: number | null; err: string; health: string }> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const name of Object.keys(env)) if (name.startsWith('CPG_')) delete env[name];
+  env['CPG_TY'] = '/nowhere/ty'; // no download, and no ty of the machine's
   Object.assign(env, extra);
   const proc = spawn(process.execPath, [await binPath(), 'verify', '--format=json', root], {
     cwd: root,
@@ -80,68 +77,83 @@ async function verify(
   return { code, err, health: detail };
 }
 
-describe('cpg finds basedpyright for the engine (decision 141 over its own environment)', () => {
+describe('the Python checker of a workspace with no configuration is ty (loop 15 decision 696)', () => {
   it(
-    'CPG_BASEDPYRIGHT naming no file: warned, the reason in resolution-health, python-path answers',
+    'CPG_TY naming no file: warned, the reason in resolution-health, python-path answers',
     { timeout: 60_000 },
     async () => {
-      const root = await workspace(AUTO_FILE);
-      const r = await verify(root, { CPG_BASEDPYRIGHT: '/nonexistent/cpg-bp' });
-      const reason = 'CPG_BASEDPYRIGHT is /nonexistent/cpg-bp, which is not a file';
+      const root = await workspace();
+      const r = await verify(root, { CPG_TY: '/nonexistent/cpg-ty' });
+      const reason = 'CPG_TY is /nonexistent/cpg-ty, which is not a file';
       expect(r.err).toContain(
-        `cpg: warning: basedpyright unavailable: ${reason}; Python resolves with python-path\n`,
+        `cpg: warning: ty unavailable: ${reason}; Python resolves with python-path.`,
       );
       expect(r.health).toContain('edges CALLS 1, IMPORTS 0, INHERITS_FROM 0');
-      expect(r.health.endsWith(`; checker basedpyright unavailable: ${reason}`)).toBe(true);
+      expect(r.health.endsWith(`; checker ty unavailable: ${reason}`)).toBe(true);
     },
   );
 
-  it(
-    'the switch off: CPG_BASEDPYRIGHT is not looked at, nothing said',
-    { timeout: 60_000 },
-    async () => {
-      const root = await workspace(OFF_FILE);
-      const r = await verify(root, { CPG_BASEDPYRIGHT: '/nonexistent/cpg-bp' });
-      expect(r.err).not.toContain('basedpyright');
-      expect(r.health).toMatch(/; backend ready, restarts 0$/);
-    },
-  );
+  it('the switch off: CPG_TY is not looked at, nothing said', { timeout: 60_000 }, async () => {
+    const root = await workspace(OFF_FILE);
+    const r = await verify(root, { CPG_TY: '/nonexistent/cpg-ty' });
+    expect(r.err).not.toMatch(/\bty\b/);
+    expect(r.health).toContain('edges CALLS 1, IMPORTS 0, INHERITS_FROM 0');
+    expect(r.health).toMatch(/; backend ready, restarts 0$/);
+  });
 
-  it.skipIf(!existsSync(BIN))(
-    'no config, no CPG_BASEDPYRIGHT, none on PATH: on by default, the one installed with cpg answers g.greet() (owner decision 2026-12-22)',
+  it.skipIf(NO_TY)(
+    'ty answers g.greet() (skipped when CPG_TY is not set)',
     { timeout: 120_000 },
     async () => {
       const root = await workspace();
-      const r = await verify(root, { PATH: '/usr/bin:/bin' });
-      expect(r.err).not.toContain('basedpyright unavailable');
-      expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
-      expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
-    },
-  );
-
-  it.skipIf(!existsSync(BIN))(
-    'CPG_BASEDPYRIGHT naming the server: the checker answers g.greet() (skipped without bun install)',
-    { timeout: 120_000 },
-    async () => {
-      const root = await workspace(AUTO_GENEROUS);
-      const r = await verify(root, { CPG_BASEDPYRIGHT: BIN });
-      expect(r.err).not.toContain('basedpyright unavailable');
+      const r = await verify(root, { CPG_TY: TY });
+      expect(r.err).not.toContain('ty unavailable');
       expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
       expect(r.health).toContain('degradedBatches 0, timedOutSites 0');
-      expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
+      expect(r.health.endsWith(`; checker ty on, ${TY} (named by CPG_TY)`)).toBe(true);
     },
   );
 
-  // Round two (reviews A1, B1): the CLI hands the lookup its whole environment, PATH included.
-  it.skipIf(!existsSync(BIN))(
-    'no CPG_BASEDPYRIGHT, the server on PATH: found there (skipped without bun install)',
+  // Round two of sprint 91a (reviews A1, B1): the CLI hands the lookup its whole environment, PATH included.
+  it.skipIf(NO_TY)(
+    'no CPG_TY, ty on PATH: found there, nothing downloaded (skipped when CPG_TY is not set)',
     { timeout: 120_000 },
     async () => {
-      const root = await workspace(AUTO_GENEROUS);
-      const r = await verify(root, { PATH: `${dirname(BIN)}:${process.env['PATH'] ?? ''}` });
-      expect(r.err).not.toContain('basedpyright unavailable');
+      const root = await workspace();
+      const PATH = `${dirname(TY)}:${process.env['PATH'] ?? ''}`;
+      const r = await verify(root, { CPG_TY: '', CPG_TY_DOWNLOAD: 'off', PATH });
+      expect(r.err).not.toMatch(/ty unavailable|downloading/);
       expect(r.health).toContain('edges CALLS 2, IMPORTS 0, INHERITS_FROM 0');
-      expect(r.health.endsWith('; checker basedpyright on')).toBe(true);
+      expect(r.health).toContain(`; checker ty on, ${TY}`);
     },
   );
+});
+
+// Loop 15 decisions 696 and 753: a file that still names basedpyright stops every verb that reads it, in one line
+// that says what to write instead. Nothing is indexed and nothing is downloaded.
+describe('a configuration file from before ty', () => {
+  it.each([['config'], ['verify'], ['analyze']])('cpg %s: exit 2, one line', async (verb) => {
+    const root = await workspace('version: 1\nresolve: { python: { basedpyright: off } }\n');
+    const env = { ...process.env, CPG_TY: '/nowhere/ty', CPG_CONFIG: undefined };
+    const proc = spawn(process.execPath, [await binPath(), verb, root], {
+      cwd: root,
+      env,
+      stdio: 'pipe',
+    });
+    let out = '';
+    let err = '';
+    proc.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    proc.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()));
+    expect(await new Promise((resolve) => proc.on('close', resolve))).toBe(2);
+    expect(out).toBe('');
+    expect(err.trimEnd().split('\n')).toHaveLength(1);
+    expect(err).toContain(`${join(root, 'cpg.config.yaml')}: resolve.python.basedpyright: `);
+    for (const part of [
+      'ty replaced basedpyright',
+      'resolve.python.checker: fill',
+      'resolve.python.checker: off',
+      'nothing has to be installed',
+    ])
+      expect(err).toContain(part);
+  });
 });

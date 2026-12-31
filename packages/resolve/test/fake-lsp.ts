@@ -103,7 +103,7 @@ export function fakeLsp(handle: Handler = () => undefined): FakeLsp {
         scripted ??
         (method === 'initialize'
           ? {
-              result: { capabilities: {}, serverInfo: { name: 'basedpyright', version: '1.40.2' } },
+              result: { capabilities: {}, serverInfo: { name: 'fake', version: '1.0.0' } },
             }
           : { result: null });
       if (counted && handling !== 'hang') fake.load.inFlight -= 1;

@@ -14,7 +14,7 @@ function wp(s: string): WorkspacePath {
 const EMPTY: ResolveBatch = {
   resolutions: [],
   diagnostics: {
-    resolverId: 'basedpyright',
+    resolverId: 'ty',
     filePath: wp('a.py'),
     siteCount: 0,
     backend: 'ready',
@@ -28,7 +28,7 @@ describe('fillAdapter', () => {
   it('fileChanged (text and null) and status pass through to the wrapped checker', async () => {
     const calls: string[] = [];
     const checker: Resolver = {
-      id: 'basedpyright',
+      id: 'ty',
       precision: 'checker',
       capabilities: {
         extensions: ['.py'],
@@ -43,13 +43,13 @@ describe('fillAdapter', () => {
       async resolve() {
         return EMPTY;
       },
-      status: () => ({ resolverId: 'basedpyright', state: 'degraded', restarts: 2 }),
+      status: () => ({ resolverId: 'ty', state: 'degraded', restarts: 2 }),
       async close() {},
     };
     const fill = fillAdapter(checker);
     await fill.fileChanged(wp('a.py'), 'x = 1\n');
     await fill.fileChanged(wp('b.py'), null);
     expect(calls).toEqual(['fileChanged a.py "x = 1\\n"', 'fileChanged b.py null']);
-    expect(fill.status()).toEqual({ resolverId: 'basedpyright', state: 'degraded', restarts: 2 });
+    expect(fill.status()).toEqual({ resolverId: 'ty', state: 'degraded', restarts: 2 });
   });
 });

@@ -1,6 +1,6 @@
 // REAL (U8.1.1, BMO-36). One language server over stdio, across its lives: spawned only through the
 // injected ProcessHost (C-RESOLVE INV-18), initialized, gated on readiness, restarted within a budget
-// and then permanently degraded (INV-23). It knows LSP, not RefSites: basedpyright.ts asks it.
+// and then permanently degraded (INV-23). It knows LSP, not RefSites: link.ts asks it.
 import { isRecord } from '@cpg/model';
 import type { BackendState, ProcessHost, ResolverError } from '../contract';
 import {

@@ -7,7 +7,7 @@
 // Either way `<corpus>` below is that absolute path. Without --report the tool builds apps/cli (`tsc -b`, a no-op
 // when current) and runs the built bin the way an installed `cpg` runs:
 // `node apps/cli/dist/main.js index <corpus> --dry-run --format json`, cwd the repository, with this
-// process's environment (so NODE_OPTIONS reaches it). `--report <file>` reads that document from
+// process's environment (so NODE_OPTIONS reaches it) and CPG_TY_DOWNLOAD=off: no gate downloads ty. `--report <file>` reads that document from
 // the file instead and runs nothing (a test seam).
 //
 // - Adapter files: the report body's files whose path ends with one of ADAPTER_EXTENSIONS: `.py`;
@@ -85,7 +85,7 @@ if (reportPath !== undefined) {
   const run = spawnSync(
     process.execPath,
     [join(appDir, binPath), 'index', corpus, '--dry-run', '--format', 'json'],
-    { cwd: ROOT, env: process.env, encoding: 'utf8' },
+    { cwd: ROOT, env: { ...process.env, CPG_TY_DOWNLOAD: 'off' }, encoding: 'utf8' },
   );
   if (run.status !== 0) {
     console.error(

@@ -4,6 +4,8 @@
 // that download at once, or are killed while they write, run on the built engine with a release of our own.
 import { spawn } from 'node:child_process';
 import {
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -37,14 +39,15 @@ function folder(name) {
   return made;
 }
 
-/** A Python workspace whose configuration asks for ty. */
+/** A Python workspace with no configuration: ty is the default (loop 15 decision 696). */
 function workspace(files = { 'a.py': 'def a(): pass\n' }) {
   const root = folder('cpg-ty-download-');
-  const config = 'version: 1\nresolve: { python: { checker: fill } }\n';
-  for (const [name, text] of Object.entries({ 'cpg.config.yaml': config, ...files }))
-    writeFileSync(join(root, name), text);
+  // .git bounds the search for a configuration file.
+  mkdirSync(join(root, '.git'));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
   return root;
 }
+const OFF = 'version: 1\nresolve: { python: { checker: off } }\n';
 
 /** A proxy that answers each request with `answer`, or not at all; `asked` holds their first lines. */
 async function proxy(answer) {
@@ -111,23 +114,29 @@ describe('cpg', () => {
       for (const part of ['github.com', 'uv tool install ty==', 'CPG_TY'])
         expect(warnings[0]).toContain(part);
       expect(said.err.indexOf('downloading ty')).toBeLessThan(said.err.indexOf('ty unavailable'));
-      expect(said.out).toContain('written nodes=');
+      expect(said.out).toContain('node writes=');
       expect(said.out).not.toContain('downloading');
     },
   );
 
+  // Only a workspace that wants ty and may not have it is told so.
   it.each([
-    ['no Python file', { 'a.ts': 'export {};\n' }, {}],
-    ['the checker off', { 'cpg.config.yaml': 'version: 1\n', 'a.py': '' }, {}],
-    ['CPG_TY_DOWNLOAD=off', { 'a.py': '' }, { CPG_TY_DOWNLOAD: 'off' }],
-  ])('%s: nothing is asked of the network', { timeout: TIMEOUT }, async (_why, files, more) => {
-    const { url, asked } = await proxy(REFUSES);
-    const root = workspace(files);
-    const env = { ...userEnv(url), ...more };
-    const { said, ended } = start([CLI, 'index', root], { cwd: root, env });
-    expect(await ended).toEqual({ code: 0, signal: null });
-    expect([asked, lines(said.err, 'downloading')]).toEqual([[], []]);
-  });
+    ['no Python file', { 'a.ts': 'export {};\n' }, {}, 0],
+    ['the checker off', { 'cpg.config.yaml': OFF, 'a.py': '' }, {}, 0],
+    ['CPG_TY_DOWNLOAD=off', { 'a.py': '' }, { CPG_TY_DOWNLOAD: 'off' }, 1],
+  ])(
+    '%s: nothing is asked of the network',
+    { timeout: TIMEOUT },
+    async (_why, files, more, warnings) => {
+      const { url, asked } = await proxy(REFUSES);
+      const root = workspace(files);
+      const env = { ...userEnv(url), ...more };
+      const { said, ended } = start([CLI, 'index', root], { cwd: root, env });
+      expect(await ended).toEqual({ code: 0, signal: null });
+      expect([asked, lines(said.err, 'downloading')]).toEqual([[], []]);
+      expect(lines(said.err, 'ty unavailable')).toHaveLength(warnings);
+    },
+  );
 
   it(
     'verify downloads nothing: it says that there is none yet (C1.6)',
@@ -169,8 +178,29 @@ describe('cpg', () => {
     child.kill('SIGINT');
     expect(await ended).toEqual({ code: 130, signal: null });
     expect(performance.now() - begun).toBeLessThan(2000);
-    expect(said.out).toContain('written nodes=0 edges=0');
+    expect(said.out).toContain('node writes=0 edge writes=0');
   });
+});
+
+// Their own word against a download: vitest's guard (tools/no-download.mjs) does not reach a gate.
+describe('the gates that index the ladder, which has Python files', () => {
+  it.each(['check-sparsity.mjs', 'purity-proof.mjs'])(
+    '%s asks nothing of the network',
+    { timeout: TIMEOUT },
+    async (gate) => {
+      const { url, asked } = await proxy(REFUSES);
+      // The gates run bun, so the PATH is the machine's, less any folder that holds a ty.
+      const PATH = (process.env.PATH ?? '')
+        .split(':')
+        .filter((dir) => dir !== '' && !existsSync(join(dir, 'ty')))
+        .concat(dirname(process.execPath))
+        .join(':');
+      const env = { ...userEnv(url), PATH };
+      const { ended } = start([join(REPO, 'tools', gate)], { cwd: REPO, env });
+      expect(await ended).toEqual({ code: 0, signal: null });
+      expect(asked).toEqual([]);
+    },
+  );
 });
 
 describe('cpg-mcp, while the download hangs (C1.4)', () => {

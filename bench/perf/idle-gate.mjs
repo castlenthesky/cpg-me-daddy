@@ -9,7 +9,7 @@
 //   cpu        system-wide idle >= 93% in each of 3 consecutive 5 s windows (`top -l 4 -s 5`)
 //   load       1-minute load average < 3 (`sysctl vm.loadavg`)
 //   processes  no process outside the harness's own tree above 2% CPU when its name is on the
-//              heavy list (node, bun, java, basedpyright, vitest, tsc, docker, mds_stores, backupd,
+//              heavy list (node, bun, java, ty, vitest, tsc, docker, mds_stores, backupd,
 //              softwareupdated, cargo, rustc), and no process at all above 10%
 //   memory     `memory_pressure -Q` free >= 40%, and swap used is not growing across the check
 // A quick check (`--quick`, used between repetitions) keeps power, thermal and processes and uses
@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { psTable, treeOf } from './proc.mjs';
 
 const HEAVY =
-  /(^|\/)(node|bun|java|joern|basedpyright|basedpyright-langserver|vitest|tsc|tsgo|docker|com\.docker\.[\w.]+|mds_stores|mdworker_shared|backupd|softwareupdated|cargo|rustc|ty|pyright)$/;
+  /(^|\/)(node|bun|java|joern|vitest|tsc|tsgo|docker|com\.docker\.[\w.]+|mds_stores|mdworker_shared|backupd|softwareupdated|cargo|rustc|ty|pyright)$/;
 // Thresholds, set 2026-12-13 to what this machine reaches at rest (only a terminal open).
 const T = { fullIdle: 93, quickIdle: 90, load: 3, heavyPct: 15, anyPct: 40 };
 const HEAVY_PCT = T.heavyPct;

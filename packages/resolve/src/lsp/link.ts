@@ -1,5 +1,5 @@
-// REAL (U8.1.1, BMO-36; controller decision 174; lifted out of basedpyright.ts for U9.1.2, decision
-// 546): a checker link over one LanguageServer, shared by BasedpyrightResolver and TsCheckerResolver.
+// REAL (U8.1.1, BMO-36; controller decisions 174 and 546): a checker link over one LanguageServer, shared by
+// TyResolver and TsCheckerResolver.
 // Each link says which files it reads, which sites it answers without asking, and how an answer is
 // settled; the per-site loop, the budget and the nine behaviours' placement are this file's.
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -58,7 +58,20 @@ export interface LspLinkOptions {
    * one asked first: an external answer stops the chain. Default false.
    */
   readonly outsideExternal?: boolean;
+  /** Each thing the user must hear of, once: sites the server left unanswered, a refused server or setting. */
+  readonly onWarning: (message: string) => void;
 }
+
+/** The reasons of a site the server was asked and gave no answer to. */
+const LOST: ReadonlySet<ResolutionReason> = new Set([
+  'backend-unavailable',
+  'not-warm',
+  'provider-error',
+  'timeout',
+]);
+
+export const isLost = (answer?: Resolution): boolean =>
+  answer?.reason !== undefined && LOST.has(answer.reason);
 
 /** Where a location outside the workspace is: the language's own library, or an installed one. */
 export type OutsideKind = 'builtin' | 'library';
@@ -181,11 +194,30 @@ export abstract class LspCheckerLink implements Resolver {
    */
   protected readonly stopsWhenSilent: boolean = false;
   private timeoutsInARow = 0;
-  private silent = false;
   /** Whether the link has stopped asking. */
-  protected get isSilent(): boolean {
-    return this.silent;
+  private silent = false;
+  /** The sites the server left unanswered, over every file. */
+  private lost = 0;
+
+  /**
+   * Says how many sites the server left unanswered, and why, if there are any (loop 15 decision 677): a server
+   * that has started again is not `degraded`, and what it was asked before is lost all the same.
+   */
+  protected sayLost(checker: string, shipped: string): void {
+    const { lost } = this;
+    this.lost = 0;
+    if (lost > 0)
+      this.options.onWarning(
+        `${checker} did not answer ${String(lost)} site(s)${this.because()}; they keep ${shipped}'s answers`,
+      );
   }
+
+  /** ` (<why the server last failed>)`, or nothing when it did not. */
+  protected because(): string {
+    const why = this.silent ? 'it stopped answering' : this.status().lastError?.message;
+    return why === undefined ? '' : ` (${why})`;
+  }
+
   private get concurrency(): number {
     return Math.max(1, this.options.concurrency ?? DEFAULT_CONCURRENCY);
   }
@@ -272,18 +304,25 @@ export abstract class LspCheckerLink implements Resolver {
     const s = this.session;
     if (!s) throw new Error('workspace-not-open');
     const { server, rootPath } = s;
-    const batch = (resolutions: readonly Resolution[], timedOutSites = 0): ResolveBatch => ({
-      resolutions,
-      diagnostics: {
-        resolverId: this.id,
-        filePath,
-        siteCount: refs.length,
-        backend: server.state,
-        degraded: server.state === 'degraded' || timedOutSites > 0,
-        elapsedMs: Date.now() - startedAt,
-        timedOutSites,
-      },
-    });
+    const batch = (resolutions: readonly Resolution[], timedOutSites = 0): ResolveBatch => {
+      // Only what the server would have been asked: a dead one's file has one reason for every site.
+      const lost = refs.filter(
+        (ref, i) => this.before(ref) === undefined && isLost(resolutions[i]),
+      ).length;
+      this.lost += lost;
+      return {
+        resolutions,
+        diagnostics: {
+          resolverId: this.id,
+          filePath,
+          siteCount: refs.length,
+          backend: server.state,
+          degraded: server.state === 'degraded' || lost > 0,
+          elapsedMs: Date.now() - startedAt,
+          timedOutSites,
+        },
+      };
+    };
     const all = (reason: ResolutionReason) =>
       batch(refs.map((ref) => unresolved(ref, this.id, reason)));
 

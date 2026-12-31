@@ -1,23 +1,66 @@
 // tools/loner-oracle-python.mjs: the loner oracle's basedpyright half. The pure rules are pinned from
 // its file comment; then one workspace is judged by the real basedpyright-langserver, each expected
-// verdict written from what the plant is, never from the tool's output.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+// verdict written from what the plant is, never from the tool's output. basedpyright is no dependency of cpg
+// (loop 15 decision 729): the nightly resolver-harness.yml installs it and runs that case, and names it in
+// CPG_BASEDPYRIGHT, so a night without it fails; elsewhere it runs where basedpyright is on PATH.
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  findBasedpyright,
   isPythonTest,
   pythonVerdict,
   pythonVerdicts,
   referenceKind,
+  serverCommand,
 } from './loner-oracle-python.mjs';
 
-const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+// Loop 15 decision 729: the judge is found as the resolver harness finds its oracle (decision 141).
+describe('where basedpyright is', () => {
+  const NAME = 'basedpyright-langserver';
+  /** A folder with an executable of that name, and one with a folder of that name. */
+  function folders() {
+    const root = mkdtempSync(join(tmpdir(), 'cpg-judge-'));
+    roots.push(root);
+    for (const dir of ['has', 'not']) mkdirSync(join(root, dir));
+    writeFileSync(join(root, 'has', NAME), '');
+    chmodSync(join(root, 'has', NAME), 0o755);
+    mkdirSync(join(root, 'not', NAME));
+    return { has: join(root, 'has'), not: join(root, 'not') };
+  }
+
+  it('CPG_BASEDPYRIGHT before PATH; PATH in order, empty entries and a folder of its name skipped', () => {
+    const { has, not } = folders();
+    const own = join(has, NAME);
+    expect(findBasedpyright({ CPG_BASEDPYRIGHT: own, PATH: '' })).toBe(own);
+    expect(findBasedpyright({ CPG_BASEDPYRIGHT: '', PATH: `:${not}:${has}` })).toBe(own);
+    expect(findBasedpyright({ PATH: not })).toBeUndefined();
+    expect(findBasedpyright({})).toBeUndefined();
+  });
+
+  it('a CPG_BASEDPYRIGHT that is no file never falls back to PATH', () => {
+    const { has } = folders();
+    expect(findBasedpyright({ CPG_BASEDPYRIGHT: '/nowhere/bp', PATH: has })).toBeUndefined();
+  });
+
+  it('nowhere: the error says how to install it and which variable names it', () => {
+    expect(() => serverCommand({ PATH: '' })).toThrow(
+      /uv tool install basedpyright==1\.40\.2.*CPG_BASEDPYRIGHT/,
+    );
+    const { has } = folders();
+    expect(serverCommand({ PATH: has })).toBe(join(has, NAME));
+  });
+});
+
+/** Where nobody named one and PATH has none, the case is skipped. */
+const NO_JUDGE =
+  (process.env.CPG_BASEDPYRIGHT ?? '') === '' && findBasedpyright(process.env) === undefined;
 
 describe('isPythonTest', () => {
   it.each([
@@ -112,55 +155,59 @@ const loner = (id, row, col, length) => ({
 });
 
 describe('pythonVerdicts with basedpyright', () => {
-  it('judges every plant of a small workspace', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cpg-loner-py-'));
-    roots.push(root);
-    mkdirSync(join(root, 'pkg'));
-    mkdirSync(join(root, 'tests'));
-    const files = {
-      'pkg/__init__.py': '',
-      'pkg/a.py': [
-        'def called(): ...', //            1: called at 4
-        'def passed(): ...', //            2: passed at 4
-        'def only_tests(): ...', //        3: only_tests at 4
-        'def nobody(): ...', //            4: nobody at 4
-        'class Box:', //                   5
-        '    def run(self): ...', //       6: run at 8
-        '    def __len__(self): ...', //   7: __len__ at 8
-        'def imported(): ...', //          8: imported at 4
-        '',
-      ].join('\n'),
-      // Round two (test review): a name only an import names is used.
-      'pkg/reexport.py': 'from pkg.a import imported\n',
-      'pkg/main.py': [
-        'from pkg.a import called, passed, Box',
-        'called()',
-        'handlers = [passed]',
-        'Box().run()',
-        '',
-      ].join('\n'),
-      'tests/test_a.py': 'from pkg.a import only_tests\nonly_tests()\n',
-    };
-    for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
-    const loners = [
-      loner('called', 1, 4, 6),
-      loner('passed', 2, 4, 6),
-      loner('only_tests', 3, 4, 10),
-      loner('nobody', 4, 4, 6),
-      loner('run', 6, 8, 3),
-      loner('__len__', 7, 8, 7),
-      // No name_range: the range's start is asked (here the name's own position).
-      { id: 'imported', name: 'imported', data: { file: 'pkg/a.py', range: '8:4-8:12' } },
-    ];
-    const got = await pythonVerdicts(REPO, root, loners);
-    expect(Object.fromEntries(got)).toEqual({
-      called: 'called', // called()
-      passed: 'used', // [passed]: a value
-      only_tests: 'test-only', // only tests/test_a.py names it
-      nobody: 'unreferenced',
-      run: 'called', // Box().run(): basedpyright types the receiver
-      __len__: 'dunder', // len() would call it; nothing names it
-      imported: 'used', // only pkg/reexport.py's import names it
-    });
-  }, 120_000);
+  it.skipIf(NO_JUDGE)(
+    'judges every plant of a small workspace (skipped without basedpyright on PATH)',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'cpg-loner-py-'));
+      roots.push(root);
+      mkdirSync(join(root, 'pkg'));
+      mkdirSync(join(root, 'tests'));
+      const files = {
+        'pkg/__init__.py': '',
+        'pkg/a.py': [
+          'def called(): ...', //            1: called at 4
+          'def passed(): ...', //            2: passed at 4
+          'def only_tests(): ...', //        3: only_tests at 4
+          'def nobody(): ...', //            4: nobody at 4
+          'class Box:', //                   5
+          '    def run(self): ...', //       6: run at 8
+          '    def __len__(self): ...', //   7: __len__ at 8
+          'def imported(): ...', //          8: imported at 4
+          '',
+        ].join('\n'),
+        // Round two (test review): a name only an import names is used.
+        'pkg/reexport.py': 'from pkg.a import imported\n',
+        'pkg/main.py': [
+          'from pkg.a import called, passed, Box',
+          'called()',
+          'handlers = [passed]',
+          'Box().run()',
+          '',
+        ].join('\n'),
+        'tests/test_a.py': 'from pkg.a import only_tests\nonly_tests()\n',
+      };
+      for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+      const loners = [
+        loner('called', 1, 4, 6),
+        loner('passed', 2, 4, 6),
+        loner('only_tests', 3, 4, 10),
+        loner('nobody', 4, 4, 6),
+        loner('run', 6, 8, 3),
+        loner('__len__', 7, 8, 7),
+        // No name_range: the range's start is asked (here the name's own position).
+        { id: 'imported', name: 'imported', data: { file: 'pkg/a.py', range: '8:4-8:12' } },
+      ];
+      const got = await pythonVerdicts(root, loners);
+      expect(Object.fromEntries(got)).toEqual({
+        called: 'called', // called()
+        passed: 'used', // [passed]: a value
+        only_tests: 'test-only', // only tests/test_a.py names it
+        nobody: 'unreferenced',
+        run: 'called', // Box().run(): basedpyright types the receiver
+        __len__: 'dunder', // len() would call it; nothing names it
+        imported: 'used', // only pkg/reexport.py's import names it
+      });
+    },
+    120_000,
+  );
 });

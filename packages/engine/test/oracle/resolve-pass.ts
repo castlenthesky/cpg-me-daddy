@@ -9,7 +9,7 @@
 // their ref sites one file at a time, and applyResolutions turns the answers into edges that each
 // file's own replace-file carries (C-RESOLVE guarantees: resolution is a THIRD pass after every file
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
-// default_chains v1_python_cli: chain(python-path > null) until basedpyright lands (U8).
+// default_chains v1_python_cli: chain(python-path > null), before a checker.
 
 import {
   sealExtractedFiles,

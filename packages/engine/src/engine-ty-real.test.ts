@@ -24,7 +24,7 @@ const never = new AbortController().signal;
 const FILL: Partial<IndexConfig> = {
   resolve: {
     checker: { perFileMs: 60_000, perSiteMs: 20_000 },
-    python: { checker: 'fill', basedpyright: 'off' },
+    python: { checker: 'fill' },
   },
 };
 

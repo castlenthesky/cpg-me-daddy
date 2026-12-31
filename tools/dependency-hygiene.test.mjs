@@ -5,7 +5,8 @@
 // The oracle stays installed and pinned for the test suites (C-PARSE pins both versions). Expected
 // values come from the ticket's acceptance criteria, never from running the change.
 
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -53,11 +54,39 @@ describe('BMO-220: the oracle packages leave the runtime dependency lists', () =
       '@cpg/sink': '*',
       '@cpg/store': '*',
       '@cpg/watch': '*',
-      // 2026-12-22 (owner decision): basedpyright ships with the engine, on by default.
-      basedpyright: '^1.40.2',
       yaml: '2.9.1',
       zod: '4.6.7',
     });
+  });
+
+  // Loop 15 decisions 696 and 729: ty took its place, and it is an outside judge of the tests alone, which uv
+  // installs. A dependency would come back into every install of cpg (some 60 MB), used by nothing.
+  it('no manifest, nor the lockfile, nor knip names basedpyright', () => {
+    const manifests = [
+      'package.json',
+      ...['apps', 'packages'].flatMap((dir) =>
+        readdirSync(join(ROOT, dir)).map((name) => `${dir}/${name}/package.json`),
+      ),
+    ].filter((path) => existsSync(join(ROOT, path)));
+    expect(manifests).toContain('packages/engine/package.json');
+    expect(manifests).toContain('apps/vscode/package.json');
+    const named = [...manifests, 'bun.lock', 'knip.json'].filter((path) =>
+      readFileSync(join(ROOT, path), 'utf8').includes('basedpyright'),
+    );
+    expect(named).toEqual([]);
+  });
+
+  // The one word is still right in the refusal of the old key, so the names it had in code are looked for.
+  it('no code but a test names what basedpyright had: its link, its search, its two engine members, its bench', () => {
+    const names =
+      'BasedpyrightResolver|(locate|bundled|create)Basedpyright|locateChecker|createChecker|checker-latency';
+    const { status, stdout } = spawnSync(
+      'git',
+      ['grep', '-lE', names, '--', 'package.json', 'packages', 'apps', 'bench', ':!*.test.*'],
+      { cwd: ROOT, encoding: 'utf8' },
+    );
+    expect(stdout).toBe('');
+    expect(status).toBe(1); // git grep: 1 is no match, more is a failure
   });
 
   it("bun.lock's workspace entries match the manifests", () => {
