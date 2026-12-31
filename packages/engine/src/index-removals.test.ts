@@ -5,6 +5,7 @@
 // test/support/index-removal-cases.ts; the real-FalkorDB suite runs the same cases.
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import { storeError, type CpgStoreConfig, type OpenedCpgStore, type WriteOp } from '@cpg/store';
+import { wholeRead } from '../test/support/whole-read';
 import { canonicalLines, indexRemovalCases } from '../test/support/index-removal-cases';
 import { createEngine } from './engine';
 import type { StoreTarget } from './port';
@@ -34,7 +35,7 @@ indexRemovalCases('a durable FalkorDB fake', {
           ...graph,
           write,
           graphName: config.graph,
-          read: () => Promise.reject(new Error('read not expected')),
+          read: wholeRead,
           schemaVersion: () => Promise.resolve(undefined),
         },
         bootstrapReport: undefined,

@@ -210,7 +210,9 @@ describe.skipIf(!available)('write_seq through a cpg watch (C-STORE INV-28)', ()
   });
 
   it("readQuery names the reply's columns in order through the engine's read session", async () => {
-    const { engine } = await setUp();
+    const { engine, graph } = await setUp();
+    // As the end of an index leaves it (sprint 15D): the engine reads no graph before that.
+    await graph.client.query('MATCH (m:META_DATA) SET m.unfinished = false');
     const session = await engine.connect(TARGET, { readOnly: true });
     onTestFinished(() => session.close());
     const empty = await engine.read(

@@ -29,7 +29,7 @@ import type {
   IndexReport,
   VerifyCheckId,
 } from '@cpg/engine';
-import { createEngine } from '@cpg/engine';
+import { createEngine, EngineError } from '@cpg/engine';
 import { isWorkspacePath, makeNodeId, type GraphPayload, type RenderReport } from '@cpg/model';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type {
@@ -845,6 +845,23 @@ describe('cpg index --inspect (controller decisions 20, 21, 23)', () => {
     expect(l.inspector.starts()).toBe(0);
     expect(s.log).not.toContain('verify');
   });
+
+  // Sprint 15D: another process may rebuild the graph between the index and the inspector's read.
+  it.each(['verify', 'inspect'] as const)(
+    'a graph whose %s is refused as not whole: exit 1 and the reason, no crash',
+    async (how) => {
+      const message = 'the graph at 127.0.0.1:7000/g is not whole';
+      const refuse = () =>
+        Promise.reject(new EngineError({ kind: 'engine-rejected', message, notWhole: true }));
+      const s = scriptedEngine();
+      const l = live(['index', await workspace(), '--inspect'], {
+        engine: { ...s.engine, [how]: refuse },
+      });
+      expect(await l.done).toBe(EXIT.FAILED);
+      expect(l.io.stderr).toContain(`cpg: ${message}`);
+      expect(l.inspector.starts()).toBe(0);
+    },
+  );
 
   it('--dry-run with --inspect: a usage error naming the switch and its source; no engine', async () => {
     const configs: EngineConfig[] = [];

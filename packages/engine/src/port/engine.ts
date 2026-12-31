@@ -37,7 +37,13 @@ export type EngineFailure =
       readonly elapsedMs: number;
       readonly message: string;
     }
-  | { readonly kind: 'engine-rejected'; readonly message: string; readonly query?: string }
+  /** `notWhole` (sprint 15D): the graph was refused because no index has finished it; waiting may help. */
+  | {
+      readonly kind: 'engine-rejected';
+      readonly message: string;
+      readonly query?: string;
+      readonly notWhole?: true;
+    }
   /**
    * BMO-188 (controller decision 348c Q5): `index` could not list the workspace root, so it wrote
    * nothing. `path` is the root as given, `message` `workspace root cannot be read: <root>: <reason>`
@@ -51,7 +57,18 @@ export interface CpgEngine {
     readonly version: string;
     readonly languages: readonly string[];
   };
-  connect(target: StoreTarget, opts: { readonly readOnly: boolean }): Promise<EngineSession>;
+  /**
+   * `rebuild` (sprint 15D, `cpg index --rebuild`): the FalkorDB graph key is dropped and created again,
+   * whatever it holds; engine-rejected with `readOnly` or without the falkor store. A graph that connect
+   * creates or rebuilds is marked unfinished until `index` has written all of it: verify, inspect,
+   * inspectShared and read refuse it until then (engine-rejected, `notWhole`), so a stopped index is never
+   * read as a whole graph. An index whose graph another process drops or rebuilds meanwhile rejects the
+   * same way and leaves the mark to that process.
+   */
+  connect(
+    target: StoreTarget,
+    opts: { readonly readOnly: boolean; readonly rebuild?: boolean },
+  ): Promise<EngineSession>;
   index(
     req: IndexRequest,
     onProgress: (progress: IndexProgress) => void,

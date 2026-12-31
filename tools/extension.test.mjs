@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { lstat, readdir, readFile, stat } from 'node:fs/promises';
 import { createRequire, registerHooks } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1565,6 +1566,49 @@ registerHooks({
     writeFileSync(join(root, 'e.py'), '');
     await until(() => ofType(panel, 'graph-delta').some(({ delta }) => delta.file === 'e.py'));
     expect(realpath.mock.calls.filter(([path]) => String(path).startsWith(temp))).toEqual([[root]]);
+  });
+
+  // Sprint 15D: each watch has a worker of its own, so the host holds what the first one learned.
+  it('ty that cannot be downloaded: the log says so once, and the next worker does not try again', async () => {
+    const asked = [];
+    const proxy = createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', (data) => {
+        asked.push(String(data).split('\r\n')[0]);
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      });
+    });
+    await new Promise((resolve) => {
+      proxy.listen(0, '127.0.0.1', resolve);
+    });
+    onTestFinished(
+      () =>
+        new Promise((resolve) => {
+          proxy.close(resolve);
+        }),
+    );
+    const env = {
+      PATH: '/usr/bin:/bin',
+      XDG_CACHE_HOME: join(temp, 'cache'),
+      HTTPS_PROXY: `http://127.0.0.1:${proxy.address().port}`,
+      https_proxy: undefined,
+      NO_PROXY: undefined,
+      no_proxy: undefined,
+      CPG_TY: undefined,
+      CPG_TY_DOWNLOAD: undefined,
+    };
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    onTestFinished(() => vi.unstubAllEnvs());
+    const config = 'version: 1\nresolve: { python: { checker: fill } }\n';
+    writeFileSync(join(root, 'cpg.config.yaml'), config);
+    const { seen, run, panel } = await opened();
+    const logged = () => lines(seen, 'info').filter(([, line]) => line.includes('downloading ty'));
+    expect([asked, logged().length]).toEqual([['CONNECT github.com:443 HTTP/1.1'], 1]);
+    await made[0].worker.terminate();
+    await until(() => seen.errors.length > 0);
+    await run('cpg.openGraph');
+    await until(() => ofType(panel, 'graph').length === 2);
+    expect([made.length, asked.length, logged().length]).toEqual([2, 1, 1]);
   });
 
   it('ends when the extension is deactivated', async () => {

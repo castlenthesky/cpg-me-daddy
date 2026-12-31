@@ -32,6 +32,7 @@ import {
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type TyAsk,
   type TyLinkOptions,
   type WarmResolver,
 } from './checker';
@@ -59,8 +60,11 @@ import {
   EngineError,
   falkorConfigOf,
   readQuery,
+  readWhole,
+  type FalkorRead,
   storeFailure,
   unavailable,
+  writeWhole,
   type EngineStoreSettings,
   type OpenFalkor,
 } from './falkor-session';
@@ -178,10 +182,12 @@ export interface EngineDeps {
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
   /**
    * Loop 15 decision 677: where ty is, asked once per index pass while resolve.python.checker is fill
-   * and the pass extracted a Python file. A host passes `locateTy` over its environment. Default:
+   * and the pass extracted a Python file. The hosts pass one `tyFinder` over their environment, which
+   * downloads the pinned release when there is none (sprint 15D); the pass waits for it. A found one's
+   * `note` is a warning of the index, its `how` is resolution-health's. It must not reject. Default:
    * unavailable, `this host does not look for ty`.
    */
-  readonly locateTy?: () => CheckerLocation;
+  readonly locateTy?: (ask: TyAsk) => CheckerLocation | Promise<CheckerLocation>;
   /** Builds the ty link for one index pass. Default: `createTy` (TyResolver on `[command, 'server']`). */
   readonly createTy?: (options: TyLinkOptions) => Resolver;
   /**
@@ -320,6 +326,16 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       });
     }
   }
+
+  const falkorReadOf = ({ opened, target }: FalkorSession): FalkorRead => ({
+    store: opened.store,
+    target,
+    timeoutMs: storeSettings.queryTimeoutMs,
+  });
+
+  /** readFalkor for an answer to the user: only from a whole graph (sprint 15D). */
+  const readWholeOf = <T>(falkor: FalkorSession, run: () => Promise<T>): Promise<T> =>
+    readFalkor(falkor, () => readWhole(falkorReadOf(falkor), run));
 
   const memoryVerifySource: VerifySource = {
     id: memory.id,
@@ -657,13 +673,19 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const configuration = await readConfiguration(indexDeps, ctx, walked.result);
     const judged = await judgeFiles(indexDeps, ctx, walked.pythonTargets);
     const pass = await resolveFiles(indexDeps, ctx, configuration, judged.extractedFiles, ts);
+    // A stop while files are read, or while ty is downloaded, writes nothing either (C-CLI I-27).
+    if (signal.aborted) return interruptedRun(indexDeps, ctx, walked);
     const stages: IndexStages = {
       walked: atReadRevisions(walked, configuration),
       configuration,
       judged,
       pass,
     };
-    const written = await writeGraph(indexDeps, ctx, stages);
+    const write = () => writeGraph(indexDeps, ctx, stages);
+    const falkor = req.session === null ? undefined : falkorWrite;
+    const written = await (falkor === undefined
+      ? write()
+      : writeWhole(falkorReadOf(falkor), (run) => readFalkor(falkor, run), write));
     return finishedRun(indexDeps, ctx, stages, written);
   }
 
@@ -676,12 +698,19 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
 
     async connect(
       target: StoreTarget,
-      opts: { readonly readOnly: boolean },
+      opts: { readonly readOnly: boolean; readonly rebuild?: boolean },
     ): Promise<EngineSession> {
       // REAL. consumers.store 'falkor': FalkorDB opens first (the call most likely to fail, so a
       // refusal opens no sink); a write session composes it into the sinks writeAll writes, after
       // memory (U5.1.2); a read session opens it read-only (no key created, I-17) for read().
       let falkor: FalkorSession | undefined;
+      const { rebuild = false } = opts;
+      if (rebuild && (opts.readOnly || config.consumers.store !== 'falkor')) {
+        throw new EngineError({
+          kind: 'engine-rejected',
+          message: 'only a write session of the falkor store has a graph key to rebuild',
+        });
+      }
       if (config.consumers.store === 'falkor') {
         if (!opts.readOnly && falkorWrite !== undefined) {
           throw new EngineError({
@@ -695,7 +724,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
             falkorConfigOf(target, storeSettings),
             opts.readOnly
               ? { readOnly: true }
-              : { readOnly: false, bootstrapOptions: { tiers: tierCfg ? ['cfg'] : [] } },
+              : {
+                  readOnly: false,
+                  bootstrapOptions: {
+                    tiers: tierCfg ? ['cfg'] : [],
+                    ...(rebuild ? { rebuild } : {}),
+                  },
+                },
           );
         } catch (error: unknown) {
           throw unavailable(target, error);
@@ -842,7 +877,9 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       }
       const falkor = falkorSessions.get(session);
       const source = falkor !== undefined ? falkorVerifySource(falkor) : memoryVerifySource;
-      return verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild, askGit);
+      const verified = (): Promise<VerifyReport> =>
+        verifyStore(source, verifyConfig, languageOf, resolveRecord, extractBuild, askGit);
+      return falkor === undefined ? verified() : readWholeOf(falkor, verified);
     },
 
     async inspect(session: EngineSession, _config: IndexConfig): Promise<GraphPayload> {
@@ -851,7 +888,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       // FalkorStore whole (FalkorStore.readAll), failures classified by storeFailure.
       const falkor = falkorSessions.get(session);
       if (falkor !== undefined) {
-        return readFalkor(falkor, () => falkor.opened.store.readAll());
+        return readWholeOf(falkor, () => falkor.opened.store.readAll());
       }
       return memory.readAll();
     },
@@ -861,7 +898,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       // session's readAll is already fresh per call.
       const falkor = falkorSessions.get(session);
       if (falkor !== undefined) {
-        return readFalkor(falkor, () => falkor.opened.store.readAll());
+        return readWholeOf(falkor, () => falkor.opened.store.readAll());
       }
       return memory.readShared();
     },

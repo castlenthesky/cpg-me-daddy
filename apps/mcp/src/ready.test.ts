@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EngineError, type QueryResult } from '@cpg/engine';
 import type { GraphPayload } from '@cpg/model';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Envelope } from './envelope';
@@ -57,6 +58,8 @@ function graph(aText: string): GraphPayload {
   };
 }
 
+const ONE: QueryResult = { columns: ['1'], rows: [{ 1: 1 }], rowCount: 1, elapsedMs: 1 };
+
 interface World {
   state: GraphState;
   store: 'memory' | 'falkor' | null;
@@ -70,7 +73,7 @@ interface World {
 interface Harness {
   readonly world: World;
   readonly source: GraphSource;
-  readonly calls: { status: number; read: number };
+  readonly calls: { status: number; read: number; query: number };
   readonly sleeps: number[];
   readonly clock: Clock;
 }
@@ -88,7 +91,7 @@ function harness(
     payload: graph(A),
     ...world,
   };
-  const calls = { status: 0, read: 0 };
+  const calls = { status: 0, read: 0, query: 0 };
   const sleeps: number[] = [];
   let t = 1000;
   const status = (): SourceStatus => ({
@@ -124,7 +127,10 @@ function harness(
         if (w.fail !== undefined) return Promise.reject(w.fail);
         return Promise.resolve(w.payload);
       },
-      query: () => Promise.resolve(null),
+      query: () => {
+        calls.query += 1;
+        return w.fail === undefined ? Promise.resolve(ONE) : Promise.reject(w.fail);
+      },
       analyzeConfig: () => null,
       close: () => Promise.resolve(),
     },
@@ -431,7 +437,7 @@ describe('wait_for_ready: states and failures', () => {
       message: 'not a path inside the workspace: ../x.py',
     });
     expect(env.result).toBeNull();
-    expect(h.calls).toStrictEqual({ status: 1, read: 0 });
+    expect(h.calls).toStrictEqual({ status: 1, read: 0, query: 0 });
     expect(h.sleeps).toStrictEqual([]);
   });
 
@@ -454,6 +460,51 @@ describe('wait_for_ready: states and failures', () => {
     });
     expect(odd.sleeps).toStrictEqual([]);
     expect(odd.calls.read).toBe(1);
+  });
+
+  // Sprint 15D: an index of another process is writing the graph, which is what this tool waits for.
+  const notWhole = new EngineError({
+    kind: 'engine-rejected',
+    message: 'the graph at h:1/g is not whole',
+    notWhole: true,
+  });
+  it.each([
+    ['named files', { paths: ['src/a.py'] }, [{ path: 'src/a.py', freshness: 'fresh' }]],
+    ['no files', {}, []],
+  ])('a graph that is not whole is waited for: %s', async (_what, args, files) => {
+    const h = harness({ store: 'falkor', fail: notWhole }, (n, w) => {
+      if (n === 2) w.fail = undefined;
+    });
+    const env = await waitForReady(h.source, args, h.clock);
+    expect(env.error).toBeUndefined();
+    expect(resultOf(env)).toMatchObject({ ready: true, waited_ms: 2000, files });
+    expect(h.sleeps).toStrictEqual([1000, 1000]);
+  });
+
+  it.each([
+    ['named files', { paths: ['src/a.py'] }, null],
+    ['no files', {}, []],
+  ])('one that stays so: not ready at the timeout, %s', async (_what, args, files) => {
+    const h = harness({ store: 'falkor', fail: notWhole });
+    const env = await waitForReady(h.source, { ...args, timeout_ms: 1500 }, h.clock);
+    expect(env.error).toBeUndefined();
+    expect(resultOf(env)).toMatchObject({ ready: false, waited_ms: 1500, files });
+  });
+
+  it('no files under falkor: one small query, no read of the graph; its failure is read-failed', async () => {
+    const h = harness({ store: 'falkor' });
+    expect(resultOf(await waitForReady(h.source, {}, h.clock))).toMatchObject({ ready: true });
+    expect([h.calls.query, h.calls.read]).toEqual([1, 0]);
+    const down = harness({ store: 'falkor', fail: new Error('socket closed') });
+    const env = await waitForReady(down.source, {}, down.clock);
+    expect(env.error).toStrictEqual({ code: 'read-failed', message: 'socket closed' });
+    expect(down.sleeps).toStrictEqual([]);
+  });
+
+  it('no files under memory: nothing is asked at all', async () => {
+    const h = harness({ store: 'memory' });
+    expect(resultOf(await waitForReady(h.source, {}, h.clock))).toMatchObject({ ready: true });
+    expect([h.calls.query, h.calls.read]).toEqual([0, 0]);
   });
 
   it('is graph-unavailable when a ready source reads null', async () => {

@@ -19,6 +19,7 @@ import type { WorkspacePath } from '@cpg/model';
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, TimerApi, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { between, linesOf, openHost, streamOf } from '../test/support/folding-host';
 import { createEngine } from './engine';
 import type { StoreTarget, WatchEvent } from './port';
@@ -147,7 +148,7 @@ function engineOver(store: MemoryStore, watchBackend?: WatchBackend) {
         store: {
           ...store,
           graphName: graph,
-          read: async () => ({ data: [], wallMs: 1, serverMs: 1, meta: [], columns: [] }),
+          read: wholeRead,
           schemaVersion: () => Promise.resolve(undefined),
         },
         bootstrapReport: undefined,

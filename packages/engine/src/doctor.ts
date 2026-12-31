@@ -7,7 +7,7 @@ import { CPG_SCHEMA, errorMessage } from '@cpg/model';
 import { BUILTIN_LANGUAGES, type ParseService } from '@cpg/parse';
 import { TEST_HARNESS_PORTS, type CpgStoreConfig, type OpenedCpgStore } from '@cpg/store';
 import { PARSER_REMEDY } from './code-tier';
-import type { OpenFalkor } from './falkor-session';
+import { graphMark, type OpenFalkor } from './falkor-session';
 import type { DoctorCheck, DoctorConfig, DoctorEnv, DoctorReport } from './port';
 
 /** The oldest Node.js major cpg runs on (the root manifest's engines.node). */
@@ -158,11 +158,19 @@ async function checkGraph(
     ];
   }
   try {
-    const keyCheck = pass('graph-key', `graph key '${graph}' exists`);
+    let keyCheck = pass('graph-key', `graph key '${graph}' exists`);
     const expected = CPG_SCHEMA.version;
     let found: number | undefined;
     try {
       found = await opened.store.schemaVersion();
+      // Sprint 15D: every reader refuses such a graph, so it is not healthy.
+      if ((await graphMark(opened.store, config.queryTimeoutMs))?.unfinished === true) {
+        keyCheck = fail(
+          'graph-key',
+          `graph key '${graph}' is not whole: no index has finished on it since it was created. One may be running`,
+          INDEX_REMEDY(graph),
+        );
+      }
     } catch (error: unknown) {
       return [
         keyCheck,

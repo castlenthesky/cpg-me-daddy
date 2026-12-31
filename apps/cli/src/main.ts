@@ -15,11 +15,11 @@ import {
   isFileSync,
   bundledBasedpyright,
   locateBasedpyright,
-  locateTy,
   locateTypescript,
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
+  tyFinder,
 } from '@cpg/engine';
 import { gitRunner } from './git-changes';
 import { resolveInspectorBin, spawnInspector } from './inspector-process';
@@ -58,6 +58,13 @@ const io: Io = {
 const askGit = (root: string): ReturnType<typeof trackedIgnored> =>
   trackedIgnored(root, process.env);
 
+/** Finds ty, and downloads the pinned one once when there is none (sprint 15D). */
+const findTy = tyFinder({
+  env: process.env,
+  // On a terminal the progress line stands where this one goes.
+  say: (line) => io.err(`${process.stderr.isTTY ? '\r\x1b[2K' : ''}cpg: ${line}`),
+});
+
 const controller = new AbortController();
 process.once('SIGINT', () => controller.abort());
 
@@ -71,7 +78,7 @@ void run(process.argv.slice(2), io, {
   createEngine: (config) =>
     createEngine(config, {
       locateChecker: () => locateBasedpyright(process.env, isFileSync, bundledBasedpyright()),
-      locateTy: () => locateTy(process.env, isFileSync),
+      locateTy: findTy,
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),

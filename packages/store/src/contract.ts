@@ -92,7 +92,15 @@ export type WriteOp =
       /** Each a file or directory path; a directory removes its whole subtree. */
       readonly removals: readonly WorkspacePath[];
     }
-  | { readonly kind: 'merge-singleton'; readonly metadata: Properties }
+  /**
+   * With `createdAt` (sprint 15D) only the META_DATA that bears it is written, and none is created: on a
+   * graph that was dropped or recreated meanwhile nothing changes, and the receipt is `other-graph`.
+   */
+  | {
+      readonly kind: 'merge-singleton';
+      readonly metadata: Properties;
+      readonly createdAt?: string;
+    }
   /**
    * C-STORE INV-27 (controller decision 264, U7.1.1 part 2): marks each named FILE stale, its
    * `stale_reason` the entry's, when its code tier record holds a revision below `seq` and its status
@@ -108,7 +116,8 @@ export type WriteOp =
 
 export type NotApplied =
   | { readonly reason: 'stale-seq'; readonly current: number }
-  | { readonly reason: 'revision-unchanged'; readonly revision_id: string };
+  | { readonly reason: 'revision-unchanged'; readonly revision_id: string }
+  | { readonly reason: 'other-graph' };
 
 export interface WriteReceipt {
   readonly applied: boolean;

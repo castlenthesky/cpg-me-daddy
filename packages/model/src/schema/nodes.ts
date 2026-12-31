@@ -856,6 +856,13 @@ export const NODE_LABELS = [
         golden: 'redact',
         doc: 'The graph-wide write counter (C-STORE INV-28): every applied write statement advances it by 1.',
       },
+      {
+        name: 'unfinished',
+        type: 'bool',
+        cardinality: 'zeroOrOne',
+        golden: 'include',
+        doc: 'true from the creation or rebuild of the graph until an index has written all of it: until then the engine refuses to read it. false or absent: whole.',
+      },
     ]),
     firstWrittenIn: 'M0.4',
     doc: 'The single graph-wide metadata node. Not :CPG; a per-file replace never touches it except to advance its write_seq (INV-28).',

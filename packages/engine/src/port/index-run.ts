@@ -75,6 +75,8 @@ export interface IndexRequest {
   readonly session: EngineSession | null;
   /** v1 is not resumable: must be null. */
   readonly resumeFrom: readonly IndexedFile[] | null;
+  /** false: this run downloads no tool it lacks, and says so (`cpg verify`; sprint 15D). Default true. */
+  readonly download?: boolean;
 }
 
 /**

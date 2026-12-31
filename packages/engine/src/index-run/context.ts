@@ -8,7 +8,13 @@ import type { WorkspacePath } from '@cpg/model';
 import type { ProcessHost, Resolver } from '@cpg/resolve';
 import type { MemoryStore } from '@cpg/sink';
 import type { FileState, WriteOp, WriteReceipt } from '@cpg/store';
-import type { CheckerLinkOptions, CheckerLocation, TyLinkOptions, WarmResolver } from '../checker';
+import type {
+  CheckerLinkOptions,
+  CheckerLocation,
+  TyAsk,
+  TyLinkOptions,
+  WarmResolver,
+} from '../checker';
 import type { CodeTier, CodeTierResult } from '../code-tier';
 import type { EngineSession, IndexProgress, IndexRequest, StoreTarget } from '../port';
 import type { LocatePython, PythonValidator } from '../python-validity';
@@ -43,7 +49,7 @@ export interface IndexDeps {
   readonly processHost: ProcessHost;
   readonly locateChecker: () => CheckerLocation;
   readonly createChecker: (options: CheckerLinkOptions) => Resolver;
-  readonly locateTy: () => CheckerLocation;
+  readonly locateTy: (ask: TyAsk) => CheckerLocation | Promise<CheckerLocation>;
   readonly createTy: (options: TyLinkOptions) => Resolver;
   /** Forgets both checkers' records of the last run, and the files a watch resolved without them. */
   readonly resetCheckers: () => void;
