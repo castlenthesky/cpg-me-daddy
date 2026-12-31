@@ -20,6 +20,7 @@ const DEFINERS: readonly string[] = [
   'Pick#__call__().',
   'H#cb.',
   'H#go().',
+  '',
 ];
 const fqn = (name: string) => `\`m.py\`/${name}`;
 const VARIABLE = 50;
@@ -138,6 +139,8 @@ describe('a called variable: all that its type names, or nothing (decision 682)'
       ['Base#'],
       ['unresolved'],
     ],
+    ['a value of no known type', ['Tool#__call__().', VARIABLE], 'Unknown', [], ['unresolved']],
+    ['an unknown class', [VARIABLE], 'type[Unknown]', ['Base#'], ['unresolved']],
   ])('%s', async (_, definition, hover, types, expected) => {
     const answer = await placeTy(site('g'), at(...definition), ctx, sources(hover, at(...types)));
     const [status, ...targets] = expected;
@@ -252,12 +255,59 @@ describe('uses that are no call (decision 685)', () => {
   });
 });
 
+describe('a module is no target (C-RESOLVE)', () => {
+  it.each<readonly [RefSite['kind'], string]>([
+    ['import', 'module-binding'],
+    ['call', 'no-definition'],
+  ])('%s', async (kind, reason) => {
+    const answer = await placeTy(site('m', { kind }), at(''), ctx, sources());
+    expect(answer).toMatchObject({ status: 'unresolved', reason });
+  });
+});
+
+const TWO_NAMES = () => [
+  { module: 'w', relativeDepth: 0, imported: 'Base', local: 'Base' },
+  { module: 'v', relativeDepth: 0, imported: 'Child', local: 'Child' },
+];
+const ONE_IN_W = (file: string) =>
+  file === W ? [{ module: 'x', relativeDepth: 0, imported: 'one', local: 'one' }] : [];
+
+describe('the other branch of a hidden import (loop 15 decisions 694, 698)', () => {
+  it.each<readonly [string, string, string, readonly string[]]>([
+    ['half of what the name may be', 'Base#', "<class 'Base'> | Unknown", ['unresolved']],
+    ['all of it: the import is not in the union', 'Base#', "<class 'Base'>", ['resolved', 'Base#']],
+    [
+      'a name that no hidden import binds',
+      'Child#',
+      "<class 'Child'> | Unknown",
+      ['resolved', 'Child#'],
+    ],
+  ])('%s', async (_, name, hover, expected) => {
+    const answer = await placeBlanked(
+      site(name.replace('#', '')),
+      at(name),
+      ctx,
+      sources(hover, [], { importBindings: TWO_NAMES }),
+      { modules: new Set(['w']), wildcards: [] },
+    );
+    const [status, ...targets] = expected;
+    expect(links(answer)).toEqual([status, ...targets.map(fqn)]);
+  });
+});
+
 describe('in a file with a hidden wildcard import (decision 694)', () => {
   const hidden = { modules: new Set(['w']), wildcards: [W] };
   it('a name the wildcard declares is not what else has that name; another name is', async () => {
     const name = await placeBlanked(site('len'), at('one().'), ctx, sources(), hidden);
     const other = await placeBlanked(site('one'), at('one().'), ctx, sources(), hidden);
     expect([links(name), links(other)]).toEqual([['unresolved'], ['resolved', fqn('one().')]]);
+  });
+
+  it('nor what the wildcard file itself imports', async () => {
+    const given = sources(undefined, [], { importBindings: ONE_IN_W });
+    expect(links(await placeBlanked(site('one'), at('one().'), ctx, given, hidden))).toEqual([
+      'unresolved',
+    ]);
   });
 
   it('a method of the same name is no name of the wildcard', async () => {

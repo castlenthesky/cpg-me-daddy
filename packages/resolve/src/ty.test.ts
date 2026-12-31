@@ -335,6 +335,38 @@ describe('which sites are asked, and how it ends', () => {
     expect(fake.requests.map(({ method }) => method)).toContain('shutdown');
   });
 
+  it.each<readonly [string, Handling, string]>([
+    ['its type', { result: { contents: { value: 'def one() -> None' } } }, 'resolved'],
+    ['an error', { error: { code: -32603, message: 'internal' } }, 'unresolved'],
+  ])(
+    'a called variable: ty is asked for its type at the same place, and says %s',
+    async (_, hover, status) => {
+      const { fake, link } = linkOf({}, (method) => {
+        if (method === 'textDocument/hover') return hover;
+        return method === 'textDocument/definition'
+          ? { result: [loc('file:///ws/m.py', 5, 4), loc('file:///ws/m.py', 9, 4)] }
+          : HANDSHAKE(method, {}, 0);
+      });
+      const definitions = {
+        ...SUITE_DEFINITIONS,
+        symbolAt: (_file: string, row: number) => (row === 5 ? '`m.py`/one().' : undefined),
+      };
+      await link.open({ rootPath: '/ws', definitions });
+      const { resolutions } = await link.resolve(USE, [{ ...call, nameParts: ['g'] }]);
+      expect(resolutions.map((answer) => answer.status)).toEqual([status]);
+      const asks = fake.requests.filter(({ method }) => method === 'textDocument/hover');
+      expect(asks).toMatchObject([
+        {
+          params: {
+            textDocument: { uri: 'file:///ws/b/use.py' },
+            position: { line: 1, character: 7 },
+          },
+        },
+      ]);
+      await link.close();
+    },
+  );
+
   it('what lands in the standard library ty ships is a builtin', async () => {
     const uri = `file:///c/ty/vendored/typeshed/${'0'.repeat(40)}/stdlib/builtins.pyi`;
     const { link } = await opened({ outsideExternal: true }, (method) =>

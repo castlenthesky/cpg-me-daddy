@@ -229,6 +229,12 @@ describe('withoutModules: the text ty is given', () => {
     expect(hide('import a.b, json, c as d\n', 'a', 'a.b', 'c')).toMatch(/\bimport json\b/);
   });
 
+  it('with only `a.b` hidden, `a` itself stays what it is', () => {
+    const shown = hide('import a.b\n', 'a.b');
+    expect(shown).not.toMatch(/\ba\.b\b/);
+    expect(shown).not.toMatch(/\ba\s*=/);
+  });
+
   it('two hidden modules of one file are both gone', () => {
     const shown = hide('from .f import x\nfrom ..g import y\nfrom .h import z\n', '.f', '..g');
     expect(shown).not.toMatch(/\.f|\.\.g/);
