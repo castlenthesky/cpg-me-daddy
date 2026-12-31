@@ -59,20 +59,25 @@ export function codeOf(text: string): string {
 
 /** The offset after the bracket that closes the one at `open`. */
 export function pastBracket(code: string, open: number): number {
+  const bracket = /[()[\]{}]/g;
+  bracket.lastIndex = open;
   let depth = 0;
-  for (let i = open; i < code.length; i += 1) {
-    if ('([{'.includes(code.charAt(i))) depth += 1;
-    else if (')]}'.includes(code.charAt(i)) && (depth -= 1) === 0) return i + 1;
+  for (let at = bracket.exec(code); at !== null; at = bracket.exec(code)) {
+    depth += '([{'.includes(at[0]) ? 1 : -1;
+    if (depth === 0) return at.index + 1;
   }
   return code.length;
 }
 
 /** The first of `chars` in `span` that stands outside brackets; the end of `span` without one. */
 function outside(code: string, [from, to]: Span, chars: string): number {
-  let i = from;
-  while (i < to && !chars.includes(code.charAt(i)))
-    i = '([{'.includes(code.charAt(i)) ? pastBracket(code, i) : i + 1;
-  return Math.min(i, to);
+  const stop = new RegExp(`[([{${chars}]`, 'g');
+  stop.lastIndex = from;
+  for (let at = stop.exec(code); at !== null && at.index < to; at = stop.exec(code)) {
+    if (chars.includes(at[0])) return at.index;
+    stop.lastIndex = pastBracket(code, at.index);
+  }
+  return to;
 }
 
 /** The parts of `span` that commas outside brackets divide. */
