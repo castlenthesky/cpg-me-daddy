@@ -340,7 +340,7 @@ describe('attachGraph: memory', () => {
     const events = [
       { ...READY_EVENT, filesWithoutChecker: 0 },
       { ...batchEvent(1), filesWithoutChecker: 3 },
-      { ...batchEvent(2), filesWithoutChecker: 2 },
+      { ...batchEvent(2), cause: 'cascade', filesWithoutChecker: 2 } as const,
     ];
     for (const event of events) {
       h.fake.watch().emit(event);
@@ -528,6 +528,7 @@ describe('attachGraph: falkor', () => {
     ]);
     expect(h.fake.calls).toEqual(['connect-read']);
     expect(h.source.status()).toMatchObject({ store: 'falkor', generation: 1, updatedAt: 1000 });
+    expect(h.source.status().filesWithoutChecker).toBeUndefined();
   });
 
   it('reads afresh on every call', async () => {

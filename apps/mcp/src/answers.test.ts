@@ -150,6 +150,7 @@ describe('graph_status', () => {
       stale_files: null,
       damaged_files: null,
       unextracted: null,
+      files_without_checker_answers: null,
       packages: null,
     });
   });

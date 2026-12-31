@@ -17,6 +17,7 @@ import {
 import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { CheckerLocation } from './checker';
 import { createEngine } from './engine';
 import type { CpgEngine, StoreTarget, WatchEvent, WatchRequest } from './port';
 
@@ -26,7 +27,7 @@ function wp(s: string): WorkspacePath {
 }
 
 type Spec = Readonly<Record<string, string>>;
-/** What a save does to each path: its new text, or null for a file that is deleted. */
+/** What a save does to each path: its new text, or null for a file, or a folder (`a/`), that is deleted. */
 type Save = Readonly<Record<string, string | null>>;
 
 const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
@@ -56,7 +57,7 @@ async function put(root: string, spec: Save): Promise<void> {
     const abs = join(root, ...path.split('/'));
     /* oxlint-disable no-await-in-loop -- one file after the other */
     if (text === null) {
-      await rm(abs);
+      await rm(abs, { recursive: true });
       continue;
     }
     await mkdir(dirname(abs), { recursive: true });
@@ -150,6 +151,10 @@ async function watching(
   spec: Spec,
   answer: Answer,
   config: Partial<WatchRequest['config']> = {},
+  /** Awaited before each write once the watch is ready; what it throws, the store throws. */
+  onWrite: (op: Written, save: Watching['save']) => Promise<void> | void = () => {},
+  /** What looking for either checker gives. */
+  found: CheckerLocation = { kind: 'found', command: '/opt/checker' },
 ): Promise<Watching> {
   const root = await mkdtemp(join(tmpdir(), 'cpg-checker-links-'));
   roots.push(root);
@@ -159,9 +164,11 @@ async function watching(
   const write = memory.write.bind(memory);
   memory.write = async (...args) => {
     ops.push(args[0]);
+    if (isReady) await onWrite(args[0], save);
     return write(...args);
   };
   const asked: string[] = [];
+  let isReady = false;
   let current = answer;
   let fire: ((events: readonly RawWatchEvent[]) => void) | undefined;
   const capabilities = {
@@ -180,7 +187,6 @@ async function watching(
       return { capabilities, close: async () => {} };
     },
   };
-  const found = { kind: 'found', command: '/opt/checker' } as const;
   const engine = createEngine(
     { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
     {
@@ -217,6 +223,7 @@ async function watching(
   await until(() => events.some(({ kind }) => kind === 'ready'), 'ready');
   ops.length = 0;
   asked.length = 0;
+  isReady = true;
   const known = new Set(Object.keys(spec));
   const save = async (change: Save): Promise<void> => {
     await put(root, change);
@@ -226,7 +233,9 @@ async function watching(
         const kind = text === null ? 'deleted' : known.has(path) ? 'changed' : 'created';
         if (text === null) known.delete(path);
         else known.add(path);
-        return { kind, path: join(root, path), entry: 'file', observedAt: Date.now() };
+        const entry = path.endsWith('/') ? 'directory' : 'file';
+        const at = join(root, path.replace(/\/$/, ''));
+        return { kind, path: at, entry, observedAt: Date.now() };
       }),
     );
     await until(
@@ -391,13 +400,13 @@ const PYTHON: readonly Case[] = [
     what: '7: a stub placed beside the module',
     files: PY,
     save: { 'lib.pyi': 'from t import Y\n\n\ndef make() -> Y: ...\n' },
-    names: ['app.py', 'lib.pyi'],
+    names: ['app.py'],
   },
   {
     what: '7b: a stub that was there beside the module',
     files: { ...PY, 'lib.pyi': 'from t import X\n\n\ndef make() -> X: ...\n' },
     save: { 'lib.pyi': 'from t import Y\n\n\ndef make() -> Y: ...\n' },
-    names: ['app.py', 'lib.pyi'],
+    names: ['app.py'],
   },
   {
     what: '7c: a file that only the stub imports',
@@ -408,6 +417,16 @@ const PYTHON: readonly Case[] = [
     },
     save: { 'low.py': 'from t import X, Y\n\n\nclass Z(Y):\n    pass\n' },
     names: ['app.py', 'low.py'],
+  },
+  {
+    what: '7e: the folder of a stub is deleted',
+    files: {
+      ...PY,
+      'pkg/__init__.pyi': 'from t import X\n\n\ndef make() -> X: ...\n',
+      'app.py': 'from pkg import make\n\n\n[make()][0].go()\n',
+    },
+    save: { 'pkg/': null },
+    names: ['app.py'],
   },
   {
     what: '7d: the package of a module it imports',
@@ -441,6 +460,16 @@ const PYTHON: readonly Case[] = [
     names: ['app.py', 'lib.py'],
   },
   {
+    what: '12: a file between them that does not parse whole',
+    files: {
+      ...PY,
+      'low.py': makes('X'),
+      'lib.py': 'from low import make b\n\n\nclass C:\n    def f(self\n',
+    },
+    save: { 'low.py': makes('Y') },
+    names: ['app.py', 'low.py'],
+  },
+  {
     what: '14a: the Python version of the project',
     files: { ...PY, 'pyproject.toml': '[project]\nname = "p"\nrequires-python = ">=3.10"\n' },
     save: { 'pyproject.toml': '[project]\nname = "p"\nrequires-python = ">=3.12"\n' },
@@ -456,11 +485,176 @@ const PYTHON: readonly Case[] = [
     what: '14c: a __builtins__.pyi in the root is created',
     files: PY,
     save: { '__builtins__.pyi': 'def reveal() -> int: ...\n' },
-    names: ['__builtins__.pyi', 'app.py'],
+    names: ['app.py'],
+  },
+  {
+    what: '7f: the stub is a package beside a module',
+    files: { ...PY, 'lib/__init__.pyi': 'from t import X\n\n\ndef make() -> X: ...\n' },
+    save: { 'lib/__init__.pyi': 'from t import Y\n\n\ndef make() -> Y: ...\n' },
+    names: ['app.py'],
+  },
+  {
+    what: '7g: the stub of a package is created',
+    files: { 't.py': T_PY, 'lib/__init__.py': makes('X'), 'app.py': APP_PY },
+    save: { 'lib/__init__.pyi': 'from t import Y\n\n\ndef make() -> Y: ...\n' },
+    names: ['app.py'],
+  },
+  {
+    what: '7h: what a stub imports by a relative name, in parentheses',
+    files: {
+      't.py': T_PY,
+      'pkg/__init__.py': '',
+      'pkg/lib.py': makes('X'),
+      'pkg/lib.pyi':
+        'from . import (\n    a,  # not this one\n    low,\n)\n\n\ndef make() -> low.Z: ...\n',
+      'pkg/a.py': 'A = 1\n',
+      'pkg/low.py': 'from t import X, Y\n\n\nclass Z(X):\n    pass\n',
+      'app.py': 'from pkg.lib import make\n\n\n[make()][0].go()\n',
+    },
+    save: { 'pkg/low.py': 'from t import X, Y\n\n\nclass Z(Y):\n    pass\n' },
+    names: ['app.py', 'pkg/low.py'],
+  },
+  {
+    what: '9: a file it reaches through another is moved away',
+    files: {
+      ...PY,
+      'low.py': makes('X'),
+      'lib.py': 'import low\n\n\ndef make():\n    return low.make()\n',
+    },
+    save: { 'low.py': null, 'moved.py': makes('X') },
+    names: ['app.py', 'lib.py', 'moved.py'],
+  },
+  {
+    what: '11: a module whose name is given to importlib.import_module',
+    files: {
+      ...PY,
+      'lib.py': '',
+      'a/__init__.py': '',
+      'a/b.py': makes('X'),
+      'app.py': "import importlib\n\n\n[importlib.import_module('a.b').make()][0].go()\n",
+    },
+    save: { 'a/b.py': makes('Y') },
+    names: ['a/b.py', 'app.py'],
+  },
+  {
+    what: '11: a module whose name is given to __import__',
+    files: { ...PY, 'app.py': '[__import__("lib").make()][0].go()\n' },
+    save: { 'lib.py': makes('Y') },
+    names: ['app.py', 'lib.py'],
+  },
+  {
+    what: '14d: the project file is deleted',
+    files: { ...PY, 'pyproject.toml': '[project]\nname = "p"\nrequires-python = ">=3.10"\n' },
+    save: { 'pyproject.toml': null },
+    names: ['app.py'],
+  },
+  {
+    what: "14e: ty's own configuration is deleted",
+    files: { ...PY, 'ty.toml': '[environment]\npython-version = "3.12"\n' },
+    save: { 'ty.toml': null },
+    names: ['app.py'],
+  },
+  {
+    what: '16: two files that import each other',
+    files: {
+      ...PY,
+      'lib.py': 'import low\n\n\ndef make():\n    return low.make()\n',
+      'low.py': `import lib\n${makes('X')}`,
+    },
+    save: { 'low.py': `import lib\n${makes('Y')}` },
+    names: ['app.py', 'low.py'],
   },
 ];
 
 const TYPESCRIPT: readonly Case[] = [
+  {
+    what: '10: the file of the target, which it does not import',
+    files: {
+      ...TS,
+      'lib.ts': '',
+      'g.ts': "import type { X } from './t';\ndeclare global {\n  function make(): X;\n}\n",
+      'app.ts': 'export {};\n[make()][0]!.go();\n',
+    },
+    save: { 't.ts': `${T_TS}// saved\n` },
+    names: ['app.ts', 't.ts'],
+  },
+  {
+    what: '12b: a type that names its module itself',
+    files: {
+      ...TS,
+      'low.ts': "import { X, Y } from './t';\nexport class Z extends X {}\n",
+      'lib.ts': "export declare const make: () => import('./low').Z;\n",
+    },
+    save: { 'low.ts': "import { X, Y } from './t';\nexport class Z extends Y {}\n" },
+    names: ['app.ts', 'low.ts'],
+  },
+  {
+    what: '13d: a file is given a global declaration',
+    files: { ...TS, 'g.ts': 'export {};\n' },
+    save: { 'g.ts': "import type { X } from './t';\ndeclare global {\n  function make(): X;\n}\n" },
+    names: ['app.ts', 'g.ts'],
+  },
+  {
+    what: '13e: a file loses its global declaration',
+    files: {
+      ...TS,
+      'g.ts': "import type { X } from './t';\ndeclare global {\n  function make(): X;\n}\n",
+    },
+    save: { 'g.ts': 'export {};\n' },
+    names: ['app.ts', 'g.ts'],
+  },
+  {
+    what: '13f: a file with a global declaration is deleted',
+    files: {
+      ...TS,
+      'g.ts': "import type { X } from './t';\ndeclare global {\n  function make(): X;\n}\n",
+    },
+    save: { 'g.ts': null },
+    names: ['app.ts'],
+  },
+  {
+    what: '13g: what a file with a global declaration imports',
+    files: {
+      ...TS,
+      'low.ts': "import { X, Y } from './t';\nexport class Z extends X {}\n",
+      'g.ts': "import type { Z } from './low';\ndeclare global {\n  function make(): Z;\n}\n",
+      'app.ts': 'export {};\n[make()][0]!.go();\n',
+    },
+    save: { 'low.ts': "import { X, Y } from './t';\nexport class Z extends Y {}\n" },
+    names: ['app.ts', 'low.ts'],
+  },
+  {
+    what: '13h: what a declaration file with a global declaration imports',
+    files: {
+      ...TS,
+      'low.ts': "import { X, Y } from './t';\nexport class Z extends X {}\n",
+      'g.d.ts': "import type { Z } from './low';\ndeclare global {\n  function make(): Z;\n}\n",
+      'app.ts': 'export {};\n[make()][0]!.go();\n',
+    },
+    save: { 'low.ts': "import { X, Y } from './t';\nexport class Z extends Y {}\n" },
+    names: ['app.ts', 'low.ts'],
+  },
+  {
+    what: '13i: what a declaration file it imports imports',
+    files: {
+      ...TS,
+      'low.ts': "import { X, Y } from './t';\nexport class Z extends X {}\n",
+      'types.d.ts': "import type { Z } from './low';\nexport declare function make(): Z;\n",
+      'app.ts': "import { make } from './types';\n[make()][0]!.go();\n",
+    },
+    save: { 'low.ts': "import { X, Y } from './t';\nexport class Z extends Y {}\n" },
+    names: ['app.ts', 'low.ts'],
+  },
+  {
+    what: '13j: a declaration file is deleted',
+    files: {
+      ...TS,
+      'types.d.ts': "import type { X } from './t';\nexport declare function make(): X;\n",
+      'app.ts': "import { make } from './types';\n[make()][0]!.go();\n",
+    },
+    save: { 'types.d.ts': null },
+    names: ['app.ts'],
+  },
   {
     what: '2: the written return type of the imported function',
     files: TS,
@@ -482,7 +676,8 @@ const TYPESCRIPT: readonly Case[] = [
     files: {
       ...TS,
       'low.ts': makesTs('X'),
-      'lib.ts': "export { make } from './low';\nexport const broken = = ;\n",
+      // The damage is in the statement itself, so no IMPORT is read from it.
+      'lib.ts': "export { make } b from './low';\n",
     },
     save: { 'low.ts': makesTs('Y') },
     names: ['app.ts', 'low.ts'],
@@ -496,6 +691,16 @@ const TYPESCRIPT: readonly Case[] = [
     },
     save: { 'g.ts': "import type { Y } from './t';\ndeclare global {\n  function make(): Y;\n}\n" },
     names: ['app.ts', 'g.ts'],
+  },
+  {
+    what: '13c: the folder of a declaration file is deleted',
+    files: {
+      ...TS,
+      'types/m.d.ts': "import type { X } from '../t';\nexport declare function make(): X;\n",
+      'app.ts': "import { make } from './types/m';\n[make()][0]!.go();\n",
+    },
+    save: { 'types/': null },
+    names: ['app.ts'],
   },
   {
     what: '13b: a declaration file',
@@ -543,28 +748,73 @@ describe('a save takes back the answers of a checker that may rest on it (C-WATC
     });
   });
 
-  it('21: an external answer of the checker is taken back too', async () => {
-    const w = await watching(PY, (ref, _file, by) =>
-      isGo(ref) ? { refId: ref.id, status: 'external', resolvedBy: by, confidence: 1 } : undefined,
-    );
-    const reasonOf = async (): Promise<unknown> => {
+  it.each(['external', 'ambiguous'] as const)(
+    "21: an %s answer of the checker is taken back too, one of cpg's own is not",
+    async (status) => {
+      const candidates = ['X', 'Y'].map((c) => ({
+        fqn: `\`t.py\`/${c}#go().`,
+        filePath: wp('t.py'),
+      }));
+      const ownText = 'from lib import make\n\n\nlen([])\n';
+      const w = await watching({ ...PY, 'own.py': ownText }, (ref, _file, by) =>
+        isGo(ref)
+          ? {
+              refId: ref.id,
+              status,
+              resolvedBy: by,
+              confidence: status === 'external' ? 1 : 0.5,
+              ...(status === 'ambiguous' ? { target: candidates[0], candidates } : {}),
+            }
+          : undefined,
+      );
+      const statusOf = async (file: string): Promise<unknown> => {
+        const { nodes } = await w.memory.readAll();
+        return nodes.find(({ id }) => id === `file:${file}:CALL:$root:0`)?.data?.[
+          'resolution_status'
+        ];
+      };
+      // cpg's own external answer: `len`, a builtin, as an edge to its symbol.
+      const ownCalls = async (): Promise<string[]> =>
+        (await w.memory.readAll()).edges
+          .filter((e) => e.type === 'CALLS' && e.source === 'file:own.py:CALL:$root:0')
+          .map((e) => e.target);
+      const own = await ownCalls();
+      expect(own).toHaveLength(1);
+      expect([await statusOf('app.py'), (await goLinks(w)).length]).toEqual(
+        status === 'external' ? ['external', 0] : [undefined, 2],
+      );
+      await w.save({ 'lib.py': makes('Y') });
+      expect([await statusOf('app.py'), await goLinks(w)]).toEqual(['unresolved', []]);
+      expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
+      expect(await ownCalls()).toEqual(own);
+      expect(JSON.stringify(w.ops)).not.toContain('own.py');
+      expect(warnings(w)).toEqual([tookBack(1, 'lib.py')]);
+    },
+  );
+
+  it('12: the damaged files of these cases give no import of their own', async () => {
+    const damaged = [...PYTHON, ...TYPESCRIPT].filter(({ what }) => what.startsWith('12:'));
+    expect(damaged).toHaveLength(2);
+    const imports = damaged.map(async ({ files }) => {
+      const w = await watching(files, () => undefined);
       const { nodes } = await w.memory.readAll();
-      return nodes.find(({ id }) => id === 'file:app.py:CALL:$root:0')?.data?.['resolution_status'];
-    };
-    expect(await reasonOf()).toBe('external');
-    await w.save({ 'lib.py': makes('Y') });
-    expect(await reasonOf()).toBe('unresolved');
-    expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
+      return nodes.filter(({ id, type }) => type === 'IMPORT' && id.startsWith('file:lib.'));
+    });
+    expect(await Promise.all(imports)).toEqual([[], []]);
   });
 
-  it('10: a file that leads there and holds no answer of the checker is named, and not written', async () => {
-    const w = await watching(PY, () => undefined);
-    await w.save({ 'lib.py': makes('Y') });
-    expect(await goLinks(w)).toEqual([]);
-    expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
-    expect(JSON.stringify(w.ops)).not.toContain('file:app.py');
-    expect(warnings(w)).toEqual([]);
-  });
+  it.each([60_000, 0])(
+    '10: a file that leads there and holds no answer of the checker is named, not written and not stale (budget %i)',
+    async (cascadeBudgetMs) => {
+      const w = await watching(PY, () => undefined, { cascadeBudgetMs });
+      await w.save({ 'lib.py': makes('Y') });
+      expect(await goLinks(w)).toEqual([]);
+      expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
+      expect(JSON.stringify(w.ops)).not.toContain('app.py');
+      expect(w.events.filter((e) => e.kind === 'batch' && e.cause === 'cascade')).toEqual([]);
+      expect(warnings(w)).toEqual([]);
+    },
+  );
 });
 
 /** X#go of the caller's own language. */
@@ -580,6 +830,42 @@ describe('what a save leaves alone', () => {
     expect(await goLinks(w)).toEqual([link]);
     expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
     expect(JSON.stringify(w.ops)).not.toContain('other.py');
+  });
+
+  it('a stub or a declaration file that does not lead to the saved file takes nothing back', async () => {
+    const stub = 'from t import X\n\n\ndef make() -> X: ...\n';
+    const types = "import type { X } from './t';\nexport declare function make(): X;\n";
+    const files = {
+      ...PY,
+      ...TS,
+      'lib.pyi': stub,
+      'types.d.ts': types,
+      'n.py': '',
+      'n.ts': 'export {};\n',
+    };
+    const w = await watching(files, both);
+    await w.save({ 'n.py': 'N = 1\n', 'n.ts': 'export const N = 1;\n' });
+    expect(await goLinks(w)).toEqual([APP_LINK, APP_LINK_TS]);
+    expect(await named(w)).toEqual({ ty: ['n.py'], 'ts-checker': ['n.ts'] });
+    expect(warnings(w)).toEqual([]);
+  });
+
+  it('a stub that a batch wrote is followed as one that was there', async () => {
+    const w = await watching(
+      {
+        ...PY,
+        'low.py': 'from t import X\n\n\nclass Z(X):\n    pass\n',
+        'use.py': APP_PY.replace('lib', 'lib2'),
+        'lib2.py': makes('X'),
+      },
+      X_PY,
+    );
+    await w.save({ 'lib2.pyi': '' });
+    expect(await goLinks(w)).toEqual([APP_LINK]);
+    await w.save({ 'lib2.pyi': 'from low import Z\n\n\ndef make() -> Z: ...\n' });
+    await w.save({ 'low.py': 'from t import Y\n\n\nclass Z(Y):\n    pass\n' });
+    expect(await goLinks(w)).toEqual([APP_LINK]);
+    expect(await named(w)).toEqual({ ty: ['low.py', 'use.py'] });
   });
 
   it("14: a changed pyproject.toml leaves TypeScript's answers alone, a changed .d.ts Python's", async () => {
@@ -600,6 +886,44 @@ describe('what a save leaves alone', () => {
     await again.save({ 'd.d.ts': 'export type D = string;\n' });
     expect(await goLinks(again)).toEqual([APP_LINK]);
     expect(await named(again)).toEqual({ 'ts-checker': ['app.ts'] });
+  });
+
+  it('14: a project file changes what every file of its language may be answered: one with an open call is named', async () => {
+    const open = {
+      'open.py': 'def f(k):\n    k.stay()\n',
+      'open.ts': 'export const f = (k: any): void => k.stay();\n',
+    };
+    const w = await watching({ ...PY, ...TS, ...open }, both);
+    await w.save({ 'ty.toml': '[environment]\npython-version = "3.12"\n' });
+    expect(await named(w)).toEqual({ ty: ['app.py', 'open.py'] });
+    expect(warnings(w)).toEqual([tookBack(1, 'ty.toml')]);
+    await w.save({ 'd.d.ts': 'export {};\n' });
+    expect(await named(w)).toEqual({
+      ty: ['app.py', 'open.py'],
+      'ts-checker': ['app.ts', 'open.ts'],
+    });
+    expect(JSON.stringify(w.ops)).not.toContain('file:open');
+  });
+
+  it('14: a ty.toml or a __builtins__.pyi in a folder below the root takes nothing back', async () => {
+    const below = { 'sub/ty.toml': '[environment]\n', 'sub/__builtins__.pyi': 'x: int\n' };
+    const w = await watching({ ...PY, ...below }, X_PY);
+    await w.save({
+      'sub/ty.toml': '[environment]\npython-version = "3.12"\n',
+      'sub/__builtins__.pyi': 'x: str\n',
+    });
+    expect(await goLinks(w)).toEqual([APP_LINK]);
+    expect(await named(w)).toEqual({});
+  });
+
+  it("14b: with no time left a changed ty.toml marks ty's files stale for it, and leaves TypeScript alone", async () => {
+    const w = await watching({ ...PY, ...TS }, both, { cascadeBudgetMs: 0 });
+    await w.save({ 'ty.toml': '[environment]\npython-version = "3.12"\n' });
+    const marks = w.ops.flatMap((op) => (op.kind === 'mark-stale' ? op.files : []));
+    expect(marks).toEqual([{ file: 'app.py', stale_reason: 'file:ty.toml' }]);
+    expect(warnings(w)).toEqual([tookBack(1, 'ty.toml')]);
+    expect(await goLinks(w)).toEqual([APP_LINK_TS]);
+    expect(await named(w)).toEqual({ ty: ['app.py'] });
   });
 
   it('20: with the checkers off a save that only changes a body writes its own file and says nothing', async () => {
@@ -658,16 +982,51 @@ describe('after answers were taken back', () => {
       .filter(({ id }) => /^file:[^:]+\.py$/.test(id))
       .map((n) => n.data?.['status']);
     expect(new Set(states)).toEqual(new Set(['ready']));
+    expect(counts(w).at(-1)).toBe(4);
+    expect(warnings(w)).toEqual([tookBack(3, 'lib.py')]);
+  });
+
+  it('17: a save while the drain runs is taken at once, and the drain ends as without it', async () => {
+    const files = { 't.py': T_PY, 'lib.py': makes('X'), 'a1.py': APP_PY, 'a2.py': APP_PY };
+    let second: Promise<void> | undefined;
+    const w = await watching(files, X_PY, { cascadeBudgetMs: 0 }, async (op, save) => {
+      if (op.kind !== 'replace-file' || op.file !== 'a1.py' || second !== undefined) return;
+      second = save({ 'lib.py': makes('X') });
+      // The write is held until the save has reached the watch.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    await w.save({ 'lib.py': makes('Y') });
+    await until(() => second !== undefined, 'the drain');
+    await second;
+    const written = () => w.ops.flatMap((op) => (op.kind === 'replace-file' ? [op.file] : []));
+    await until(() => written().length >= 4, 'the last file of the drain');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(written()).toEqual(['lib.py', 'a1.py', 'lib.py', 'a2.py']);
+    expect(await goLinks(w)).toEqual([]);
+    expect(await named(w)).toEqual({ ty: ['a1.py', 'a2.py', 'lib.py'] });
+    expect((await health(w)).state).toBe('pass');
+    expect(warnings(w)).toEqual([tookBack(2, 'lib.py')]);
+  });
+
+  it('a write that is refused once and tried again: one warning, with the number of files', async () => {
+    let refused = 0;
+    const w = await watching(PY, X_PY, {}, (op) => {
+      if (op.kind !== 'replace-file' || op.file !== 'app.py' || refused > 0) return;
+      refused += 1;
+      throw new Error('the store is busy');
+    });
+    await w.save({ 'lib.py': makes('Y') });
+    expect([refused, await goLinks(w)]).toEqual([1, []]);
+    expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
+    expect(warnings(w).filter((message) => message.includes('type checker'))).toEqual([
+      tookBack(1, 'lib.py'),
+    ]);
   });
 });
 
-/** What ready and each batch say of the files without a checker's answers. */
+/** What ready and every batch, a cascade's among them, say of the files without a checker's answers. */
 const counts = ({ events }: Watching): unknown[] =>
-  events.flatMap((e) =>
-    e.kind === 'ready' || (e.kind === 'batch' && e.cause !== 'cascade')
-      ? [e.filesWithoutChecker]
-      : [],
-  );
+  events.flatMap((e) => (e.kind === 'ready' || e.kind === 'batch' ? [e.filesWithoutChecker] : []));
 
 describe('what the user is told', () => {
   it('21b: one warning in a watch, at the first save that takes answers back, with its number', async () => {
@@ -699,11 +1058,34 @@ describe('what the user is told', () => {
     const w = await watching({ ...PY, 'n.txt': 'n\n' }, X_PY);
     await w.save({ 'lib.py': makes('Y') });
     await w.save({ 'n.txt': 'm\n' });
-    expect(counts(w)).toEqual([0, 2, 2]);
+    // ready, the save, its cascade, the save of a text.
+    expect(counts(w)).toEqual([0, 2, 2, 2]);
     await stop();
     const off = await watching(PY, X_PY, { resolve: OFF });
     await off.save({ 'lib.py': makes('Y') });
     expect(counts(off)).toEqual([undefined, undefined]);
+  });
+
+  it('a checker that was looked for and not found: no number, and no answer to take back', async () => {
+    const lost = { kind: 'unavailable', reason: 'not here' } as const;
+    const w = await watching({ ...PY, ...TS }, both, {}, () => {}, lost);
+    await w.save({ 'lib.py': makes('Y'), 'lib.ts': makesTs('Y') });
+    expect(new Set(counts(w))).toEqual(new Set([undefined]));
+    expect(warnings(w).filter((message) => message.includes('lost the answers'))).toEqual([]);
+    expect((await health(w)).detail).not.toContain('hold no answers');
+  });
+
+  it('21b: the number is of files, in both languages, not of links', async () => {
+    const files = { ...PY, ...TS, 'app.py': `${APP_PY}[make()][0].go()\n`, 'more.py': APP_PY };
+    const w = await watching(files, both);
+    expect(await goLinks(w)).toHaveLength(4);
+    await w.save({ 'lib.py': makes('Y'), 'lib.ts': makesTs('Y') });
+    expect(await goLinks(w)).toEqual([]);
+    expect(warnings(w)).toEqual([tookBack(3, 'lib.py')]);
+    expect(counts(w)).toEqual([0, 5, 5]);
+    expect((await health(w)).detail).toMatch(
+      /^3 file\(s\) hold no answers of the checker ty: app\.py, lib\.py, more\.py; 2 file\(s\) hold no answers of the checker ts-checker: app\.ts, lib\.ts; /,
+    );
   });
 
   it('21d: the text starts with the count and lists the first 20 paths; the state stays pass', async () => {
