@@ -5,6 +5,7 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRecord, toWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type {
+  DefinitionLookup,
   DefinitionSite,
   ProcessHost,
   RefSite,
@@ -21,7 +22,8 @@ import type {
 } from '../contract';
 import { isModuleTarget } from '../python-path';
 import { ambiguous, unresolved } from '../resolution';
-import { LanguageServer } from './server';
+import type { RpcOutcome } from './connection';
+import { LanguageServer, type LanguageServerOptions } from './server';
 
 /** M-RESOLVE-warmup: 12 requests in flight (sequential never finishes; unbounded floods the server). */
 const DEFAULT_CONCURRENCY = 12;
@@ -61,6 +63,31 @@ export interface LspLinkOptions {
 /** Where a location outside the workspace is: the language's own library, or an installed one. */
 export type OutsideKind = 'builtin' | 'library';
 
+/** What a link's own server is told and asked beyond the command and the root (`LanguageServerOptions`). */
+export type LinkServerOptions = Pick<
+  LanguageServerOptions,
+  'initializationOptions' | 'refuses' | 'onShowMessage'
+>;
+
+/** What `placeAnswer` reads of the workspace for one answer. */
+export interface PlaceContext {
+  readonly canonical: (uri: string) => Promise<WorkspacePath | undefined>;
+  readonly isIndexed: (filePath: WorkspacePath) => boolean;
+  /** The exact lookup each kept location maps through (controller decision 193). */
+  readonly symbolAt: (filePath: WorkspacePath, row: number, column: number) => string | undefined;
+  readonly warming: boolean;
+  readonly resolvedBy: string;
+  /** What a location outside the root is (`LspLinkOptions.outsideExternal`). */
+  readonly outside?: (uri: string) => OutsideKind | undefined;
+}
+
+/** What a link's own `place` may read beside the context. */
+export interface PlaceSources {
+  readonly definitions: DefinitionLookup;
+  /** The result of another request at the site; undefined when the server gave none. */
+  readonly ask: (method: 'textDocument/hover' | 'textDocument/typeDefinition') => Promise<unknown>;
+}
+
 interface Session {
   readonly workspace: ResolverWorkspace;
   readonly rootPath: string;
@@ -70,7 +97,7 @@ interface Session {
 }
 
 const trimRoot = (r: string) => r.replace(/\/+$/, '');
-const absPath = (r: string, f: WorkspacePath) => `${trimRoot(r)}/${f}`;
+export const absPath = (r: string, f: WorkspacePath) => `${trimRoot(r)}/${f}`;
 const fileUri = (r: string, f: WorkspacePath) => pathToFileURL(absPath(r, f)).href;
 const under = (r: string, p: string) => p === trimRoot(r) || p.startsWith(`${trimRoot(r)}/`);
 function toWs(root: string, abs: string): WorkspacePath | undefined {
@@ -128,8 +155,44 @@ export abstract class LspCheckerLink implements Resolver {
   protected readonly asksCold: boolean = false;
   private coldExpired = false;
 
+  /**
+   * Whether the link stops asking once as many asked sites in a row have timed out as it keeps in flight,
+   * with no reply to any site in between, a late one included (loop 15 decision 690): each site from then
+   * on is `backend-unavailable`. Default false.
+   */
+  protected readonly stopsWhenSilent: boolean = false;
+  private timeoutsInARow = 0;
+  private silent = false;
+  /** Whether the link has stopped asking. */
+  protected get isSilent(): boolean {
+    return this.silent;
+  }
+  private get concurrency(): number {
+    return Math.max(1, this.options.concurrency ?? DEFAULT_CONCURRENCY);
+  }
+
   protected settle(_ref: RefSite, answer: Resolution): Resolution {
     return answer;
+  }
+
+  /** What the link's server is told and asked at each start; default nothing. */
+  protected serverOptions(): LinkServerOptions {
+    return {};
+  }
+
+  /** The answer of an ok definition result; default `placeAnswer`'s. */
+  protected place(
+    ref: RefSite,
+    result: unknown,
+    ctx: PlaceContext,
+    _sources: PlaceSources,
+  ): Promise<Resolution> {
+    return placeAnswer(ref, result, ctx);
+  }
+
+  /** The text the server is given for the file `text` was read from; default the same. */
+  protected shown(_filePath: WorkspacePath, text: string): string {
+    return text;
   }
 
   /** What a location's URI outside the workspace is, when the link knows; default none. */
@@ -158,6 +221,7 @@ export abstract class LspCheckerLink implements Resolver {
       command,
       rootUri: pathToFileURL(trimRoot(rootPath) || '/').href,
       restartBudget: restartBudget ?? DEFAULT_RESTART_BUDGET,
+      ...this.serverOptions(),
     });
     server.start();
     this.live = { rootPath, server };
@@ -177,7 +241,7 @@ export abstract class LspCheckerLink implements Resolver {
     if (!s || !this.reads(filePath)) return;
     const uri = fileUri(s.rootPath, filePath);
     if (text === null) s.server.removeDocument(uri);
-    else s.server.setDocument(uri, text);
+    else s.server.setDocument(uri, this.shown(filePath, text));
   }
 
   async resolve(
@@ -210,7 +274,7 @@ export abstract class LspCheckerLink implements Resolver {
 
     const budget = ctx?.budget ?? this.options.budget ?? DEFAULT_BUDGET;
     await server.ready(budget.warmupMs);
-    if (server.state === 'degraded' || server.state === 'stopped')
+    if (this.silent || server.state === 'degraded' || server.state === 'stopped')
       return all('backend-unavailable');
     if (server.state === 'starting') return all('not-warm');
 
@@ -219,7 +283,7 @@ export abstract class LspCheckerLink implements Resolver {
     if (!server.hasDocument(uri)) {
       const text = await this.options.readText(absPath(rootPath, filePath)).catch(() => undefined);
       if (text === undefined) return all('provider-error');
-      if (!server.hasDocument(uri)) server.setDocument(uri, text);
+      if (!server.hasDocument(uri)) server.setDocument(uri, this.shown(filePath, text));
     }
 
     const results = refs.map((ref) => unresolved(ref, this.id, 'cancelled'));
@@ -248,6 +312,10 @@ export abstract class LspCheckerLink implements Resolver {
           results[i] = unresolved(ref, this.id, declined);
           continue;
         }
+        if (this.silent) {
+          results[i] = unresolved(ref, this.id, 'backend-unavailable');
+          continue;
+        }
         const ms = Math.min(budget.perSiteMs, deadline - Date.now());
         const answer =
           ms <= 0
@@ -257,7 +325,7 @@ export abstract class LspCheckerLink implements Resolver {
         results[i] = answer;
       }
     };
-    const n = Math.min(Math.max(1, this.options.concurrency ?? DEFAULT_CONCURRENCY), refs.length);
+    const n = Math.min(this.concurrency, refs.length);
     await Promise.all(Array.from({ length: n }, worker));
     return batch(results, timedOutSites);
   }
@@ -279,12 +347,39 @@ export abstract class LspCheckerLink implements Resolver {
     await live?.server.close();
   }
 
+  /**
+   * The server's definition result for the first character of `text`, a document of the root that is on
+   * no disk; undefined when the server is not up or does not answer within a site's budget.
+   */
+  protected async definitionIn(text: string): Promise<unknown> {
+    const s = this.session;
+    if (!s || this.silent || (s.server.state !== 'ready' && s.server.state !== 'warming'))
+      return undefined;
+    const uri = `${pathToFileURL(trimRoot(s.rootPath) || '/').href}/cpg-asks-this-of-no-file.py`;
+    s.server.setDocument(uri, text);
+    const at = { textDocument: { uri }, position: { line: 0, character: 0 } };
+    const out = await new Promise<RpcOutcome | undefined>((resolve) => {
+      const timer = setTimeout(
+        () => resolve(undefined),
+        (this.options.budget ?? DEFAULT_BUDGET).perSiteMs,
+      );
+      void s.server.request('textDocument/definition', at).then((reply) => {
+        clearTimeout(timer);
+        resolve(reply);
+      });
+    });
+    s.server.removeDocument(uri);
+    return out?.ok === true ? out.result : undefined;
+  }
+
   private ask(s: Session, uri: string, ref: RefSite, warmupMs: number, ms: number) {
     const fail = (r: ResolutionReason) => unresolved(ref, this.id, r);
     let expired = false;
     return new Promise<Resolution>((resolve) => {
       const t = setTimeout(() => {
         expired = true;
+        this.timeoutsInARow += 1;
+        this.silent ||= this.stopsWhenSilent && this.timeoutsInARow >= this.concurrency;
         resolve(fail('timeout'));
       }, ms);
       void (async () => {
@@ -292,24 +387,37 @@ export abstract class LspCheckerLink implements Resolver {
         if (expired) return;
         const method =
           ref.kind === 'receiver-type' ? 'textDocument/typeDefinition' : 'textDocument/definition';
-        const out = await s.server.request(method, {
+        const at = {
           textDocument: { uri },
           position: { line: ref.position.row, character: ref.position.column },
-        });
+        };
+        const out = await s.server.request(method, at);
+        if (out.ok || out.code !== 'closed') this.timeoutsInARow = 0;
         if (expired) return;
         const answer = out.ok
           ? this.settle(
               ref,
-              await placeAnswer(ref, out.result, {
-                canonical: (u) => canonicalPath(u, s),
-                isIndexed: (p) => s.workspace.definitions.isIndexed(p),
-                symbolAt: (p, row, column) => s.workspace.definitions.symbolAt(p, row, column),
-                warming: s.server.state === 'warming',
-                resolvedBy: this.id,
-                ...(this.options.outsideExternal === true
-                  ? { outside: (u: string) => this.outside(u) }
-                  : {}),
-              }),
+              await this.place(
+                ref,
+                out.result,
+                {
+                  canonical: (u) => canonicalPath(u, s),
+                  isIndexed: (p) => s.workspace.definitions.isIndexed(p),
+                  symbolAt: (p, row, column) => s.workspace.definitions.symbolAt(p, row, column),
+                  warming: s.server.state === 'warming',
+                  resolvedBy: this.id,
+                  ...(this.options.outsideExternal === true
+                    ? { outside: (u: string) => this.outside(u) }
+                    : {}),
+                },
+                {
+                  definitions: s.workspace.definitions,
+                  ask: async (other) => {
+                    const reply = await s.server.request(other, at);
+                    return reply.ok ? reply.result : undefined;
+                  },
+                },
+              ),
             )
           : fail(out.code === 'closed' ? 'backend-unavailable' : 'provider-error');
         clearTimeout(t);
@@ -317,6 +425,62 @@ export abstract class LspCheckerLink implements Resolver {
       })();
     });
   }
+}
+
+/** The unresolved answer of a site no kept location answers: `not-warm` while the server warms. */
+export const missOf = (site: RefSite, ctx: Pick<PlaceContext, 'warming' | 'resolvedBy'>) =>
+  unresolved(site, ctx.resolvedBy, ctx.warming ? 'not-warm' : 'no-definition');
+
+/** The locations of an ok answer that `placeAnswer` keeps, at least one; or the answer when it keeps none. */
+export type KeptLocations =
+  | { readonly kept: readonly [DefinitionSite, ...DefinitionSite[]] }
+  | { readonly kept?: undefined; readonly answer: Resolution };
+
+/** `placeAnswer`'s first half, up to the kept locations: distinct, in the server's order. */
+export async function keptLocations(
+  site: RefSite,
+  result: unknown,
+  ctx: PlaceContext,
+): Promise<KeptLocations> {
+  const raw = parseLocations(result);
+  if (!raw) return { answer: unresolved(site, ctx.resolvedBy, 'provider-error') };
+  if (raw.length === 0) return { answer: missOf(site, ctx) };
+  let nonSelf = 0;
+  const outsideKinds: (OutsideKind | undefined)[] = [];
+  const distinct = new Map<string, DefinitionSite>();
+  for (const { uri, position: p } of raw) {
+    const filePath = await ctx.canonical(uri);
+    if (
+      filePath === site.filePath &&
+      p.row === site.position.row &&
+      p.column === site.position.column
+    )
+      continue;
+    nonSelf += 1;
+    if (!filePath) outsideKinds.push(ctx.outside?.(uri));
+    if (!filePath || !ctx.isIndexed(filePath)) continue;
+    const key = `${filePath}\0${String(p.row)}\0${String(p.column)}`;
+    if (!distinct.has(key)) distinct.set(key, { filePath, position: p });
+  }
+  if (nonSelf === 0) return { answer: unresolved(site, ctx.resolvedBy, 'self') };
+  if (
+    ctx.outside !== undefined &&
+    distinct.size === 0 &&
+    outsideKinds.length === nonSelf &&
+    outsideKinds.every((k) => k !== undefined)
+  ) {
+    return {
+      answer: {
+        refId: site.id,
+        status: 'external',
+        reason: outsideKinds.every((k) => k === 'builtin') ? 'builtin' : 'external-root',
+        resolvedBy: ctx.resolvedBy,
+        confidence: 1,
+      },
+    };
+  }
+  const [first, ...rest] = distinct.values();
+  return first === undefined ? { answer: missOf(site, ctx) } : { kept: [first, ...rest] };
 }
 
 /**
@@ -348,55 +512,12 @@ export abstract class LspCheckerLink implements Resolver {
 export async function placeAnswer(
   site: RefSite,
   result: unknown,
-  ctx: {
-    readonly canonical: (uri: string) => Promise<WorkspacePath | undefined>;
-    readonly isIndexed: (filePath: WorkspacePath) => boolean;
-    /** The exact lookup each kept location maps through (controller decision 193). */
-    readonly symbolAt: (filePath: WorkspacePath, row: number, column: number) => string | undefined;
-    readonly warming: boolean;
-    readonly resolvedBy: string;
-    /** What a location outside the root is (`LspLinkOptions.outsideExternal`). */
-    readonly outside?: (uri: string) => OutsideKind | undefined;
-  },
+  ctx: PlaceContext,
 ): Promise<Resolution> {
-  const raw = parseLocations(result);
-  if (!raw) return unresolved(site, ctx.resolvedBy, 'provider-error');
-  const miss = () => unresolved(site, ctx.resolvedBy, ctx.warming ? 'not-warm' : 'no-definition');
-  if (raw.length === 0) return miss();
-  let nonSelf = 0;
-  const outsideKinds: (OutsideKind | undefined)[] = [];
-  const distinct = new Map<string, DefinitionSite>();
-  for (const { uri, position: p } of raw) {
-    const filePath = await ctx.canonical(uri);
-    if (
-      filePath === site.filePath &&
-      p.row === site.position.row &&
-      p.column === site.position.column
-    )
-      continue;
-    nonSelf += 1;
-    if (!filePath) outsideKinds.push(ctx.outside?.(uri));
-    if (!filePath || !ctx.isIndexed(filePath)) continue;
-    const key = `${filePath}\0${String(p.row)}\0${String(p.column)}`;
-    if (!distinct.has(key)) distinct.set(key, { filePath, position: p });
-  }
-  if (nonSelf === 0) return unresolved(site, ctx.resolvedBy, 'self');
-  if (
-    ctx.outside !== undefined &&
-    distinct.size === 0 &&
-    outsideKinds.length === nonSelf &&
-    outsideKinds.every((k) => k !== undefined)
-  ) {
-    return {
-      refId: site.id,
-      status: 'external',
-      reason: outsideKinds.every((k) => k === 'builtin') ? 'builtin' : 'external-root',
-      resolvedBy: ctx.resolvedBy,
-      confidence: 1,
-    };
-  }
-  const [first, ...rest] = distinct.values();
-  if (!first) return miss();
+  const placed = await keptLocations(site, result, ctx);
+  if (placed.kept === undefined) return placed.answer;
+  const [first, ...rest] = placed.kept;
+  const miss = () => missOf(site, ctx);
   const firstFqn = ctx.symbolAt(first.filePath, first.position.row, first.position.column);
   if (firstFqn === undefined) return miss();
   const target = { fqn: firstFqn, filePath: first.filePath };

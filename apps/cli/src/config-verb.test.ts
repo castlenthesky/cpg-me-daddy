@@ -57,6 +57,8 @@ const KEYS = [
   'resolve.python.sourceRoots',
   // Sprint 91a (controller decision 301): the checker switch.
   'resolve.python.basedpyright',
+  // Loop 15 decision 676: ty's switch.
+  'resolve.python.checker',
   // U9.1.3 (controller decision 542): the TypeScript checker switch.
   'resolve.typescript.checker',
   // BMO-160 1a R1: the Python range override, its own group after resolve.
@@ -227,7 +229,7 @@ const plainDefaults = (root: string) => ({
     perSiteMs: 250,
     checker: { perFileMs: 600000, perSiteMs: 30000 },
     // Owner decision 2026-12-22: basedpyright fills by default.
-    python: { sourceRoots: 'auto', basedpyright: 'fill' },
+    python: { sourceRoots: 'auto', basedpyright: 'fill', checker: 'off' },
     typescript: { checker: 'off' },
   },
   // BMO-160 1a R1: auto, each file's range from its governing pyproject.toml.

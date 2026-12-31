@@ -787,6 +787,7 @@ milestones:
             acceptance:
               - "receiver-type resolutions become EVAL_TYPE (CALL -> SYMBOL {relation: receiver-type}) only when the admission gate passes; the schema's reserved_edges entry moves to edges (version bump per F-3); a receiver resolution whose definition is cross-file is DISCARDED for RECEIVER and answered via EVAL_TYPE (C-RESOLVE rule 18)"
             decisions: [DQ-09]
+          - { id: U8.1.3, title: "resolve.python.checker: fill (ty)", epic: E-RESOLVE, acceptance: ["ty last in index passes through the fill adapter; the graph of an unset key is unchanged; a missing, wrong, crashing or hung ty never fails an index and is never silent; measured on agent-framework (M-RESOLVE-ty)"], status: "built (loop 15 decisions 676 to 700); default off pending the A/B" }
       - id: U8.2
         name: Gates, accelerator, harness growth
         stories:

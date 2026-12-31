@@ -6,8 +6,8 @@ import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BasedpyrightResolver, TsCheckerResolver } from '@cpg/resolve';
-import type { ProcessHost, Resolver } from '@cpg/resolve';
+import { BasedpyrightResolver, TsCheckerResolver, TyResolver } from '@cpg/resolve';
+import type { ProcessHost, Resolver, TySearch } from '@cpg/resolve';
 import { TS_CHECKER_SOURCE } from './ts-checker-server';
 
 /** Where the checker's server is, or why it is not available. */
@@ -38,6 +38,14 @@ export interface CheckerLinkOptions {
    * library or an installed library is `external` (`LspLinkOptions.outsideExternal`). Default false.
    */
   readonly outsideExternal?: boolean;
+}
+
+/** What the engine hands `EngineDeps.createTy` for one index pass (loop 15 decision 676). */
+export interface TyLinkOptions extends CheckerLinkOptions {
+  /** Where ty searches, and what it is not shown (loop 15 decisions 678 and 686). */
+  readonly search: TySearch;
+  /** Adds a warning to the index's report. */
+  readonly onWarning: (message: string) => void;
 }
 
 /** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */
@@ -126,6 +134,52 @@ export function createBasedpyright(options: CheckerLinkOptions): Resolver {
     readText: (p) => readFile(p, 'utf8'),
     realpath: (p) => realpath(p),
     budget: options.budget,
+    ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
+  });
+}
+
+/**
+ * Loop 15 decision 677. With `env.CPG_TY` set (non-empty): found at that path when `isFile` says so, else
+ * unavailable, `CPG_TY is <path>, which is not a file` (never PATH). Otherwise the first `<dir>/ty` that
+ * `isFile` accepts over `env.PATH` split on `:`, empty entries skipped; then `bundled`, when `isFile`
+ * accepts it. None: unavailable, `no ty on PATH`.
+ */
+export function locateTy(
+  env: Readonly<Record<string, string | undefined>>,
+  isFile: (path: string) => boolean,
+  bundled?: string,
+): CheckerLocation {
+  const override = env['CPG_TY'];
+  if (override !== undefined && override !== '') {
+    return isFile(override)
+      ? { kind: 'found', command: override }
+      : { kind: 'unavailable', reason: `CPG_TY is ${override}, which is not a file` };
+  }
+  const onPath = (env['PATH'] ?? '')
+    .split(':')
+    .filter((dir) => dir !== '')
+    .map((dir) => join(dir, 'ty'));
+  const command = [...onPath, ...(bundled === undefined ? [] : [bundled])].find(isFile);
+  return command === undefined
+    ? { kind: 'unavailable', reason: 'no ty on PATH' }
+    : { kind: 'found', command };
+}
+
+/** The default `EngineDeps.locateTy`: `this host does not look for ty`. */
+export function hostDoesNotLookForTy(): CheckerLocation {
+  return { kind: 'unavailable', reason: 'this host does not look for ty' };
+}
+
+/** The default `EngineDeps.createTy`: TyResolver on `[command, 'server']`. */
+export function createTy(options: TyLinkOptions): Resolver {
+  return new TyResolver({
+    host: options.host,
+    command: [options.command, 'server'],
+    readText: (p) => readFile(p, 'utf8'),
+    realpath: (p) => realpath(p),
+    budget: options.budget,
+    search: options.search,
+    onWarning: options.onWarning,
     ...(options.outsideExternal === true ? { outsideExternal: true } : {}),
   });
 }

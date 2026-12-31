@@ -11,7 +11,7 @@ describe('@cpg/resolve front door', () => {
     expect(Object.keys(contract)).toEqual([]);
   });
 
-  it('index exports the resolver core, python-path, ts-path, basedpyright, ts-checker (decision 546) and the LSP transport, nothing else at runtime', () => {
+  it('index exports the resolver core, python-path, ts-path, basedpyright, ts-checker (decision 546), ty (loop 15 decision 676) and the LSP transport, nothing else at runtime', () => {
     expect(new Set(Object.keys(api))).toEqual(
       new Set([
         'applyFile',
@@ -32,6 +32,11 @@ describe('@cpg/resolve front door', () => {
         'encodeMessage',
         'pythonOutside',
         'tsOutside',
+        // Loop 15 decision 676 (sprint 15A): the ty link and what the engine needs to build it.
+        'TyResolver',
+        'TY_VERSION',
+        'tyOutside',
+        'tySearch',
       ]),
     );
   });

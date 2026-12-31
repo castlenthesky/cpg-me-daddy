@@ -25,11 +25,14 @@ import {
   CHECKER_PER_SITE_MS,
   createBasedpyright,
   createTsChecker,
+  createTy,
   hostDoesNotLook,
+  hostDoesNotLookForTy,
   hostDoesNotLookForTypescript,
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type TyLinkOptions,
   type WarmResolver,
 } from './checker';
 import {
@@ -173,6 +176,14 @@ export interface EngineDeps {
    * on `[command, '--stdio']`).
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
+   * Loop 15 decision 677: where ty is, asked once per index pass while resolve.python.checker is fill
+   * and the pass extracted a Python file. A host passes `locateTy` over its environment. Default:
+   * unavailable, `this host does not look for ty`.
+   */
+  readonly locateTy?: () => CheckerLocation;
+  /** Builds the ty link for one index pass. Default: `createTy` (TyResolver on `[command, 'server']`). */
+  readonly createTy?: (options: TyLinkOptions) => Resolver;
   /**
    * U9.1.3 (controller decision 542): where the TypeScript checker's `typescript` is for the
    * workspace at `root`, asked once per index pass while resolve.typescript.checker is fill. The
@@ -375,6 +386,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const processHost = deps.processHost ?? nodeProcessHost();
   const locateChecker = deps.locateChecker ?? hostDoesNotLook;
   const createChecker = deps.createChecker ?? createBasedpyright;
+  const locateTyOf = deps.locateTy ?? hostDoesNotLookForTy;
+  const createTyOf = deps.createTy ?? createTy;
   // The checker as the last index pass found it, and the Python files a watch's per-save pass
   // (the shipped chain) resolved since, which hold python-path's answers (decision 301).
   let checkerRecord: CheckerRecord = { state: 'off' };
@@ -399,7 +412,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               : {
                   checker:
                     checkerRecord.state === 'on'
-                      ? { state: 'on' as const, withoutChecker: [...withoutChecker] }
+                      ? { ...checkerRecord, withoutChecker: [...withoutChecker] }
                       : checkerRecord,
                 }),
             ...(tsCheckerRecord.state === 'off'
@@ -487,6 +500,8 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     processHost,
     locateChecker,
     createChecker,
+    locateTy: locateTyOf,
+    createTy: createTyOf,
     resetCheckers: () => {
       checkerRecord = { state: 'off' };
       withoutChecker.clear();

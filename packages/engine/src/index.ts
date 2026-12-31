@@ -24,12 +24,15 @@ export type { EngineStoreSettings, OpenFalkor } from './falkor-session';
 export type { DoctorProbes } from './doctor';
 export {
   bundledBasedpyright,
+  createBasedpyright,
+  createTy,
   isFileSync,
   locateBasedpyright,
+  locateTy,
   locateTypescript,
   nodeProcessHost,
 } from './checker';
-export type { CheckerLinkOptions, CheckerLocation } from './checker';
+export type { CheckerLinkOptions, CheckerLocation, TyLinkOptions } from './checker';
 export {
   CHECK_BUDGET_MS,
   createPythonValidator,

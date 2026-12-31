@@ -23,6 +23,17 @@ export function unresolved(ref: RefSite, resolvedBy: string, reason: ResolutionR
 }
 
 /**
+ * An `ambiguous` answer with no `candidates` (every location mapped to one fqn: an overload set's
+ * signatures, a merged declaration, a definition per branch) as that fqn's `resolved` answer: same target
+ * and definition, confidence 1 (decision 546). Any other answer is itself.
+ */
+export function oneTarget(answer: Resolution): Resolution {
+  if (answer.status !== 'ambiguous' || answer.candidates !== undefined) return answer;
+  // ambiguous() gives an answer without candidates no reason, so there is none to drop
+  return { ...answer, status: 'resolved', confidence: 1 };
+}
+
+/**
  * The `ambiguous` answer, at confidence 0.5, of a call that may reach any of `first` and `others`
  * (BMO-266): `target` is `first`, and `candidates` is every distinct fqn among them (its first entry
  * kept), in code-unit order of fqn, when there are two or more; else there is no `candidates` key.

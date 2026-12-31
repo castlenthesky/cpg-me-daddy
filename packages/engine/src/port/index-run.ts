@@ -31,6 +31,8 @@ export interface IndexConfig {
        * BMO-161 (decision 323): `'fill'` puts it last, after the shipped links.
        */
       readonly basedpyright?: 'off' | 'auto' | 'fill';
+      /** Loop 15 decision 676: `'fill'` puts ty last, and basedpyright is then not used. */
+      readonly checker?: 'off' | 'fill';
     };
     /** U9.1.3 (decision 542): `'fill'` puts the TypeScript checker last in index passes when found. */
     readonly typescript?: { readonly checker?: 'off' | 'fill' };

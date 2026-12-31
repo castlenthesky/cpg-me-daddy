@@ -493,8 +493,8 @@ export function identityInvariants(graph: IdentityGraph, asOfSeq: number): Check
  */
 export type CheckerRecord =
   | { readonly state: 'off' }
-  | { readonly state: 'unavailable'; readonly reason: string }
-  | { readonly state: 'on'; readonly withoutChecker: readonly string[] };
+  | { readonly state: 'unavailable'; readonly reason: string; readonly name?: 'ty' }
+  | { readonly state: 'on'; readonly withoutChecker: readonly string[]; readonly name?: 'ty' };
 
 export type ResolveRecord =
   | {
@@ -565,6 +565,12 @@ function checkerPart(
   return `; checker ${name} on, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
 }
 
+/** Which Python checker a record is of: `ty` when it says so, else basedpyright. */
+const pythonCheckerName = (checker: CheckerRecord | undefined): string =>
+  checker !== undefined && checker.state !== 'off'
+    ? (checker.name ?? 'basedpyright')
+    : 'basedpyright';
+
 export function resolutionHealth(
   record: ResolveRecord | undefined,
   latestCodeSeq: number,
@@ -622,7 +628,7 @@ export function resolutionHealth(
     `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
     `degradedBatches ${String(report.degradedBatches)}, timedOutSites ${String(summary.timedOutSites)}; ` +
     `backend ${summary.backend}, restarts ${String(report.backendRestarts)}` +
-    checkerPart(record.checker) +
+    checkerPart(record.checker, pythonCheckerName(record.checker)) +
     checkerPart(record.tsChecker, 'ts-checker', 'ts-path');
   const observed = report.degradedBatches;
 

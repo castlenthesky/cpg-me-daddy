@@ -18,6 +18,15 @@ export interface LanguageServerOptions {
   readonly rootUri: string;
   /** Unexpected exits absorbed before the server is degraded for good (U8.1.1: 3). */
   readonly restartBudget: number;
+  /** `initialize`'s `initializationOptions`; absent, the key is not sent. */
+  readonly initializationOptions?: unknown;
+  /**
+   * Asked with each life's ok `initialize` result: a reason not to use this server, or undefined. A
+   * reason ends the server for good (`degraded`, lastError the reason, nothing spawned again).
+   */
+  readonly refuses?: (initializeResult: unknown) => string | undefined;
+  /** Each `window/showMessage` of a life: LSP's MessageType (1 error, 2 warning, 3 info, 4 log). */
+  readonly onShowMessage?: (type: number, message: string) => void;
 }
 
 /** How long `close()` waits for the `shutdown` answer before it kills the process anyway. */
@@ -227,7 +236,7 @@ export class LanguageServer {
   private spawnLife(): void {
     const life = new Life();
     this.life = life;
-    const { host, command, rootUri } = this.options;
+    const { host, command, rootUri, initializationOptions } = this.options;
     let child;
     try {
       child = host.spawn(command[0], command.slice(1));
@@ -255,6 +264,12 @@ export class LanguageServer {
         return defaultServerRequest(method, params);
       },
       onNotification: (method, params) => {
+        if (method === 'window/showMessage' && isRecord(params)) {
+          const { type, message } = params;
+          if (typeof type === 'number' && typeof message === 'string')
+            this.options.onShowMessage?.(type, message);
+          return;
+        }
         if (method !== '$/progress' || !isRecord(params) || !isRecord(params['value'])) return;
         const k = params['value']['kind'];
         if (k === 'begin' || k === 'end') onToken(params['token'], k === 'begin');
@@ -271,10 +286,16 @@ export class LanguageServer {
         rootUri,
         workspaceFolders: [{ uri: rootUri, name: 'cpg' }],
         capabilities: INIT_CAPS,
+        ...(initializationOptions === undefined ? {} : { initializationOptions }),
       })
       .then((out) => {
         if (life.ended || this.phase !== 'running') return;
         if (!out.ok) return this.end(life, { message: `initialize failed: ${out.message}` }, true);
+        const refusal = this.options.refuses?.(out.result);
+        if (refusal !== undefined) {
+          this.budget = 0;
+          return this.end(life, { message: refusal }, true);
+        }
         conn.notify('initialized', {});
         for (const [uri, doc] of this.docs) this.openDoc(life, uri, doc.text, doc.version);
         if (life.ended) return;

@@ -13,7 +13,7 @@ Nothing stale can be mistaken for current. The old documentation (`docs/` outsid
 | `docs/outline/**` | on develop | **stays** on develop and master; the only documentation in the working tree |
 | `docs/README.md`, `docs/STATUS.md`, `docs/architecture/**`, `docs/history/**`, `docs/plans/**`, `docs/research/**` (59 files) | on develop | moved to `archived/docs/**` on branch `docs/archive`; removed from develop |
 | `.debate/**` (114 files: contracts + conformance suites, motions, rounds, spikes, ledgers) | in the working tree, **gitignored, never committed** | committed for the first time at `archived/debate/**` on branch `docs/archive`; local copy deleted after the branch is pushed; `.gitignore` entry kept so a stray copy never re-enters develop |
-| the five archive commits (`10-lessons.yaml` `archive_commits`) | on the remote branches named there | unchanged; the coordinate system every `port_from` uses |
+| the five archive commits (`10-lessons.yaml` `archive_commits`) | kept as each row there says | unchanged; the coordinate system every `port_from` uses |
 | the CPG research series (six claude.ai artifacts) | external | unchanged; distilled into `01-vision.md` §5 so nobody needs them |
 
 ## 3. Procedure

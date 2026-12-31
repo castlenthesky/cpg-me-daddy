@@ -13,6 +13,7 @@ import {
   createBasedpyright,
   isFileSync,
   locateBasedpyright,
+  locateTy,
   nodeProcessHost,
 } from './checker';
 
@@ -122,6 +123,34 @@ describe('locateBasedpyright (decision 141)', () => {
       kind: 'unavailable',
       reason: 'no basedpyright-langserver on PATH',
     });
+  });
+});
+
+describe('locateTy (loop 15 decision 677)', () => {
+  const NONE = { kind: 'unavailable', reason: 'no ty on PATH' };
+  it.each([
+    ['CPG_TY, a file, before PATH', { CPG_TY: '/x/ty', PATH: '/a' }, ['/x/ty', '/a/ty'], '/x/ty'],
+    ['an empty CPG_TY is unset', { CPG_TY: '', PATH: '/a' }, ['/a/ty'], '/a/ty'],
+    [
+      'PATH in order, empty entries skipped',
+      { PATH: '::/a:/b:/c' },
+      ['ty', '/ty', '/b/ty', '/c/ty'],
+      '/b/ty',
+    ],
+    ['the bundled one last', { PATH: '/a' }, ['/a/ty', '/own/ty'], '/a/ty'],
+    ['the bundled one when PATH has none', { PATH: '/a' }, ['/own/ty'], '/own/ty'],
+  ])('%s', (_, env, present, command) => {
+    expect(locateTy(env, files(...present), '/own/ty')).toEqual({ kind: 'found', command });
+  });
+  it('a CPG_TY that is not a file is unavailable: neither PATH nor the bundled one', () => {
+    expect(locateTy({ CPG_TY: '/x', PATH: '/a' }, files('/a/ty', '/own/ty'), '/own/ty')).toEqual({
+      kind: 'unavailable',
+      reason: 'CPG_TY is /x, which is not a file',
+    });
+  });
+  it('nowhere: unavailable, with and without a bundled path', () => {
+    expect(locateTy({}, files())).toEqual(NONE);
+    expect(locateTy({ PATH: '/a' }, files('/a'), '/own/ty')).toEqual(NONE);
   });
 });
 

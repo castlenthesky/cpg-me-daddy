@@ -10,7 +10,7 @@ import {
   CONSUMER_STORE,
   ConfigError,
   CHECKER_SWITCH,
-  TS_CHECKER_SWITCH,
+  FILL_SWITCH,
   GLOB_LIST,
   NON_EMPTY_STRING,
   NON_NEGATIVE_INT,
@@ -131,10 +131,11 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
         .strictObject({
           source_roots: SOURCE_ROOTS.exactOptional(),
           basedpyright: CHECKER_SWITCH.exactOptional(),
+          checker: FILL_SWITCH.exactOptional(),
         })
         .exactOptional(),
       // U9.1.3 (decision 542): `typescript: { checker: off | fill }`.
-      typescript: z.strictObject({ checker: TS_CHECKER_SWITCH.exactOptional() }).exactOptional(),
+      typescript: z.strictObject({ checker: FILL_SWITCH.exactOptional() }).exactOptional(),
     })
     .exactOptional(),
   // BMO-160 1a R1: `python: { requires_python: auto | <specifier> }`.
@@ -257,6 +258,7 @@ export function configFileLayer(
     'resolve.checker.perSiteMs': resolve?.checker?.per_site_ms,
     'resolve.python.sourceRoots': resolve?.python?.source_roots,
     'resolve.python.basedpyright': resolve?.python?.basedpyright,
+    'resolve.python.checker': resolve?.python?.checker,
     'resolve.typescript.checker': resolve?.typescript?.checker,
     'python.requiresPython': doc.python?.requires_python,
     'watch.trailingMs': watch?.debounce_ms,

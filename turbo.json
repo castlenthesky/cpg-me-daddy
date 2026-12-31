@@ -234,6 +234,9 @@
       // fixtures/** is read by packages/model/src/ladder.test.ts; without it a fixture edit replays
       // a cached pass.
       "dependsOn": ["//#check:cli-bin", "//#build:native"],
+      // Turbo hides an undeclared variable from the task. engine-ty-real.test.ts reads both: with CI set
+      // and no CPG_TY it fails, and unseen it would skip in CI without a word (loop 15 decision 677).
+      "env": ["CPG_TY", "CI"],
       "inputs": [
         "apps/**",
         "packages/**",

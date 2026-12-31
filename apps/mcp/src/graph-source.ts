@@ -117,7 +117,8 @@ function engineConfig(version: string, config: CpgConfigInput): EngineConfig {
  * already carries its remedy), or String() of a non-Error. A session that opens after close() is
  * closed at once, nothing more starts, and a step that fails after close() is not reported (the
  * state stays as it was). Each state change logs one line naming the state (and
- * the error); each config warning and each watch `warning` event logs one line holding its text.
+ * the error); each config warning, each of the first index's and each
+ * watch `warning` event logs one line holding its text.
  */
 // REAL
 export function attachGraph(opts: AttachOptions): GraphSource {
@@ -177,6 +178,7 @@ export function attachGraph(opts: AttachOptions): GraphSource {
       current.generation += 1;
       current.updatedAt = opts.now();
       current.state = 'ready';
+      for (const warning of event.report.warnings) opts.log(warning);
       opts.log('ready');
       return;
     }

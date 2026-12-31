@@ -12,6 +12,7 @@ import {
   isFileSync,
   locateBasedpyright,
   locateCpython,
+  locateTy,
   nodeProcessHost,
   trackedIgnored,
 } from '@cpg/engine';
@@ -31,6 +32,7 @@ if (parentPort !== null)
       watchBackend,
       locateChecker: () =>
         locateBasedpyright(process.env, isFileSync, runsAsNode ? bundledBasedpyright() : undefined),
+      locateTy: () => locateTy(process.env, isFileSync),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
       trackedIgnored: (root) => trackedIgnored(root, process.env),

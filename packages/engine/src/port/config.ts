@@ -94,6 +94,12 @@ export interface ResolvedConfig {
        * owner decision 2026-12-22 (was `'off'`).
        */
       readonly basedpyright: Provenanced<'off' | 'auto' | 'fill'>;
+      /**
+       * ty (loop 15 decision 676): `'off'` (default) or `'fill'`, last in an index pass's chain when ty is
+       * found, asked only for the sites the shipped links leave open. While it is `'fill'`, basedpyright
+       * is neither looked for nor started, whatever `basedpyright` says.
+       */
+      readonly checker: Provenanced<'off' | 'fill'>;
     };
     readonly typescript: {
       /**
