@@ -299,12 +299,13 @@ export async function isBehindSuper(
 const GENERATED = /^\((?!\.\.\.\)).*\) -> None$/s;
 
 /**
- * The answer of a `super().m()` that ty names nothing for, from the copy of its class (`withSupers`): what
- * `m` is there, when it is the same thing on the copy and on an object of it, a function, and the copy's
- * bases are the class's own. ty prints `& Unknown` on a member that a base it knows nothing of may hide, and
- * `Unknown` alone when it cannot tell: neither is an answer. Nor is an `__init__` that a class on the way
- * generates: ty names the written one above it for that. `isBehind`: ty named what stands behind m
- * (`isBehindSuper`), so the copy has to name m, a def or a field, and is read as every call is.
+ * The answer of a `super().m`, called or read, that ty names nothing for, from the copy of its class
+ * (`withSupers`): what `m` is there, when it is the same thing on the copy and on an object of it, a
+ * function, and the copy's bases are the class's own. ty prints `& Unknown` on a member that a base it knows
+ * nothing of may hide, and `Unknown` alone when it cannot tell: neither is an answer. Nor is an `__init__`
+ * that a class on the way generates: ty names the written one above it for that. `isBehind`: ty named what
+ * stands behind m (`isBehindSuper`), so the copy has to name m, a def or a field, and is read as every call
+ * is.
  */
 export async function placeSuper(
   ref: RefSite,
@@ -314,8 +315,8 @@ export async function placeSuper(
   isBehind = false,
 ): Promise<Resolution> {
   const lost = unresolved(ref, ctx.resolvedBy, 'provider-error');
-  let hover = await sources.ask('textDocument/hover', names[1]);
   // A property prints as what it gives, which may be unknown; on the class it prints as the property.
+  let hover = await sources.ask('textDocument/hover', names[ref.kind === 'reference' ? 0 : 1]);
   if (isBehind && hover !== undefined && isDoubtful(typesOf(hover)))
     hover = await sources.ask('textDocument/hover', names[0]);
   if (hover === undefined) return lost;
