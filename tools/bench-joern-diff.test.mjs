@@ -320,6 +320,54 @@ describe('the memory figure, from a run to the page', () => {
       ['300.0', 'all processes', '700.0', 'mixed'],
     ]);
   });
+
+  it('shows the larger figure when the sampled sum is below the largest process, and keeps both', () => {
+    // Decision of controller point C5: a sample can miss a short peak and the kernel does not, so each is a
+    // lower bound. Joern's sum (700) stays above its largest process (100).
+    const copy = join(dir, 'missed/2027-01-02');
+    cpSync(runDir, copy, { recursive: true });
+    const doc = runJson(join(copy, 'new'));
+    doc.cpg.mem.peakMB = 90;
+    write(join(copy, 'new/run.json'), doc);
+    must('node', [join(BENCH, 'aggregate.mjs'), copy]);
+    const docs = join(dir, 'evals-missed');
+    write(join(docs, 'LEARNINGS.md'), '');
+    must('node', [join(BENCH, 'report.mjs'), copy, docs]);
+    const out = join(dir, 'dash-missed');
+    const gaps = join(dir, 'gaps.csv');
+    write(gaps, 'gap,metric\n');
+    mkdirSync(out);
+    must('python3', ['-I', join(BENCH, 'dashboard-data.py'), copy, out, gaps]);
+
+    const row = readCsv(join(out, 'projects.csv')).find(({ project }) => project === 'new');
+    expect(dashColumns(row)).toEqual([
+      '100.0',
+      'all processes',
+      '100.0',
+      '700.0',
+      'all processes',
+      '100.0',
+    ]);
+    expect([row.cpg_all_processes_mb, row.joern_all_processes_mb]).toEqual(['90.0', '700.0']);
+    const rule =
+      'The sum over all processes is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
+    const tables = readFileSync(join(docs, 'corpus/2027-01-02/tables.md'), 'utf8');
+    expect(tables).toContain('| new | pythonsrc | 1 | 2.0 s | 100 MB | 2.0 s | 4.0 s | 700 MB |');
+    expect(tables).toContain(rule);
+    const page = readFileSync(join(docs, 'new/2027-01-02/README.md'), 'utf8');
+    expect(page).toContain('| cpg analyze | 2.0 s | 4.0 s | 90 MB | 100 MB |');
+    expect(page).toContain(rule);
+  });
+
+  it('dashboard-data.py leaves the sum empty where it was not measured', () => {
+    const out = join(dir, 'dash-empty');
+    const gaps = join(dir, 'gaps.csv');
+    write(gaps, 'gap,metric\n');
+    mkdirSync(out);
+    must('python3', ['-I', join(BENCH, 'dashboard-data.py'), runDir, out, gaps]);
+    const row = readCsv(join(out, 'projects.csv')).find(({ project }) => project === 'reused');
+    expect([row.cpg_all_processes_mb, row.joern_all_processes_mb]).toEqual(['300.0', '']);
+  });
 });
 
 // `x.m!()` is a call of m. Joern names it by its text, `x.m!`; cpg names it `m` (decision 782).

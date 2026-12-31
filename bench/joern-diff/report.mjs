@@ -62,9 +62,14 @@ const pct = (p) => (p === null || p === undefined || p === '' ? '–' : `${Math.
 const ci = (p, lo, hi) => (p === null ? '–' : `${pct(p)} (${pct(lo)}–${pct(hi)})`);
 /** The memory of a step: all its processes, which a run from before tree-mem.py did not measure. */
 const treeMB = (step) => (step.mem ? `${fmt(step.mem.peakMB)} MB` : 'not measured');
-/** The one figure of a corpus row: all processes, else the largest one, and that is said. */
+/** Why the one figure of a row is the larger of the two; dashboard-data.py has the same rule. */
+const MEMORY_RULE =
+  'The sum over all processes is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
+/** The one figure of a corpus row, by that rule; the largest process alone is said to be that. */
 const memoryMB = (step) =>
-  step.mem ? treeMB(step) : `${fmt(step.time?.maxRssMB)} MB (largest process)`;
+  step.mem
+    ? `${fmt(Math.max(step.mem.peakMB, step.time?.maxRssMB ?? 0))} MB`
+    : `${fmt(step.time?.maxRssMB)} MB (largest process)`;
 /** Where a step's figures come from when apply-measure.mjs put them in, with their range; else nothing. */
 const measuredNote = (label, step) => {
   if (!step.measured) return [];
@@ -192,6 +197,8 @@ for (const p of stats.projects) {
     ),
     '',
     'Joern export is the query script that dumps its graph for comparison; a Joern user pays parse plus queries.',
+    '',
+    MEMORY_RULE,
     '',
     ...measuredNote('cpg analyze', run.cpg),
     ...measuredNote('Joern parse', run.joern.parse),
@@ -331,6 +338,8 @@ const corpus = [
     sum((r) => r.run.joern.parse.time?.cpuS),
     0,
   )} s CPU.`,
+  '',
+  `Memory: ${MEMORY_RULE}`,
   '',
   '## Accuracy',
   '',

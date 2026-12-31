@@ -15,10 +15,14 @@ Link categories per project, projected from graded samples onto bucket populatio
   joern_only    only Joern links; split true / partial / false by Joern's graded verdicts
 Memory: `cpg_rss_mb` and `joern_rss_mb` (projects.csv), `cpg_peak_rss_mb` and `joern_peak_rss_mb` (runs.csv)
 are the figures the page shows. What each one counts is said beside it, in `*_memory_counts`:
-  all processes     the most all the tool's processes held at once (tree-mem.py; every run since it)
+  all processes     the most all the tool's processes held at once (tree-mem.py; every run since it). THE RULE:
+                    it is the larger of the sampled sum and the largest process. The sum is sampled every
+                    0.2 s and can miss a short peak; the largest process is the kernel's own figure and misses
+                    none. Both are lower bounds of the true peak, so the larger one is the better.
   largest process   GNU time's figure, all that an older run measured; also for Joern files reused from one
   mixed             (runs.csv) some projects have the one, some the other
-Two figures compare only when they count the same. `*_largest_process_mb` is there in every row.
+Two figures compare only when they count the same. projects.csv keeps both parts: `*_all_processes_mb`, the
+sampled sum (empty where it was not measured), and `*_largest_process_mb`, in every row.
 A bucket with a population but no graded samples is left out of the true/false split and
 counted in `*_unknown`.
 """
@@ -55,10 +59,10 @@ def shares(b, tool, keys):
 ALL, ONE = 'all processes', 'largest process'
 
 def memory(p, tool, column):
-    """One tool's memory columns of a project row: the whole tree where the run measured it."""
+    """One tool's memory columns of a project row, by the rule above."""
     tree, one = p.get(f'{column}PeakTreeMB'), num(p[f'{column}MaxRssMB'])
-    return {f'{tool}_rss_mb': num(tree) if tree else one, f'{tool}_memory_counts': ALL if tree else ONE,
-            f'{tool}_largest_process_mb': one}
+    return {f'{tool}_rss_mb': max(num(tree), one) if tree else one, f'{tool}_memory_counts': ALL if tree else ONE,
+            f'{tool}_all_processes_mb': num(tree) if tree else None, f'{tool}_largest_process_mb': one}
 
 LANG = {'pythonsrc': 'Python', 'jssrc': 'JS/TS'}
 proj_rows = []
