@@ -116,7 +116,7 @@ const isUnknown = (types: readonly string[]): boolean =>
  * In the seven projects of the benchmark it links 188 calls so, which stay as they were, and the second look
  * refuses 16 of the same kind.
  *
- * Known limits, each a site left open and never a wrong link, but for the first two:
+ * Known limits, each a site left open and never a wrong link, but for the first two and the last:
  * 1. A property that returns something callable is its getter, never what the getter gives.
  * 2. A value of type `Base | Child` is a `Base` to ty: the answer is Base's method alone, also where Child
  *    declares its own.
@@ -124,8 +124,13 @@ const isUnknown = (types: readonly string[]): boolean =>
  * 4. A module cpg does not index (an excluded file) hides nothing: ty may read it where python-path has none.
  * 5. An import hidden from ty leaves open what rests on it: a path a test runner or `sys.path` adds, and
  *    both branches of `try: import / except ImportError:` and of `if TYPE_CHECKING: / else:`.
- * 6. Under an unknown base: a property whose own value is known in part, and what a base declares itself
- *    when what is above it comes again after the unknown one.
+ * 6. Under an unknown base: a property whose own value is known in part; what a base declares itself when
+ *    what is above it comes again after the unknown one; and what Python finds through `__getattr__`,
+ *    `__getitem__` in a loop, or a reflected operator (`REFLECTED`).
+ * 7. `super().m()` in a class that is not at module level, or in a module that ends in `sys.exit()`: the
+ *    copy that is asked there does not exist, or never runs.
+ * 8. WRONG, with and without an unknown base: `self.z` that a class and one above it both assign is what
+ *    the class's own methods assign, also when only the other's `__init__` has run.
  */
 export class TyResolver extends LspCheckerLink {
   readonly id = 'ty';
