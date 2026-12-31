@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { release, sends, serve, tyProgram } from '../../test/support/ty-release';
 import { cacheFolder, isMusl, tyFinder, type TyFinderOptions, type TyMachine } from './find';
 
@@ -90,6 +90,8 @@ describe('tyFinder: an installed ty', () => {
   it('an empty CPG_TY is not set', async () => {
     const u = await user({ path: [tyProgram()], env: { CPG_TY: '' } });
     expect(await u.finder()(ASK)).toMatchObject({ kind: 'found', command: u.tys[0] });
+    const none = await user({ env: { CPG_TY: '' } });
+    expect(await none.finder()(ASK)).toMatchObject({ kind: 'found', command: none.kept });
   });
 
   it.each([['1.5.0'], ['1.5.0 (d9ff3e1a2 2026-12-01)']])(
@@ -444,6 +446,12 @@ describe('where the copy is kept', () => {
     ['Linux', { HOME: '/h' }, on('linux', '/other'), '/h/.cache'],
     ['macOS', { HOME: '/h' }, on('darwin'), '/h/Library/Caches'],
     ['Windows', { LOCALAPPDATA: '/l', HOME: '/h' }, on('win32'), '/l'],
+    [
+      'XDG_CACHE_HOME on Windows too',
+      { XDG_CACHE_HOME: '/x', LOCALAPPDATA: '/l' },
+      on('win32'),
+      '/x',
+    ],
     ['Windows without LOCALAPPDATA', {}, on('win32', '/h'), '/h/AppData/Local'],
     ['LOCALAPPDATA is only Windows’', { LOCALAPPDATA: '/l', HOME: '/h' }, on('linux'), '/h/.cache'],
     ['HOME unset: the system knows it', {}, on('linux', '/sys'), '/sys/.cache'],
@@ -523,6 +531,24 @@ describe('the build for the machine', () => {
       process.platform === 'linux' ? (/musl/.test(stdout + stderr) ? '-musl' : '-gnu') : '';
     expect(line).toContain(join('1.5.0', `${process.platform}-${process.arch}${libc}`, 'ty'));
   });
+
+  // A report names the peers of the process' sockets, by a DNS question each, unless it is told not to.
+  it.runIf(process.platform === 'linux')(
+    "a Linux whose report names no glibc gets the musl build; the report asks for no peer's name",
+    async () => {
+      const { report } = process;
+      const flag = (): unknown => Reflect.get(report, 'excludeNetwork');
+      Reflect.set(report, 'excludeNetwork', false);
+      const during: unknown[] = [];
+      const spy = vi.spyOn(report, 'getReport').mockImplementation(() => {
+        during.push(flag());
+        return { header: {} };
+      });
+      const { line } = await stoppedLine(undefined).finally(() => spy.mockRestore());
+      expect(line).toContain(join('1.5.0', `linux-${process.arch}-musl`, 'ty'));
+      expect([during, flag()]).toEqual([[true], false]);
+    },
+  );
 
   // Node's docs: header.glibcVersionRuntime is there on glibc alone.
   it.each<[string, unknown, boolean]>([

@@ -16,7 +16,7 @@ import {
 } from '@cpg/store';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEngine, type EngineConfig, type EngineDeps } from './engine';
-import { engineFailureOf, isNotWhole } from './falkor-session';
+import { EngineError, engineFailureOf, isNotWhole } from './falkor-session';
 import type { StoreTarget, WatchEvent } from './port';
 
 const TARGET: StoreTarget = { host: 'db.local', port: 7100, graph: 'g' };
@@ -274,6 +274,15 @@ describe('a graph no index has finished', () => {
   });
 });
 
+it("isNotWhole: that refusal alone, not a server's no to a query", () => {
+  const message = 'errMsg: Unknown function';
+  expect(isNotWhole(new EngineError({ kind: 'engine-rejected', message }))).toBe(false);
+  expect(isNotWhole(new Error(message))).toBe(false);
+  expect(isNotWhole(new EngineError({ kind: 'engine-rejected', message, notWhole: true }))).toBe(
+    true,
+  );
+});
+
 const noLinks = (): readonly Resolver[] => {
   throw new Error('no chain');
 };
@@ -299,6 +308,16 @@ describe('the index that finishes a graph', () => {
     });
     expect(state.writes.filter(({ kind }) => kind === 'merge-singleton')).toHaveLength(1);
     expect(await reads('read', engine())).toEqual(ANSWERS.read);
+  });
+
+  it('one that writes to no session (a dry run) leaves it on, though the engine holds a write session', async () => {
+    const { state, engine } = database(HALF);
+    const made = engine();
+    await made.connect(TARGET, { readOnly: false });
+    const root = await workspace();
+    await made.index({ config: { root }, session: null, resumeFrom: null }, () => {}, never);
+    expect(state.meta).toEqual(HALF);
+    expect(state.writes).toEqual([]);
   });
 
   it('after the mark-stale of a resolve pass that failed too', async () => {

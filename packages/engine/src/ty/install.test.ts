@@ -16,7 +16,7 @@ import {
   zip,
   type Entry,
 } from '../../test/support/ty-release';
-import { installTy, redirected, type TyRequest } from './install';
+import { installTy, redirected, TY_LIMITS, type TyRequest } from './install';
 import type { TyBuild } from './release';
 
 /** What the file system does in place of the real thing; empty between tests. */
@@ -158,6 +158,10 @@ describe('installTy: the archive', () => {
 });
 
 describe('installTy: what does not come', () => {
+  it("a host's limits are C-RESOLVE's: 10 s to the answer, 120 s in all", () => {
+    expect(TY_LIMITS).toEqual({ answerMs: 10_000, wholeMs: 120_000 });
+  });
+
   const { archive, build } = release();
 
   it('an archive with another sha256 is refused before it is unpacked, with both sums', async () => {

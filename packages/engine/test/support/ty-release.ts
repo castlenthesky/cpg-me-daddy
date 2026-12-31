@@ -12,6 +12,9 @@ export interface Entry {
   /** tar: the header's type flag, '0' a file (default), '5' a folder, '2' a symbolic link. */
   readonly type?: string;
   readonly link?: string;
+  /** zip: what the directory adds to the entry. */
+  readonly extra?: string;
+  readonly comment?: string;
 }
 
 export const sha256 = (bytes: Uint8Array): string =>
@@ -39,7 +42,7 @@ export function zip(entries: readonly Entry[], stored = false): Buffer {
   const files: Uint8Array[] = [];
   const directory: Uint8Array[] = [];
   let at = 0;
-  for (const { name, body = new Uint8Array() } of entries) {
+  for (const { name, body = new Uint8Array(), extra = '', comment = '' } of entries) {
     const packed = stored ? body : deflateRawSync(body);
     const path = Buffer.from(name);
     const local = Buffer.alloc(30);
@@ -48,7 +51,7 @@ export function zip(entries: readonly Entry[], stored = false): Buffer {
     local.writeUInt32LE(packed.length, 18);
     local.writeUInt32LE(body.length, 22);
     local.writeUInt16LE(path.length, 26);
-    // An extra field here and none in the directory: a reader must take each length where it stands.
+    // An extra field here that the directory has not: a reader must take each length where it stands.
     local.writeUInt16LE(4, 28);
     const central = Buffer.alloc(46);
     central.writeUInt32LE(0x02014b50, 0);
@@ -56,9 +59,11 @@ export function zip(entries: readonly Entry[], stored = false): Buffer {
     central.writeUInt32LE(packed.length, 20);
     central.writeUInt32LE(body.length, 24);
     central.writeUInt16LE(path.length, 28);
+    central.writeUInt16LE(extra.length, 30);
+    central.writeUInt16LE(comment.length, 32);
     central.writeUInt32LE(at, 42);
     files.push(local, path, Buffer.alloc(4), packed);
-    directory.push(central, path);
+    directory.push(central, path, Buffer.from(extra + comment));
     at += 30 + path.length + 4 + packed.length;
   }
   const size = directory.reduce((all, { length }) => all + length, 0);
