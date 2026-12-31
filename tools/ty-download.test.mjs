@@ -4,6 +4,7 @@
 // that download at once, or are killed while they write, run on the built engine with a release of our own.
 import { spawn } from 'node:child_process';
 import {
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -37,14 +38,15 @@ function folder(name) {
   return made;
 }
 
-/** A Python workspace whose configuration asks for ty. */
+/** A Python workspace with no configuration: ty is the default (loop 15 decision 696). */
 function workspace(files = { 'a.py': 'def a(): pass\n' }) {
   const root = folder('cpg-ty-download-');
-  const config = 'version: 1\nresolve: { python: { checker: fill } }\n';
-  for (const [name, text] of Object.entries({ 'cpg.config.yaml': config, ...files }))
-    writeFileSync(join(root, name), text);
+  // .git bounds the search for a configuration file.
+  mkdirSync(join(root, '.git'));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
   return root;
 }
+const OFF = 'version: 1\nresolve: { python: { checker: off } }\n';
 
 /** A proxy that answers each request with `answer`, or not at all; `asked` holds their first lines. */
 async function proxy(answer) {
@@ -116,18 +118,25 @@ describe('cpg', () => {
     },
   );
 
+  // Only a workspace that wants ty and may not have it is told so.
   it.each([
-    ['no Python file', { 'a.ts': 'export {};\n' }, {}],
-    ['the checker off', { 'cpg.config.yaml': 'version: 1\n', 'a.py': '' }, {}],
-    ['CPG_TY_DOWNLOAD=off', { 'a.py': '' }, { CPG_TY_DOWNLOAD: 'off' }],
-  ])('%s: nothing is asked of the network', { timeout: TIMEOUT }, async (_why, files, more) => {
-    const { url, asked } = await proxy(REFUSES);
-    const root = workspace(files);
-    const env = { ...userEnv(url), ...more };
-    const { said, ended } = start([CLI, 'index', root], { cwd: root, env });
-    expect(await ended).toEqual({ code: 0, signal: null });
-    expect([asked, lines(said.err, 'downloading')]).toEqual([[], []]);
-  });
+    ['no Python file', { 'a.ts': 'export {};\n' }, {}, 0],
+    ['the checker off', { 'cpg.config.yaml': OFF, 'a.py': '' }, {}, 0],
+    ['CPG_TY_DOWNLOAD=off', { 'a.py': '' }, { CPG_TY_DOWNLOAD: 'off' }, 1],
+  ])(
+    '%s: nothing is asked of the network',
+    { timeout: TIMEOUT },
+    async (_why, files, more, warnings) => {
+      const { url, asked } = await proxy(REFUSES);
+      const root = workspace(files);
+      const env = { ...userEnv(url), ...more };
+      const { said, ended } = start([CLI, 'index', root], { cwd: root, env });
+      expect(await ended).toEqual({ code: 0, signal: null });
+      expect([asked, lines(said.err, 'downloading')]).toEqual([[], []]);
+      expect(lines(said.err, 'ty unavailable')).toHaveLength(warnings);
+      expect(lines(said.err, 'basedpyright')).toEqual([]);
+    },
+  );
 
   it(
     'verify downloads nothing: it says that there is none yet (C1.6)',

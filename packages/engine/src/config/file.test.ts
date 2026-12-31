@@ -293,12 +293,14 @@ describe('parseConfigFile', () => {
     expect(layer.values['resolve.python.checker']).toBe(value);
   });
 
-  it('resolve.python.basedpyright is fill when the file does not set it (owner decision 2026-12-22)', () => {
+  it('a file that sets neither: ty fills and basedpyright is off (loop 15 decision 696)', () => {
     const doc = parseConfigFile('version: 1\nresolve: { python: { source_roots: auto } }\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
     expect(layer.values['resolve.python.basedpyright']).toBeUndefined();
+    expect(layer.values['resolve.python.checker']).toBeUndefined();
     const r = resolveConfig([{ layer: 'default', source: 'cwd', values: { root: '/w' } }, layer]);
-    expect(r.resolve.python.basedpyright.value).toBe('fill');
+    expect(r.resolve.python.basedpyright.value).toBe('off');
+    expect(r.resolve.python.checker.value).toBe('fill');
   });
 
   it("resolve.checker.per_file_ms and per_site_ms are the checkers' budget (2026-12-22)", () => {

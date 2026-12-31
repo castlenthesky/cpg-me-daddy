@@ -200,10 +200,12 @@ describe('hostConfigurations', () => {
     const told = hostConfigurations(scratch, onDisplay).map(({ env }) => [
       env.CPG_HOST_PIN,
       env.CPG_HOST_VSCODE,
+      // The hosts index Python files, and nothing here may download ty (loop 15, sprint 15E).
+      env.CPG_TY_DOWNLOAD,
     ]);
     expect(told).toEqual([
-      ['current', PINS.current],
-      ['oldest', PINS.oldest],
+      ['current', PINS.current, 'off'],
+      ['oldest', PINS.oldest, 'off'],
     ]);
   });
 
@@ -245,6 +247,7 @@ describe('spikeConfiguration', () => {
     const { env } = spikeConfiguration(scratch, linux);
     expect(SPIKE_SAMPLES).toBe(join(REPO, '.vscode-test', 'spikes.json'));
     expect([env.CPG_SPIKE_SAMPLES, env.CPG_HOST_VSCODE]).toEqual([SPIKE_SAMPLES, PINS.current]);
+    expect(env.CPG_TY_DOWNLOAD).toBe('off');
   });
 
   it('is headless with software GL by default, and uses the GPU on a display', () => {

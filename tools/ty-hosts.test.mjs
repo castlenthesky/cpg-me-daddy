@@ -1,10 +1,10 @@
-// Loop 15 decisions 676 and 677: every shipped host that runs the engine looks for ty over its own
-// environment (the engine reads none itself). CPG_TY names no file, so what each built host says holds
-// the one thing only its own lookup can know: that path. The hosts are those of
+// Loop 15 decisions 677 and 696: every shipped host that runs the engine looks for ty over its own
+// environment (the engine reads none itself), and does so with no configuration at all. CPG_TY names no file,
+// so what each built host says holds the one thing only its own lookup can know: that path. The hosts are those of
 // tools/build-stamp-hosts.test.mjs, which fails when there is a new one.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,11 +23,9 @@ let root;
 
 beforeAll(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'cpg-ty-hosts-')));
+  // .git bounds the search for a configuration file: there is none.
+  mkdirSync(join(root, '.git'));
   writeFileSync(join(root, 'a.py'), 'def a(): pass\n');
-  writeFileSync(
-    join(root, 'cpg.config.yaml'),
-    'version: 1\nresolve: { python: { checker: fill } }\n',
-  );
 });
 afterAll(async () => {
   await Promise.all(ends.splice(0).map((end) => end()));

@@ -695,7 +695,12 @@ describe('cpg.rescan (decision 79)', () => {
       'code',
       ['file:b.py:MODULE:$root'],
     ]);
-    expect(said).toEqual(['CPG: ts config: tsconfig.json: not valid JSON']);
+    // On a machine without ty the same message goes on with ty's warning (loop 15 decision 696).
+    expect(said).toEqual([
+      expect.stringMatching(
+        /^CPG: ts config: tsconfig\.json: not valid JSON(; ty unavailable: .*)?$/,
+      ),
+    ]);
     expect([seen.warnings, seen.errors]).toEqual([said, []]);
   });
 
@@ -1599,8 +1604,6 @@ registerHooks({
     };
     for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
     onTestFinished(() => vi.unstubAllEnvs());
-    const config = 'version: 1\nresolve: { python: { checker: fill } }\n';
-    writeFileSync(join(root, 'cpg.config.yaml'), config);
     const { seen, run, panel } = await opened();
     const logged = () => lines(seen, 'info').filter(([, line]) => line.includes('downloading ty'));
     expect([asked, logged().length]).toEqual([['CONNECT github.com:443 HTTP/1.1'], 1]);

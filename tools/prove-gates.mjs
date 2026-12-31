@@ -863,6 +863,30 @@ const CASES = [
     };
   })(),
   {
+    // Sprint 15E: a host that indexes Python gets ty by itself, so a test that starts one without a word on ty
+    // would download it. The probe asks as cpg does, its variables dropped as such a test drops them.
+    name: 'vitest fails a run whose tests ask the internet for something (tools/no-download.mjs)',
+    probes: ['tools/__gate_probe.test.mjs'],
+    expectOutput: /a test asked the internet for something: CONNECT ty\.invalid:443/,
+    forbidOutput: /No test files found|[1-9]\d* failed/,
+    command: ['bun', 'run', '--silent', 'vitest', 'run', 'tools/__gate_probe.test.mjs'],
+    plant() {
+      writeFileSync(
+        at('tools/__gate_probe.test.mjs'),
+        [
+          "import { Agent, get } from 'node:https';",
+          "import { it } from 'vitest';",
+          "it('probe', () =>",
+          '  new Promise((resolve) => {',
+          '    const agent = new Agent({ proxyEnv: process.env });',
+          "    get('https://ty.invalid/', { agent }, resolve).on('error', resolve);",
+          '  }));',
+          '',
+        ].join('\n'),
+      );
+    },
+  },
+  {
     name: 'vitest with an include glob matching no files exits non-zero (passWithNoTests: false)',
     expectOutput: /No test files found/i,
     command: ['bun', 'run', 'vitest', 'run', '--typecheck.enabled=false', 'no-such-dir-probe'],

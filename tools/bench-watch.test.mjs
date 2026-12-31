@@ -155,7 +155,10 @@ afterEach(() => {
     }
   }
 });
-const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CPG_')));
+const ENV = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CPG_'))),
+  CPG_TY_DOWNLOAD: 'off',
+};
 
 function bench(args) {
   const child = spawn(process.execPath, [SCRIPT, ...args], { detached: true, env: ENV });

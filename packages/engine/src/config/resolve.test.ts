@@ -114,12 +114,11 @@ describe('resolveConfig: built-in defaults', () => {
         perFileMs: builtIn(900),
         perSiteMs: builtIn(250),
         checker: { perFileMs: builtIn(600000), perSiteMs: builtIn(30000) },
-        // Owner decision 2026-12-22: basedpyright fills by default (sprint 91a's default was off).
+        // Loop 15 decision 696: ty fills by default, and basedpyright is off unless a layer turns it on.
         python: {
           sourceRoots: builtIn('auto'),
-          basedpyright: builtIn('fill'),
-          // Loop 15 decision 676: ty is off unless a layer turns it on.
-          checker: builtIn('off'),
+          basedpyright: builtIn('off'),
+          checker: builtIn('fill'),
         },
         // U9.1.3 (controller decision 542): the TypeScript checker is off unless a layer turns it on.
         typescript: { checker: builtIn('off') },
@@ -885,25 +884,30 @@ describe('resolveConfig is pure', () => {
 });
 
 describe('toCpgConfigInput', () => {
-  // Loop 15 decision 676: while ty fills, it is the only Python checker. basedpyright's own default
-  // is no wish of the user's; a value the user set is, and the engine then says which one runs.
+  // Loop 15 decision 696: with nothing set, ty and nothing else. `off` leaves no Python checker: it does not
+  // bring basedpyright back. A value of basedpyright's that the user set is handed on, and the engine then
+  // says which one runs.
   it.each([
-    ['fill', undefined, 'off'],
-    ['fill', 'fill', 'fill'],
-    ['fill', 'auto', 'auto'],
-    ['fill', 'off', 'off'],
-    ['off', undefined, 'fill'],
-  ])(
-    'python.checker %s with basedpyright set to %s hands the engine %s',
-    (checker, set, handed) => {
+    [undefined, undefined, 'fill', 'off'],
+    ['fill', undefined, 'fill', 'off'],
+    ['off', undefined, 'off', 'off'],
+    [undefined, 'fill', 'fill', 'fill'],
+    [undefined, 'off', 'fill', 'off'],
+    ['off', 'auto', 'off', 'auto'],
+  ] as const)(
+    'python.checker %s and basedpyright %s hand the engine %s and %s',
+    (checker, basedpyright, handedChecker, handedBasedpyright) => {
       const r = resolveConfig([
         CWD,
         at('file', 'F', {
-          'resolve.python.checker': checker,
-          ...(set === undefined ? {} : { 'resolve.python.basedpyright': set }),
+          ...(checker === undefined ? {} : { 'resolve.python.checker': checker }),
+          ...(basedpyright === undefined ? {} : { 'resolve.python.basedpyright': basedpyright }),
         }),
       ]);
-      expect(toCpgConfigInput(r).resolve?.python).toMatchObject({ checker, basedpyright: handed });
+      expect(toCpgConfigInput(r).resolve?.python).toMatchObject({
+        checker: handedChecker,
+        basedpyright: handedBasedpyright,
+      });
     },
   );
 
@@ -943,7 +947,7 @@ describe('toCpgConfigInput', () => {
         perFileMs: 900,
         perSiteMs: 250,
         checker: { perFileMs: 600000, perSiteMs: 30000 },
-        python: { sourceRoots: 'auto', basedpyright: 'fill', checker: 'off' },
+        python: { sourceRoots: 'auto', basedpyright: 'off', checker: 'fill' },
         typescript: { checker: 'off' },
       },
       python: { requiresPython: 'auto' },

@@ -146,6 +146,9 @@ function wp(path: string): WorkspacePath {
 const fileId = (path: string): string => makeNodeId({ form: 'file', path: wp(path) });
 const dirId = (path: string): string => makeNodeId({ form: 'directory', path: wp(path) });
 const ROOT_ID = dirId('.');
+/** What an index of a Python file says here: this test's engine is not told where ty is. */
+const TY_UNAVAILABLE =
+  'warning: CPG: ty unavailable: this host does not look for ty; Python resolves with python-path. Install it with `uv tool install ty==1.5.0`, or set CPG_TY to its path';
 const base = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const parentId = (path: string): string =>
   dirId(path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.');
@@ -1357,12 +1360,9 @@ describe('what the watch says (decision 74)', () => {
     const watch = await s.opened();
     watch.fail('disk on fire');
     await until(() => s.closes.length === 1);
-    // 2026-12-22 (owner decision: basedpyright on by default): indexing b.py looks for the server,
-    // which this test's engine does not, and says so before the error.
-    expect(s.messages).toEqual([
-      'warning: CPG: basedpyright unavailable: this host does not look for basedpyright-langserver; Python resolves with python-path',
-      'error: CPG: the watch stopped: disk on fire',
-    ]);
+    // Loop 15 decision 696 (ty by default): indexing b.py looks for ty, which this test's engine does not, and
+    // says so before the error.
+    expect(s.messages).toEqual([TY_UNAVAILABLE, 'error: CPG: the watch stopped: disk on fire']);
     expect(s.page().graphs).toHaveLength(1);
     expect(await s.verified()).toBe(NOT_DRAWN);
     const reopening = s.session.openGraph();
@@ -1405,7 +1405,7 @@ describe('what the watch says (decision 74)', () => {
       'version: 1\ninclude: ["nothing.ts"]\nconsumers: { store: falkor }\n',
     );
     await s.session.openGraph();
-    // slice(2): the basedpyright warning (2026-12-22, basedpyright on by default) and the stop.
+    // slice(2): ty's warning (loop 15 decision 696, ty by default) and the stop.
     expect(s.messages.slice(2)).toEqual([
       'error: CPG: cannot open the graph store: cannot open FalkorDB at 127.0.0.1:6382/cpg: no FalkorDB in this test',
     ]);
@@ -2041,14 +2041,14 @@ describe('the page', () => {
     for (const id of ['file:a.txt', 'file:b.py', 'dir:.', 'file:nope']) {
       s.page().send({ type: 'reveal', nodeId: id });
     }
-    // 2026-12-22 (basedpyright on by default): indexing b.py also says the server was not looked for.
+    // Loop 15 decision 696 (ty by default): indexing b.py also says that ty was not looked for.
     await until(() => s.messages.length === 4);
     expect(asked).toEqual([{ filePath: 'a.txt' }, { filePath: 'b.py' }]);
     expect(s.messages.toSorted()).toEqual([
-      'warning: CPG: basedpyright unavailable: this host does not look for basedpyright-langserver; Python resolves with python-path',
       'warning: CPG: cannot open b.py: busy',
       'warning: CPG: dir:. has no source location to open',
       'warning: CPG: the graph has no node file:nope',
+      TY_UNAVAILABLE,
     ]);
   });
 
