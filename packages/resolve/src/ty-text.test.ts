@@ -354,6 +354,11 @@ describe('`x: T = None`, then `x is None`', () => {
       ['def f(x: int = None): return 1 if x @  None else 2'],
     ],
     [
+      'right behind a comma',
+      ['def f(a,x: int = None): return x is None'],
+      ['def f(a,x: int = None): return x @  None'],
+    ],
+    [
       'a comma in the type',
       ['def f(x: dict[str, int] = None): return x is None'],
       ['def f(x: dict[str, int] = None): return x @  None'],

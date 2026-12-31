@@ -7,7 +7,7 @@ import { wsPath } from '../test/chain-contract';
 import { fakeLsp, loc } from '../test/fake-lsp';
 import { SUITE_DEFINITIONS } from '../test/resolver-contract';
 import type { LookupPythonClass, RefSite } from './contract';
-import { TyResolver } from './ty';
+import { TyResolver, type TyOptions } from './ty';
 
 const plant = vi.hoisted(() => (text: string, marker: string): void => {
   if (text.includes(marker)) throw new RangeError('Maximum call stack size exceeded');
@@ -81,7 +81,12 @@ const cachedClass = (...names: readonly string[]): string =>
   ].join('\n');
 
 /** The two files open and asked; what each server was last given for each, and what the user was told. */
-async function shownOf(bad: string, good: string, names: readonly string[]) {
+async function shownOf(
+  bad: string,
+  good: string,
+  names: readonly string[],
+  misread: TyOptions['search']['misread'] = new Map(),
+) {
   const texts = new Map([
     [`/ws/${BAD}`, bad],
     [`/ws/${GOOD}`, good],
@@ -100,7 +105,7 @@ async function shownOf(bad: string, good: string, names: readonly string[]) {
     command: ['/opt/ty', 'server'],
     readText: async (path) => texts.get(path) ?? '',
     realpath: async (path) => path,
-    search: { extraPaths: [], misread: new Map() },
+    search: { extraPaths: [], misread },
     files: new Map(
       [BAD, GOOD].map((filePath) => [
         filePath,
@@ -149,6 +154,23 @@ describe('a rule that throws on one file', () => {
       expect(warnings.filter((warning) => warning.includes('good.py'))).toEqual([]);
     },
   );
+
+  it('found while another file is read: that file is as it is written too, whatever its own rules said', async () => {
+    const text = 'def f(x: int = None): return x is None  # BAD_NAMES\n';
+    const { bad, good, warnings } = await shownOf(text, GOOD_TEXT, ['p']);
+    expect(bad).toBe(text);
+    expect(good).toBe(PROPERTY);
+    expect(warnings.filter((warning) => warning.includes('bad.py'))).toHaveLength(1);
+  });
+
+  // Decision 694: never the module that ty would misread, whatever else goes wrong.
+  it('a module that is hidden from ty stays hidden in it', async () => {
+    const text = `from tests.fake import Fake  # BAD_SUPER\n`;
+    const hidden = new Map([[BAD, { modules: new Set(['tests.fake']), wildcards: [] }]]);
+    const { bad } = await shownOf(text, GOOD_TEXT, ['p'], hidden);
+    expect(bad).toMatch(/^from .{10} import Fake {2}# BAD_SUPER\n$/u);
+    expect(bad).not.toContain('tests');
+  });
 
   // What it writes on other objects is not known then: each name it reads or writes on one may be given a value.
   it('a name that it has behind a dot stays unknown to ty in every file; another does not', async () => {
