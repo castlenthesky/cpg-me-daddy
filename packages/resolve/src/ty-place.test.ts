@@ -586,6 +586,71 @@ describe('`super().m()`, from the copy of its class', () => {
   });
 });
 
+// Sprint 15C2-1. An object prints a property as what it gives, the class prints it as `property`: whether a
+// base that ty knows nothing of may hide it is said at the class.
+describe('placeSuper of a member that is read, not called', () => {
+  type Pair = readonly [string, string];
+  const [ON_CLASS, ON_OBJECT, OWN, COPIED] = ['9:3', '9:8', '5:9', '8:9'] as const;
+  const read = async (
+    [classType, objectType]: Pair,
+    [onClass, onObject]: Pair,
+    [own, copied]: Pair = ['Base#', 'Base#'],
+  ) => {
+    const defined: Readonly<Record<string, readonly unknown[]>> = {
+      [ON_CLASS]: onClass === '' ? [] : at(onClass),
+      [ON_OBJECT]: onObject === '' ? [] : at(onObject),
+      [OWN]: at(own),
+      [COPIED]: at(copied),
+    };
+    return links(
+      await placeSuper(
+        site('go', { kind: 'reference', computedReceiver: true }),
+        {
+          names: [
+            { row: 9, column: 3 },
+            { row: 9, column: 8 },
+          ],
+          bases: [
+            [
+              { row: 5, column: 9 },
+              { row: 8, column: 9 },
+            ],
+          ],
+        },
+        ctx,
+        {
+          definitions: DEFINITIONS,
+          ask: async (method: string, position = { row: -1, column: -1 }) => {
+            const place = `${String(position.row)}:${String(position.column)}`;
+            if (method !== 'textDocument/hover') return defined[place] ?? null;
+            return { contents: { value: place === ON_CLASS ? classType : objectType } };
+          },
+        },
+      ),
+    );
+  };
+  const GO = 'H#go().';
+  const SAME: Pair = ['Base#', 'Base#'];
+
+  it.each<readonly [string, string, string]>([
+    ['a property that gives something unknown', 'property', 'Unknown'],
+    ['a method', 'def go(self) -> int', 'bound method H.go() -> int'],
+  ])('%s is linked', async (_, onClass, onObject) => {
+    expect(await read([onClass, onObject], [GO, GO])).toEqual(['resolved', fqn(GO)]);
+  });
+
+  it.each<readonly [string, string, Pair, Pair]>([
+    ['a base ty does not know may hide it', 'property & Unknown', [GO, GO], SAME],
+    ['nothing is known', 'Unknown', [GO, GO], SAME],
+    ['a metaclass alone has it', 'property', [GO, ''], SAME],
+    ['the class and its object lead to two things', 'property', [GO, 'one().'], SAME],
+    ['a field is no function', 'property', ['H#cb.', 'H#cb.'], SAME],
+    ['the base of the copy is another class', 'property', [GO, GO], ['Base#', 'Child#']],
+  ])('%s: no link', async (_, onClass, places, bases) => {
+    expect(await read([onClass, 'int'], places, bases)).toEqual(['unresolved']);
+  });
+});
+
 const knownOf = async (hover: string | undefined, name = 'H#go().') => {
   const ref = site('go', { computedReceiver: true });
   const answer = await placeTy(ref, at(name), ctx, sources());

@@ -647,6 +647,35 @@ describe('withSupers: a copy of the class, to ask what `super().m` is', () => {
     }
   });
 
+  // Sprint 15C2-1: `super().p` that is read, as a property is, is asked as one that is called.
+  it('a member that is read and not called is asked in the same way', () => {
+    const text = 'class Kid(Root):\n    def held(self):\n        return super().p, self.p';
+    const { asks, text: shown } = withSupers(text, {
+      pythonClasses: {
+        renames: [],
+        classes: [
+          {
+            ...KID,
+            position: { row: 0, column: 6 },
+            bases: [{ parts: ['Root'], subscript: false, site: 'b1' }],
+          },
+        ],
+      },
+      refSites: [
+        siteOf({ id: 'b1', kind: 'base', position: { row: 0, column: 10 } }),
+        call('p', nameAt(text, 2, 'super().'), { kind: 'reference' }),
+        call('own', nameAt(text, 2, 'super().p, self.'), {
+          kind: 'reference',
+          nameParts: ['self', 'p'],
+        }),
+      ],
+    });
+    expect([...asks.keys()]).toEqual(['p']);
+    const { bases, names } = asks.get('p') ?? { bases: [], names: [] };
+    expect(names.map((position) => wordAt(shown, position))).toEqual(['p', 'p']);
+    expect(bases.map(([own]) => own)).toEqual([{ row: 0, column: 10 }]);
+  });
+
   it('each base of the class is paired with the same base of the copy', () => {
     const { asks, text } = withSupers(CM, file());
     const bases = asks.get('held')?.bases ?? [];

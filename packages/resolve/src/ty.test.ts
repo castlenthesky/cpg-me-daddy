@@ -46,16 +46,15 @@ function linkOf(over: Partial<TyOptions> = {}, handler: Handler = HANDSHAKE) {
   return { fake, link, warnings };
 }
 
-/** Every text the server `n` was given for `b/use.py`. */
+/** Every text the server `n` was given for `b/use.py`, when it was opened and when it was changed. */
 const textsOf = (fake: ReturnType<typeof fakeLsp>, n: number): unknown[] =>
   fake.notifications.flatMap(({ server, method, params }) => {
-    const document = isRecord(params) ? params['textDocument'] : undefined;
-    return server === n &&
-      method === 'textDocument/didOpen' &&
-      isRecord(document) &&
-      document['uri'] === 'file:///ws/b/use.py'
-      ? [document['text']]
-      : [];
+    if (server !== n || !isRecord(params)) return [];
+    const { contentChanges, textDocument: document } = params;
+    if (!isRecord(document) || document['uri'] !== 'file:///ws/b/use.py') return [];
+    if (method === 'textDocument/didOpen') return [document['text']];
+    if (method !== 'textDocument/didChange' || !Array.isArray(contentChanges)) return [];
+    return contentChanges.map((change: unknown) => (isRecord(change) ? change['text'] : undefined));
   });
 
 describe('what ty is not shown (decision 694, point 5; decision 698)', () => {
@@ -1090,5 +1089,190 @@ describe('the second look, at classes with a base ty does not know', () => {
     await link.resolve(USE, [go]);
     await link.close();
     expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
+  });
+});
+
+// Sprint 15C2-1. The texts themselves are ty-text.test.ts's; here is which server is given which, and when.
+describe('code that ty misjudges is shown to it another way', () => {
+  const { computedReceiver: _computed, ...plain } = call;
+  const go: RefSite = { ...plain, position: { row: 3, column: 4 }, nameParts: ['x', 'y', 'go'] };
+  const FINAL = ['from typing import final', '@final', 'class A[T]: pass', 'x.y.go()'];
+  const final: RefSite = {
+    ...plain,
+    id: 'final',
+    kind: 'import',
+    position: { row: 0, column: 19 },
+    nameParts: ['final'],
+    importBinding: { module: 'typing', relativeDepth: 0, imported: 'final', local: 'final' },
+  };
+  const PART = { result: [loc('file:///ws/m.py', 5, 4)] };
+  const definitions = { ...SUITE_DEFINITIONS, symbolAt: () => '`m.py`/Part#go().' };
+  /** A link over one file of `lines`, open; the second server alone names what `go` is. */
+  async function shownOf(
+    lines: readonly string[],
+    sites: readonly RefSite[] = [],
+    hovered: Handler = () => undefined,
+    over: Partial<TyOptions> = {},
+  ) {
+    const made = linkOf(
+      {
+        files: new Map([[USE, fileWith(sites, [])]]),
+        readText: async () => lines.join('\n'),
+        search: { extraPaths: [], misread: new Map() },
+        ...over,
+      },
+      (method, params, n) => {
+        if (method === 'textDocument/definition') return n === 1 ? PART : { result: [] };
+        if (method !== 'textDocument/hover') return HANDSHAKE(method, params, n);
+        return hovered(method, params, n) ?? typed('bound method Part.go() -> int');
+      },
+    );
+    await made.link.open({ rootPath: '/ws', definitions });
+    return made;
+  }
+
+  it('what both would be shown alike: ty is, before the first site, and no other server starts', async () => {
+    const { fake, link } = await shownOf(['if cls.m is A.m: pass']);
+    expect(textsOf(fake, 0).at(-1)).toBe('if cls.m @  A.m: pass');
+    expect(fake.servers).toHaveLength(1);
+    await link.close();
+  });
+
+  it('nothing to show another way: no file is given, and no other server starts', async () => {
+    const { fake, link } = await shownOf(['x = 1']);
+    expect(textsOf(fake, 0)).toEqual([]);
+    expect(fake.servers).toHaveLength(1);
+    await link.close();
+  });
+
+  it('what the second look alone is shown starts it, with no unknown base there', async () => {
+    const { fake, link } = await shownOf(FINAL, [final]);
+    const written = FINAL.join('\n');
+    expect(textsOf(fake, 0).every((text) => text === written)).toBe(true);
+    expect(textsOf(fake, 1).at(-1)).toBe(written.replace('@final', '      '));
+    const { resolutions } = await link.resolve(USE, [go]);
+    expect(resolutions).toMatchObject([
+      { status: 'resolved', target: { fqn: '`m.py`/Part#go().' } },
+    ]);
+    await link.close();
+  });
+
+  it('a file with a base that is left out keeps what else it is shown', async () => {
+    const lines = [
+      ...FINAL.slice(0, 2),
+      'class A[T](Unres):',
+      '    def f(self): hasattr(self, "x")',
+    ];
+    const base: RefSite = {
+      ...plain,
+      id: 'base',
+      kind: 'base',
+      position: { row: 2, column: 11 },
+      nameParts: ['Unres'],
+    };
+    const { fake, link } = await shownOf(
+      lines,
+      [],
+      (_, params) => (placeOf(params) === '2:11' ? typed('Unknown') : undefined),
+      {
+        files: new Map([
+          [
+            USE,
+            fileWith(
+              [final, base],
+              [
+                {
+                  name: 'A',
+                  position: { row: 2, column: 6 },
+                  container: 'module',
+                  decorators: [{ parts: ['final'], call: false }],
+                  bases: [{ parts: ['Unres'], subscript: false, site: 'base' }],
+                  members: [],
+                  writes: [],
+                },
+              ],
+            ),
+          ],
+        ]),
+      },
+    );
+    expect(textsOf(fake, 1).at(-1)).toBe(
+      [lines[0], '      ', 'class A[T](     ):', '    def f(self): \u01c3      (self, "x")'].join(
+        '\n',
+      ),
+    );
+    await link.close();
+  });
+
+  // ty finds nothing on the function that a cache is over, where there was the wrapper's own member.
+  it('what ty alone is shown starts the second look too: it has the file as written', async () => {
+    const lines = ['from functools import cache', '@cache', 'def f(): return 1'];
+    const cache: RefSite = {
+      ...plain,
+      id: 'cache',
+      kind: 'import',
+      position: { row: 0, column: 22 },
+      nameParts: ['cache'],
+      importBinding: { module: 'functools', relativeDepth: 0, imported: 'cache', local: 'cache' },
+    };
+    const { fake, link } = await shownOf(lines, [cache]);
+    expect(textsOf(fake, 0).at(-1)).toBe('from functools import cache\n+cache\ndef f(): return 1');
+    expect(textsOf(fake, 1).at(-1)).toBe(lines.join('\n'));
+    await link.close();
+  });
+
+  const GENERIC = ['from gone import T', 'class A(Generic[T]): pass'];
+  const T: RefSite = {
+    ...plain,
+    id: 'T',
+    kind: 'import',
+    position: { row: 0, column: 17 },
+    nameParts: ['T'],
+    importBinding: { module: 'gone', relativeDepth: 0, imported: 'T', local: 'T' },
+  };
+  it.each<readonly [string, readonly unknown[]]>([
+    ['Unknown', [expect.stringContaining('T=\u01c3T("T")')]],
+    ['TypeVar', []],
+  ])(
+    'a parameter of Generic[..] that ty says is %s: what the second look is shown',
+    async (type, second) => {
+      const { fake, link } = await shownOf(GENERIC, [T], (_, params) =>
+        placeOf(params) === '0:17' ? typed(type) : undefined,
+      );
+      expect(textsOf(fake, 1)).toEqual(second);
+      expect(fake.servers).toHaveLength(1 + second.length);
+      expect(textsOf(fake, 0).every((text) => text === GENERIC.join('\n'))).toBe(true);
+      await link.close();
+    },
+  );
+
+  it('what ty would misread is hidden too', async () => {
+    const lines = ['from tests.fake import Fake', 'if cls.m is A.m: pass'];
+    const { fake, link } = await shownOf(lines, [], undefined, {
+      search: {
+        extraPaths: [],
+        misread: new Map([[USE, { modules: new Set(['tests.fake']), wildcards: [] }]]),
+      },
+    });
+    const text = textsOf(fake, 0).at(-1);
+    expect(text).toMatch(/^from .{10} import Fake\nif cls\.m @ {2}A\.m: pass$/u);
+    expect(text).not.toContain('tests');
+    await link.close();
+  });
+
+  it('a file that cannot be read keeps no other from being shown so', async () => {
+    const other = wsPath('b/other.py');
+    const { fake, link } = await shownOf([], [], undefined, {
+      files: new Map([
+        [other, fileWith([], [])],
+        [USE, fileWith([], [])],
+      ]),
+      readText: async (path) => {
+        if (path.endsWith('other.py')) throw new Error('EACCES');
+        return 'if cls.m is A.m: pass';
+      },
+    });
+    expect(textsOf(fake, 0).at(-1)).toBe('if cls.m @  A.m: pass');
+    await link.close();
   });
 });
