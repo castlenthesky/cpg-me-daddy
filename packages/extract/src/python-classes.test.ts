@@ -409,6 +409,28 @@ describe('the cpg-only fields', () => {
     ]);
   });
 
+  it('a line break with a backslash is no base', async () => {
+    const file = await extracted(
+      'pkg/broken.py',
+      lines(
+        'class A(Base, \\',
+        '        Generic[T], Late):',
+        '    pass',
+        'class B( \\',
+        '  ):',
+        '    pass',
+      ),
+    );
+    expect(classesOf(file).map((c) => c.bases)).toStrictEqual([
+      [
+        { parts: ['Base'], subscript: false, site: 'file:pkg/broken.py:TYPE_DECL:A#base0' },
+        { parts: ['Generic'], subscript: true, site: 'file:pkg/broken.py:TYPE_DECL:A#base1' },
+        { parts: ['Late'], subscript: false, site: 'file:pkg/broken.py:TYPE_DECL:A#base2' },
+      ],
+      [],
+    ]);
+  });
+
   // CPython's ast drops the parentheses, so the oracle reads `(Plain)` as `Plain`; the contract does not.
   it('a parenthesised base and a parenthesised decorator have no parts; the parenthesised base takes no k', async () => {
     const file = await extracted(

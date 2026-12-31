@@ -695,6 +695,142 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         expect(await goesIn(rows)).toEqual(expected);
       });
 
+      // The review of the code: each linked before, and Python runs something else.
+      it.each<readonly [string, readonly string[], readonly string[]]>([
+        [
+          'an open base that leads to a class after the unknown one: C, Mid, Unres2, Base',
+          [
+            'from absent import Unres2',
+            'class Base(Unres):',
+            '    def __init__(self): self.late = Part()',
+            'class Mid(Base): pass',
+            'class C(Mid, Unres2, Base):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'an unknown base that is one of two classes',
+          [
+            'import os',
+            'class Mixin(Late): pass',
+            'class One(Late): pass',
+            'class Two(Late): pass',
+            'Either = One if os.environ.get("X") else Two',
+            'class A(Mixin, Either):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'one of two classes, by an if',
+          [
+            'import os',
+            'class Mixin(Late): pass',
+            'class One(Late): pass',
+            'class Two(Late): pass',
+            'if os.environ.get("X"): Either = One',
+            'else: Either = Two',
+            'class A(Mixin, Either):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'what a library gave for a class of the workspace',
+          [
+            'from absent import wrap',
+            'class Mixin(Late): pass',
+            'class A(Mixin, wrap(Late)):',
+            '    def two(self): self.late.go()',
+            'Made = wrap(Late)',
+            'class B(Mixin, Made):',
+            '    def two(self): self.late.go()',
+          ],
+          ['unresolved', 'unresolved'],
+        ],
+        [
+          'a line break with a backslash between the bases',
+          ['class A(Unres, \\', '        Generic[T], Late):', '    def two(self): self.late.go()'],
+          ['unresolved'],
+        ],
+        [
+          'a `__getattr__`: the unknown base may have the name',
+          [
+            'class A(Unres):',
+            '    def __getattr__(self, name) -> Part: return Part()',
+            '    def two(self): self.other.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'a `__getattribute__`',
+          [
+            'class A(Unres):',
+            '    def __getattribute__(self, name) -> Part: return Part()',
+            '    def two(self): self.other.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'a reflected operator: the unknown base may have the plain one',
+          [
+            'class Known:',
+            '    def __radd__(self, other) -> Part: return Part()',
+            'class A(Unres): pass',
+            'def f(a: A, k: Known):',
+            '    r = a + k',
+            '    r.go()',
+          ],
+          ['unresolved'],
+        ],
+        [
+          'a loop over a class with `__getitem__`: the unknown base may have `__iter__`',
+          [
+            'class A(Unres):',
+            '    def __getitem__(self, i: int) -> Part: return Part()',
+            'def f(a: A):',
+            '    for part in a: part.go()',
+          ],
+          ['unresolved'],
+        ],
+        // And what stays known.
+        [
+          'an operator the class has itself',
+          [
+            'class A(Unres):',
+            '    def __add__(self, other) -> Part: return Part()',
+            'def f(a: A):',
+            '    r = a + 1',
+            '    r.go()',
+          ],
+          [GO],
+        ],
+        [
+          'a loop over a class with its own `__iter__`',
+          [
+            'class A(Unres):',
+            '    def __iter__(self) -> Iterator[Part]: yield Part()',
+            'def f(a: A):',
+            '    for part in a: part.go()',
+          ],
+          [GO],
+        ],
+        [
+          'a class listed again after the one that leads to it: E, D, Base, Unres',
+          [
+            'class Base(Unres):',
+            '    def __init__(self): self.late = Part()',
+            'class D(Base): pass',
+            'class E(D, Base):',
+            '    def two(self): self.late.go()',
+          ],
+          [GO],
+        ],
+      ])('%s', async (_, rows, expected) => {
+        expect(await goesIn(rows)).toEqual(expected);
+      });
+
       it('an unknown base two modules up', async () => {
         const got = await goesIn(
           [
@@ -823,6 +959,12 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           inM('Mid#go.'),
         ],
         ['a function of another name', ['go = other', ''], ['class Kid(Mid):'], inM('Mid#go.')],
+        [
+          'a property that gives a function: its getter, as for `self.go()`',
+          ['@property', 'def go(self): return other'],
+          ['class Kid(Mid):'],
+          inM('Mid#go().'),
+        ],
         [
           'an unknown base may hide it',
           ['go = proxy(dir)', ''],

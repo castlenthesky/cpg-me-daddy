@@ -285,6 +285,77 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
     expect(besideOf(source).toSorted()).toEqual([...expected].toSorted());
   });
 
+  // `python pkg/main.py` stops at a relative import: a file with one runs as `python -m pkg.main`, which
+  // searches the folder it is started in, not the file's own.
+  it.each<readonly [string, readonly RefSite[], readonly string[]]>([
+    [
+      'a relative import: it cannot be run by its path',
+      [importSite('d/main.py', 'from .config import load')],
+      [],
+    ],
+    [
+      'one with a fallback for the same name: it is written to run both ways',
+      [
+        importSite('d/main.py', 'from .config import load'),
+        { ...importSite('d/main.py', 'from config import load'), importFallback: true },
+      ],
+      ['d/main.py store', 'd/main.py config'],
+    ],
+    [
+      'a relative import as the fallback',
+      [
+        importSite('d/main.py', 'from config import load'),
+        { ...importSite('d/main.py', 'from .config import load'), importFallback: true },
+      ],
+      ['d/main.py store', 'd/main.py config'],
+    ],
+    [
+      'a relative import in a function, which may never run',
+      [importSite('d/main.py', 'from .config import load', 'file:d/main.py:METHOD:f')],
+      ['d/main.py store'],
+    ],
+  ])('a script with %s', (_, sites, expected) => {
+    const files = filesOf({
+      'd/__init__.py': [],
+      'd/main.py!': [],
+      'd/store.py': [],
+      'd/config.py': [],
+    });
+    files.set(wsPath('d/main.py'), {
+      pythonClasses: { classes: [], renames: [], script: true },
+      refSites: [importSite('d/main.py', 'from store import Store'), ...sites],
+    });
+    const got = [...modulesBesideScripts('/ws', {}, files)].flatMap(([file, modules]) =>
+      [...modules.keys()].map((module) => `${file} ${module}`),
+    );
+    expect(got.toSorted()).toEqual(expected.toSorted());
+  });
+
+  // Each script's own walk over all 150 modules took 22,500 readings; one walk of the folder takes 300.
+  it('scripts of one folder that read the same modules: each file is read once', () => {
+    const n = 150;
+    const source: Record<string, readonly string[]> = { 'd/__init__.py': [] };
+    for (let i = 0; i < n; i += 1) {
+      source[`d/run${String(i)}.py!`] = [`from mod${String(i)} import x`];
+      source[`d/mod${String(i)}.py`] = [`from mod${String((i + 1) % n)} import x`];
+    }
+    let reads = 0;
+    const files = new Map(
+      [...filesOf(source)].map(([path, { refSites, ...rest }]) => [
+        path,
+        {
+          ...rest,
+          get refSites() {
+            reads += 1;
+            return refSites;
+          },
+        },
+      ]),
+    );
+    expect(modulesBesideScripts('/ws', {}, files).size).toBe(2 * n);
+    expect(reads).toBeLessThan(10 * n);
+  });
+
   it('a module with classes is no script by that', () => {
     const files = filesOf({ 'd/__init__.py': [], 'd/main.py': [], 'd/store.py': [] });
     files.set(wsPath('d/main.py'), {

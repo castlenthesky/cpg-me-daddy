@@ -94,6 +94,26 @@ const classOnRow = (row: number): DefinitionSite => ({
   position: { row, column: 6 },
 });
 
+/** Python's order (C3) of a class with these `bases`, whose own orders `orders` has; undefined: it has none. */
+function orderOf(
+  name: string,
+  bases: readonly string[],
+  orders: ReadonlyMap<string, readonly string[]>,
+): readonly string[] | undefined {
+  let left = [...bases.map((base) => orders.get(base) ?? [base]), bases];
+  const order = [name];
+  for (;;) {
+    left = left.filter((list) => list.length > 0);
+    if (left.length === 0) return order;
+    const next = left
+      .map(([first]) => first)
+      .find((first) => left.every((list) => list.indexOf(first ?? '') <= 0));
+    if (next === undefined) return undefined;
+    order.push(next);
+    left = left.map((list) => (list[0] === next ? list.slice(1) : list));
+  }
+}
+
 describe('basesToCut: which bases the second look leaves out', () => {
   it.each<readonly [string, readonly string[], Readonly<Record<string, readonly number[]>>]>([
     ['every base known: nothing, a call among them', ['m.py: R(Lib); A(R); C(call(), A)'], {}],
@@ -171,6 +191,113 @@ describe('basesToCut: which bases the second look leaves out', () => {
     ],
   ])('%s', (_, source, expected) => {
     expect(cutsOf(source)).toEqual(expected);
+  });
+
+  // The review of the code (sprint 15C). Python's order is written out in each title; `U` and `V` are
+  // two unknown bases, `Made` is what a call gave: it may be, or lead to, any class of the workspace.
+  it.each<readonly [string, string, Readonly<Record<string, readonly number[]>>]>([
+    [
+      'the open base itself leads to a class after the unknown one: C, Mid, V, Base, U',
+      'Base(U); Mid(Base); C(Mid, V, Base)',
+      { Base: [0], C: [0, 1, 2] },
+    ],
+    [
+      'an unknown base that is one of two classes: A, Mixin, One or Two, Late',
+      'Late(); Mixin(Late); One(Late); Two(Late); A(Mixin, Either)',
+      { A: [0, 1] },
+    ],
+    [
+      'what they do not lead to stays: A, First, Up, One or Two, Late',
+      'Late(); Up(); One(Late); Two(Late); First(Up); A(First, Either)',
+      { A: [1] },
+    ],
+    [
+      'what a call gave may lead to a base’s parent: A, Mixin, then Late or Made',
+      'Late(); Mixin(Late); A(Mixin, Made)',
+      { A: [0, 1] },
+    ],
+    [
+      'but not to a base listed before it, which Python refuses: A, First, Made',
+      'First(); A(First, Made)',
+      { A: [1] },
+    ],
+    [
+      'a call after the unknown base may lead there too: A, Mixin, U, then Late',
+      'Late(); Mixin(Late); A(Mixin, U, call())',
+      { A: [0, 1, 2] },
+    ],
+    [
+      'a class of the library before one of the workspace: A, Err, U, Lib, Late when U is a Lib',
+      'Late(); Err(Lib, Late); A(Err, U)',
+      { A: [0, 1] },
+    ],
+    [
+      'after it, it hides nothing of the workspace: A, Err, Late, then Lib or U',
+      'Late(); Err(Late, Lib); A(Err, U)',
+      { A: [1] },
+    ],
+  ])('%s', (_, source, expected) => {
+    const variable = { filePath: wsPath('m.py'), position: { row: 70, column: 0 } };
+    const given = {
+      U: UNKNOWN,
+      V: UNKNOWN,
+      Made: { isUnknown: true, places: [variable] },
+      Either: { isUnknown: true, places: [classOnRow(2), classOnRow(3)] },
+    };
+    expect(cutsOf([`m.py: ${source}`], given)).toEqual(expected);
+  });
+
+  // The property itself, over class trees no one chose: the order the second look gives a class is how
+  // Python's own starts, as far as its first unknown base. `U2` may stand on `U1`, and `U1` on `U0`.
+  it('in 4,000 random class trees, what is left is how Python’s order starts', () => {
+    let state = 15;
+    const draw = (n: number): number => {
+      state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((state / 2_147_483_648) * n);
+    };
+    const wrong: unknown[] = [];
+    let known = 0;
+    for (let t = 0; t < 4000; t += 1) {
+      const python = new Map<string, readonly string[]>([['U0', ['U0']]]);
+      python.set('U1', draw(3) === 0 ? ['U1', 'U0'] : ['U1']);
+      python.set('U2', draw(3) === 0 ? ['U2', ...(python.get('U1') ?? [])] : ['U2']);
+      const tree = new Map<string, readonly string[]>();
+      for (let i = 0; i < 9; i += 1) {
+        const pool = [...tree.keys()];
+        const bases = Array.from({ length: Math.min(draw(4), pool.length) }).flatMap(() =>
+          pool.splice(draw(pool.length), 1),
+        );
+        if (draw(3) === 0) bases.splice(draw(bases.length + 1), 0, `U${String(draw(3))}`);
+        const order = orderOf(`C${String(i)}`, bases, python);
+        if (order === undefined) continue;
+        tree.set(`C${String(i)}`, bases);
+        python.set(`C${String(i)}`, order);
+      }
+      const source = `m.py: ${[...tree].map(([name, bases]) => `${name}(${bases.join(', ')})`).join('; ')}`;
+      const cuts = cutsOf([source], { U0: UNKNOWN, U1: UNKNOWN, U2: UNKNOWN });
+      const second = new Map<string, readonly string[]>();
+      for (const [name, bases] of tree) {
+        const left = bases.filter((_, i) => !(cuts[name] ?? []).includes(i));
+        const order = orderOf(name, left, second) ?? ['none'];
+        second.set(name, order);
+        const starts = python.get(name)?.slice(0, order.length);
+        const isSure = order.every((one) => !one.startsWith('U'));
+        known += order.length - 1;
+        if (!isSure || starts?.join() !== order.join()) wrong.push({ source, name, order });
+      }
+    }
+    expect(wrong.slice(0, 3)).toEqual([]);
+    // Leaving every base out would do that too.
+    expect(known).toBeGreaterThan(20_000);
+  });
+
+  it('a class listed again after the one that leads to it stays: E, D, C, Base, U, V', () => {
+    const source = ['m.py: Base(U); C(Base, V); D(C); E(D, Base); F(D, V2, Base)'];
+    const given = { U: UNKNOWN, V: UNKNOWN, V2: UNKNOWN };
+    const { E: own = [], ...others } = cutsOf(source, given);
+    // Without its second base, E has the same classes above it.
+    expect(own).not.toContain(0);
+    expect(others).toEqual({ Base: [0], C: [1], F: [0, 1, 2] });
   });
 
   it('`object` stays, and is no class that two bases share', () => {
