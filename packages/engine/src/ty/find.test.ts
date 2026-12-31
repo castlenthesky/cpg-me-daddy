@@ -208,6 +208,15 @@ describe('tyFinder: the download', () => {
     expect(u.said[0]).toContain('damaged');
   });
 
+  it('a kept copy that cannot be read is as a damaged one', async () => {
+    const u = await user();
+    await program(u.kept, tyProgram('1.5.0', `: > "${u.root}/ran"`));
+    await chmod(u.kept, 0o111);
+    expect(await u.finder()(ASK)).toMatchObject({ kind: 'found', command: u.kept });
+    expect(await readFile(u.kept)).toEqual(tyProgram());
+    expect(await exists(join(u.root, 'ran'))).toBe(false);
+  });
+
   it('a copy that is replaced while cpg runs does not run at the next index: it is checked before each use', async () => {
     const u = await user();
     const find = u.finder();

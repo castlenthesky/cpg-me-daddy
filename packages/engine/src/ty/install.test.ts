@@ -1,5 +1,6 @@
 // Sprint 15D: the download of ty and its write, against a local server that sends planted archives. Each
 // expected value comes from the sprint's rules 2, 3 and 5 and the controller's points C1.2 and C1.3.
+import { rmSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -470,6 +471,20 @@ describe('installTy: the write', () => {
       /closed cannot be written \(EACCES\)$/,
     );
     expect(asked).toHaveLength(0);
+  });
+
+  it('a folder that is gone when the download ends: the write is what failed, not the tidying after it', async () => {
+    const root = await folder();
+    const kept = join(root, 'kept');
+    const { url } = await server((request, response) => {
+      rmSync(kept, { recursive: true });
+      writeFileSync(kept, 'a file now');
+      sends(archive)(request, response);
+    });
+    const to = join(kept, 'ty');
+    await expect(installTy(build, to, requestTo(url))).rejects.toThrow(
+      `${to} could not be written (ENOTDIR)`,
+    );
   });
 
   it('what stood there is replaced', async () => {
