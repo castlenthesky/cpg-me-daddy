@@ -323,6 +323,13 @@ describe('tySearch: the folders only python-path would search', () => {
       [],
     ],
     [
+      'nor when another file would read its module for the one it reads now',
+      'utils.py; d/__init__.py; d/store.py; d/utils.py; d/main.py: from store import N; use.py: from utils import N',
+      besideOf(['d/main.py', 'store', 'd/store.py']),
+      [],
+      [],
+    ],
+    [
       'two scripts with a module of one name: the second loses only what ty never found',
       'a/__init__.py; a/store.py; a/main.py: from store import N; b/__init__.py; b/store.py; b/main.py: from store import N',
       besideOf(['a/main.py', 'store', 'a/store.py'], ['b/main.py', 'store', 'b/store.py']),

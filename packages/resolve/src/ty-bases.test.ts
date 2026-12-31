@@ -129,6 +129,32 @@ describe('basesToCut: which bases the second look leaves out', () => {
       { U: [0], A: [1], B: [1] },
     ],
     [
+      'after an unknown base a call and a splat go too',
+      ['m.py: R(); A(Unres, call()); B(Unres, *more, R)'],
+      { A: [0, 1], B: [0, 1, 2] },
+    ],
+    [
+      'a class is open by the call above it alone',
+      ['m.py: R(); U(Unres); X(call()); A(X, R)'],
+      { U: [0], A: [1] },
+    ],
+    // Python puts a class after every class that is listed before it anywhere: A, Mixin, Unres, Late.
+    [
+      'a class that stands after the unknown base is reached through no earlier one either',
+      ['m.py: Late(); First(); Mixin(Late); A(First, Mixin, Unres, Late)'],
+      { A: [1, 2, 3] },
+    ],
+    [
+      'nor when an open base has it after its own unknown one: B, R, O, Unres, Late',
+      ['m.py: Late(); O(Unres, Late); R(Late); B(R, O)'],
+      { O: [0, 1], B: [0, 1] },
+    ],
+    [
+      'a class of the library may be the one after; Generic is no such class',
+      ['m.py: M(Lib); A(M, Unres, Lib); G(Generic); B(G, Unres, Generic)'],
+      { A: [0, 1, 2], B: [1] },
+    ],
+    [
       'classes that are above themselves are not known',
       ['m.py: R(); U(Unres); A(B); B(A); C(A, R)'],
       { U: [0], C: [1] },
@@ -203,9 +229,9 @@ describe('withoutBases: the text without them', () => {
     ],
     [
       'a call, a splat and a comparison are bases of their own',
-      'class A(make(a, b=1), *more, Unres): pass',
-      [1, 2],
-      'class A(make(a, b=1),             ): pass',
+      'class A(make(a, b=1), *more, X if v >= (3, 9) else Y, Unres): pass',
+      [1, 3],
+      `class A(make(a, b=1), ${' '.repeat('*more,'.length)} X if v >= (3, 9) else Y,      ): pass`,
     ],
     [
       'a subscript with commas, brackets and a string in it',
@@ -224,6 +250,12 @@ describe('withoutBases: the text without them', () => {
       'class A[T: (int, str)](Unres, Root): pass',
       [0],
       'class A[T: (int, str)](       Root): pass',
+    ],
+    [
+      'a character of two units: what follows keeps its column',
+      'class A(Unres["𝒳"], Root): pass',
+      [0],
+      `class A(${' '.repeat('Unres["𝒳"],'.length)} Root): pass`,
     ],
     ['no brackets at all', 'class A: x = (1, 2)', [0], 'class A: x = (1, 2)'],
   ])('%s', (_, source, cut, expected) => {
@@ -397,6 +429,28 @@ describe('withSupers: a copy of the class, to ask what `super().m` is', () => {
     expect(copyOf('again')).toMatch(/^ǃ\d+$/u);
     expect(copyOf('again')).not.toBe(copyOf('held'));
     expect(asks.get('again')?.bases).toHaveLength(1);
+  });
+
+  // `super(Root, self)` is what comes after Root, which no copy of Kid says.
+  it('`super()` alone is asked, also when the member is on the next line', () => {
+    const own = 'class Kid(Root):\n    def held(self):\n        ';
+    const asksIn = (body: string, before: string, row: number) => {
+      const text = own + body;
+      const sites = [BASES[1] ?? siteOf({ id: 'b1', kind: 'base' })].map((site) => ({
+        ...site,
+        position: { row: 0, column: 10 },
+      }));
+      const bases = [{ parts: ['Root'], subscript: false, site: 'b1' }];
+      const given = file({ position: { row: 0, column: 6 }, bases }, [
+        ...sites,
+        call('held', nameAt(text, row, before)),
+      ]);
+      const { asks, text: shown } = withSupers(text, given);
+      return [[...asks.keys()], shown === text];
+    };
+    expect(asksIn('super().held()', 'super().', 2)).toEqual([['held'], false]);
+    expect(asksIn('(super()\n            .held())', '.', 3)).toEqual([['held'], false]);
+    expect(asksIn('super(Root, self).held()', 'super(Root, self).', 2)).toEqual([[], true]);
   });
 
   it.each<readonly [string, PythonFile]>([

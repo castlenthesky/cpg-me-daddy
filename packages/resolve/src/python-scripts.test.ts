@@ -76,6 +76,41 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
       ['d/main.py store d/store.py', 'd/store.py rows d/rows.py', 'd/rows.py store d/store.py'],
     ],
     [
+      'a module further down: still the script’s folder, not the module’s own',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit.part import Part'],
+        'd/store.py': [],
+        'd/kit/__init__.py': [],
+        'd/kit/part.py': ['from store import Store'],
+        'd/kit/store.py': [],
+      },
+      ['d/main.py kit.part d/kit/part.py', 'd/kit/part.py store d/store.py'],
+    ],
+    [
+      'two scripts that read one module, and would give it two others: neither',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from kit.part import Part'],
+        'd/store.py': [],
+        'd/kit/__init__.py': [],
+        'd/kit/run.py!': ['from part import Part'],
+        'd/kit/part.py': ['from store import Store'],
+        'd/kit/store.py': [],
+      },
+      ['d/main.py kit.part d/kit/part.py', 'd/kit/run.py part d/kit/part.py'],
+    ],
+    [
+      'a folder beside it with no `__init__.py` is a package too (PEP 420)',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from plain.part import V'],
+        'd/two.py!': ['from plain import part'],
+        'd/plain/part.py': [],
+      },
+      ['d/main.py plain.part d/plain/part.py', 'd/two.py plain.part d/plain/part.py'],
+    ],
+    [
       'also when the script names that module in full',
       {
         'd/__init__.py': [],
@@ -233,6 +268,20 @@ describe('python-path, beside a script', () => {
     expect(await answerOf('d/other.py', 'from store import N', FILES, options)).toEqual([
       'module-not-found',
     ]);
+  });
+
+  it('a module of a folder with no `__init__.py`: `from plain import part` is `plain.part`', async () => {
+    const part = wsPath('d/plain/part.py');
+    const besideScripts = new Map([[wsPath('d/main.py'), new Map([['plain.part', part]])]]);
+    const files = ['d/__init__.py', part];
+    for (const [statement, target] of [
+      ['from plain import part', '`d/plain/part.py`/'],
+      ['from plain.part import N', '`d/plain/part.py`/N().'],
+    ] as const)
+      expect(await answerOf('d/main.py', statement, files, { besideScripts })).toEqual([
+        target,
+        part,
+      ]);
   });
 
   it('only when no root has one', async () => {

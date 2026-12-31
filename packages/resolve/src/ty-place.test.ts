@@ -365,6 +365,16 @@ describe('the name a decorator `@y.setter` reads', () => {
       {},
       [],
     ],
+    ...['getter', 'deleter'].map(
+      (part) =>
+        [
+          `nor with \`@y.${part}\``,
+          [rowOf('m.py', 9), rowOf('m.py', 10)],
+          definesY(member({ decorators: [{ parts: ['y', part], call: false }] })),
+          {},
+          [],
+        ] as const,
+    ),
     [
       'nor is a later def of the name',
       [rowOf('m.py', 9), rowOf('m.py', 11)],
@@ -456,10 +466,11 @@ describe('`super().m()`, from the copy of its class', () => {
     defined: Readonly<Record<string, readonly unknown[]>>,
     asked: SuperAsk = { names: NAMES, bases: [FIRST] },
     context: PlaceContext = ctx,
+    name = 'go',
   ) =>
     links(
       await placeSuper(
-        site('go', { computedReceiver: true }),
+        site(name, { computedReceiver: true }),
         asked,
         context,
         from(hover, defined),
@@ -508,6 +519,32 @@ describe('`super().m()`, from the copy of its class', () => {
       outside: () => 'library',
     };
     expect(await answered(DEF, SAME, undefined, outside)).toEqual(['external']);
+    // Found while reading pydantic-ai: ty names `object.__init__` for the one a dataclass generates.
+    expect(await answered('(x: int) -> None', SAME, undefined, outside, '__init__')).toEqual([
+      'unresolved',
+    ]);
+  });
+
+  // A dataclass between the class and a written `__init__` generates its own, which ty shows by its fields
+  // and names the written one for. A def shows as one; one under a decorator with no types shows `(...)`.
+  it.each<readonly [string, readonly string[]]>([
+    ['(x: int) -> None', ['unresolved']],
+    ['() -> None', ['unresolved']],
+    ['bound method Kid.__init__(x: int) -> None', ['resolved', fqn('H#go().')]],
+    ['def __init__(x: int) -> None', ['resolved', fqn('H#go().')]],
+    ['(...) -> Unknown', ['resolved', fqn('H#go().')]],
+  ])('`super().__init__` of type `%s`', async (type, expected) => {
+    expect(await answered(type, SAME, undefined, undefined, '__init__')).toEqual(expected);
+  });
+
+  it('no reply is a lost answer, not none', async () => {
+    const answer = await placeSuper(
+      site('go', { computedReceiver: true }),
+      { names: NAMES, bases: [FIRST] },
+      ctx,
+      { definitions: DEFINITIONS, ask: async () => undefined },
+    );
+    expect(answer).toMatchObject({ status: 'unresolved', reason: 'provider-error' });
   });
 });
 
@@ -526,7 +563,6 @@ describe('an answer of the second look', () => {
     'def go(self) -> A | Unknown',
     '(x: int) -> str',
     // The type of what a property gives: the property is still the one named.
-    'Unknown',
     'int | None',
   ])('stands when ty knows what the member is: %s', async (type) => {
     expect(await knownOf(type)).toEqual(['resolved', fqn('H#go().')]);
@@ -537,6 +573,13 @@ describe('an answer of the second look', () => {
     '(bound method H.go() -> int) | Unknown',
     '(bound method H.go() -> int) & Unknown',
     'int | ((bound method H.go() -> int) & Unknown)',
+    'Any | (bound method H.go() -> int)',
+    '(bound method H.go() -> int) & Any',
+    // These three are also all that is left of `Unknown | Unknown`, `Any | Any` and `Unknown | object`, for
+    // a receiver that is known in part. Nothing here says what the receiver is.
+    'Unknown',
+    'Any',
+    'object',
     '',
   ])('is none when it may be another: %s', async (type) => {
     expect(await knownOf(type)).toEqual(['unresolved']);

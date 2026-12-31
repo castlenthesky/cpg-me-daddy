@@ -2479,17 +2479,37 @@ describe('runResolvePass: the modules beside a script', () => {
     fileOf(outcome, 'app/main.py').resolved.some((e) => e.type === 'CALLS' && e.to.key === STORE);
 
   // A file that a script reads reads its own neighbours too, and no recorded query of it says so.
-  it('a save that makes the file a script, or ends it, resolves what it reaches', async () => {
-    const more = {
-      'app/store.py': 'from rows import g\ndef f():\n    g()\n',
-      'app/rows.py': 'def g():\n    pass\n',
-    };
-    const made = await resave({ ...NOT_RUN, ...more }, { ...FILES, ...more }, ['app/main.py']);
-    expect([linked(made.first), callsRows(made.first)]).toEqual([false, false]);
-    expect([linked(made.outcome), callsRows(made.outcome)]).toEqual([true, true]);
-    const ended = await resave({ ...FILES, ...more }, { ...NOT_RUN, ...more }, ['app/main.py']);
-    expect([linked(ended.first), callsRows(ended.first)]).toEqual([true, true]);
-    expect([linked(ended.outcome), callsRows(ended.outcome)]).toEqual([false, false]);
+  const MORE = {
+    'app/store.py': 'from rows import g\ndef f():\n    g()\n',
+    'app/rows.py': 'def g():\n    pass\n',
+  };
+  it.each<readonly ['auto' | readonly WorkspacePath[]]>([['auto'], [[]]])(
+    'a save that makes the file a script, or ends it, resolves what it reaches, sourceRoots %j',
+    async (sourceRoots) => {
+      const save = (before: object, after: object) =>
+        resave(
+          { ...before, ...MORE },
+          { ...after, ...MORE },
+          ['app/main.py'],
+          undefined,
+          () => ({ sourceRoots }),
+          { sourceRoots },
+        );
+      const made = await save(NOT_RUN, FILES);
+      expect([linked(made.first), callsRows(made.first)]).toEqual([false, false]);
+      expect([linked(made.outcome), callsRows(made.outcome)]).toEqual([true, true]);
+      const ended = await save(FILES, NOT_RUN);
+      expect([linked(ended.first), callsRows(ended.first)]).toEqual([true, true]);
+      expect([linked(ended.outcome), callsRows(ended.outcome)]).toEqual([false, false]);
+    },
+  );
+
+  it('so does a save that changes what a script reads, and no more than that', async () => {
+    const other = { ...FILES, 'app/main.py': `import os\n${GUARD}` };
+    const reads = await resave({ ...other, ...MORE }, { ...FILES, ...MORE }, ['app/main.py']);
+    expect([callsRows(reads.first), callsRows(reads.outcome)]).toEqual([false, true]);
+    const stops = await resave({ ...FILES, ...MORE }, { ...other, ...MORE }, ['app/main.py']);
+    expect([callsRows(stops.first), callsRows(stops.outcome)]).toEqual([true, false]);
   });
 
   it('the module beside it arrives, or goes', async () => {

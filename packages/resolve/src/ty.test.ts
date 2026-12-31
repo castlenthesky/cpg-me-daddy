@@ -435,6 +435,10 @@ const placeOf = (params: unknown): string => {
 };
 const typed = (value: string): Handling => ({ result: { contents: { value } } });
 
+/** What was said of the sites, by either look. */
+const bothLooks = (warnings: readonly string[]): readonly string[] =>
+  warnings.filter((warning) => !warning.includes('standard library'));
+
 // Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5. Server 0 is ty as before; server 1, the
 // second look, is given the classes without the bases ty does not know.
 describe('the second look, at classes with a base ty does not know', () => {
@@ -512,8 +516,13 @@ describe('the second look, at classes with a base ty does not know', () => {
       .filter((place) => place !== BASE_AT && place !== '0:0');
   const second: Said = (_, n) => (n === 1 ? PART : undefined);
 
-  it('ty knows every base: no other server starts (condition 1)', async () => {
-    const { fake, link } = await looked(server("<class 'Unres'>", second));
+  it.each([
+    "<class 'Unres'>",
+    // `Al = Box[Unres]`, `class A(Al)`: an argument is no class above A.
+    "<class 'Box[Unknown]'>",
+    "<class 'Box[int | None]'>",
+  ])('ty knows every base, %s: no other server starts (condition 1)', async (type) => {
+    const { fake, link } = await looked(server(type, second));
     const { resolutions } = await link.resolve(USE, [go]);
     expect(fake.servers).toHaveLength(1);
     expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
@@ -556,6 +565,23 @@ describe('the second look, at classes with a base ty does not know', () => {
       expect(fake.servers.map(({ alive }) => alive())).toEqual([false, false]);
     },
   );
+
+  it('what ty would misread is hidden from it too, before its first question (decision 686)', async () => {
+    const text = `${OPEN}from tests.fake import Fake\n`;
+    const { fake, link } = await looked(server('Unknown', second), {
+      readText: async () => text,
+      search: {
+        extraPaths: [],
+        misread: new Map([[USE, { modules: new Set(['tests.fake']), wildcards: [] }]]),
+      },
+    });
+    const given = textsOf(fake, 1);
+    expect(given).toHaveLength(1);
+    expect(given[0]).toHaveLength(text.length);
+    expect(given[0]).toMatch(/^class A\( {5}\):\n.*\nfrom .{10} import Fake\n$/u);
+    expect(given[0]).not.toContain('tests');
+    await link.close();
+  });
 
   it('every file is open before the first question: ty drops what it is at when it is given another', async () => {
     const opens: number[] = [];
@@ -601,6 +627,25 @@ describe('the second look, at classes with a base ty does not know', () => {
     await link.close();
   });
 
+  it('a site ty gives a place for is ty’s, also when no function is there', async () => {
+    const FIELD = { result: [loc('file:///ws/m.py', 7, 4)] };
+    const { link } = await looked(server('Unknown', (_, n) => (n === 0 ? FIELD : PART)));
+    const { resolutions } = await link.resolve(USE, [go]);
+    expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
+    await link.close();
+  });
+
+  it.each<readonly [string, Partial<RefSite>]>([
+    ['a member that is read', { kind: 'reference' }],
+    ['a member of what a call or an index gives', { nameParts: ['go'], computedReceiver: true }],
+  ])('%s is asked as a call is', async (_, over) => {
+    const { fake, link } = await looked(server('Unknown', second));
+    const { resolutions } = await link.resolve(USE, [{ ...go, ...over }]);
+    expect(askedOf(fake, 1)).toEqual(['1:24']);
+    expect(resolutions.map(({ target }) => target?.fqn)).toEqual(['`m.py`/Part#go().']);
+    await link.close();
+  });
+
   it('members alone are asked: a plain name does not rest on a class’s bases', async () => {
     const plain: RefSite = {
       ...go,
@@ -633,19 +678,51 @@ describe('the second look, at classes with a base ty does not know', () => {
     expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
   });
 
+  // `Unknown | Part` and a property of Part that gives something unknown: ty prints `Unknown`, as it does for
+  // a Part alone. What it is read of tells them apart; `x` of `self.x.go` is at 1:22.
+  it.each<readonly [string, string, Partial<RefSite>, string]>([
+    ['Unknown', 'Part', {}, 'resolved'],
+    ['Any', 'Part', {}, 'resolved'],
+    ['object', 'Part | Other', {}, 'resolved'],
+    ['Unknown', 'Unknown | Part', {}, 'unresolved'],
+    ['Any', 'Part | Any', {}, 'unresolved'],
+    ['object', 'Unknown | Part', {}, 'unresolved'],
+    ['Unknown', 'Part & Unknown', {}, 'unresolved'],
+    // `f().go`: there is no name to ask the type of.
+    ['Unknown', 'Part', { nameParts: ['go'], computedReceiver: true }, 'unresolved'],
+  ])('a member of type `%s`, read of `%s` %j: %s', async (type, receiver, over, status) => {
+    const text = over.computedReceiver === true ? OPEN.replace('self.x.go', 'xs[0]. go') : OPEN;
+    const base = server('Unknown', second, typed(type));
+    const { link } = await looked(
+      (method, params, n) =>
+        method === 'textDocument/hover' && placeOf(params) === '1:22'
+          ? typed(receiver)
+          : base(method, params, n),
+      { readText: async () => text },
+    );
+    const { resolutions, diagnostics } = await link.resolve(USE, [
+      { ...go, kind: 'reference', ...over },
+    ]);
+    expect(resolutions.map((answer) => answer.status)).toEqual([status]);
+    expect(diagnostics.degraded).toBe(false);
+    await link.close();
+  });
+
   // Condition 5: with the unknown bases gone, `object` alone is left behind the class, and all it
   // declares are dunder names. An outside answer through one of those may be the hidden base's.
-  it.each<readonly [readonly string[], string]>([
-    [['self', 'name', 'upper'], 'external'],
-    [['self', '__class__', '__name__', 'lower'], 'unresolved'],
-    [['self', '__str__'], 'unresolved'],
-  ])('`%s` outside the workspace: %s', async (nameParts, status) => {
+  it.each<readonly [Partial<RefSite>, string]>([
+    [{ nameParts: ['self', 'name', 'upper'] }, 'external'],
+    [{ nameParts: ['self', '__class__', '__name__', 'lower'] }, 'unresolved'],
+    [{ nameParts: ['self', '__str__'] }, 'unresolved'],
+    // `type(self).__name__.lower()`: the site does not say what it goes through.
+    [{ nameParts: ['lower'], computedReceiver: true }, 'unresolved'],
+  ])('%j outside the workspace: %s', async (over, status) => {
     const uri = `file:///c/ty/vendored/typeshed/${'0'.repeat(40)}/stdlib/builtins.pyi`;
     const { link } = await looked(
       server('Unknown', (_, n) => (n === 1 ? { result: [loc(uri, 3, 4)] } : undefined)),
       { outsideExternal: true },
     );
-    const { resolutions } = await link.resolve(USE, [{ ...go, nameParts }]);
+    const { resolutions } = await link.resolve(USE, [{ ...go, ...over }]);
     expect(resolutions.map((answer) => answer.status)).toEqual([status]);
     await link.close();
   });
@@ -703,6 +780,97 @@ describe('the second look, at classes with a base ty does not know', () => {
     expect(fake.servers[0]?.alive()).toBe(true);
     expect(link.status().state).toBe('degraded');
     await link.close();
+  });
+
+  it('when ty is worse off than it, the status is ty’s', async () => {
+    const { fake, link } = await looked(
+      server('Unknown', (_, n) => (n === 0 ? 'exit' : PART)),
+      { budget: BUDGET, restartBudget: 0 },
+    );
+    await link.resolve(USE, [go]);
+    await settle();
+    expect(fake.servers.map(({ alive }) => alive())).toEqual([false, true]);
+    expect(link.status().state).toBe('degraded');
+    await link.close();
+  });
+
+  const FAILS: Handling = { error: { code: -32603, message: 'internal' } };
+
+  it('the sites of every file are in the one warning, and it comes at the end', async () => {
+    const { link, warnings } = await looked(
+      server('Unknown', (_, n) => (n === 1 ? FAILS : undefined)),
+    );
+    await link.resolve(USE, [go]);
+    await link.resolve(MORE, [{ ...go, filePath: MORE }]);
+    expect(bothLooks(warnings)).toEqual([]);
+    await link.close();
+    expect(bothLooks(warnings)).toEqual([expect.stringMatching(/second look.* 2 site\(s\)/)]);
+  });
+
+  it.each(['textDocument/hover', 'textDocument/definition'])(
+    'ty says nothing of one base (%s) beside an unknown one: what stays open is counted',
+    async (silent) => {
+      const text = `${OPEN}class B(Other): pass\n`;
+      const site = { ...baseSite, id: 'other', position: { row: 2, column: 8 } };
+      const B: LookupPythonClass = {
+        ...A,
+        name: 'B',
+        position: { row: 2, column: 6 },
+        bases: [{ parts: ['Other'], subscript: false, site: 'other' }],
+      };
+      const base = server('Unknown');
+      const { fake, link, warnings } = await looked(
+        (method, params, n) => {
+          if (placeOf(params) !== '2:8') return base(method, params, n);
+          return method === silent ? FAILS : method.endsWith('hover') ? typed('Other') : PART;
+        },
+        { files: new Map([[USE, fileWith([baseSite, site], [A, B])]]), readText: async () => text },
+      );
+      const { diagnostics } = await link.resolve(USE, [go]);
+      expect(fake.servers).toHaveLength(2);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
+    },
+  );
+
+  // `super().go()` is asked of a copy of the class, after the text's last line; ty itself names nothing.
+  it.each<readonly [string, Handling, string, readonly unknown[]]>([
+    ['it is what the copy inherits', typed('bound method A.go() -> int'), 'resolved', []],
+    [
+      'ty does not reply about the copy: said as any site it did not answer',
+      FAILS,
+      'unresolved',
+      [expect.stringContaining('ty did not answer 1 site(s)')],
+    ],
+  ])('`super().go()`: %s', async (_, hovered, status, said) => {
+    const text = 'class A(Unres):\n    def f(self): super().go()\n';
+    const site: RefSite = {
+      ...go,
+      position: { row: 1, column: 25 },
+      nameParts: ['go'],
+      computedReceiver: true,
+      scope: 'f',
+    };
+    const members = [{ name: 'f', kind: 'def' as const, conditional: false, node: 'f' }];
+    const { fake, link, warnings } = await looked(
+      (method, params, n) => {
+        if (method === 'textDocument/hover')
+          return placeOf(params) === BASE_AT ? typed("<class 'Unres'>") : hovered;
+        if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
+        return placeOf(params) === '1:25' ? { result: [] } : PART;
+      },
+      {
+        files: new Map([[USE, fileWith([baseSite, site], [{ ...A, members }])]]),
+        readText: async () => text,
+      },
+    );
+    const { resolutions, diagnostics } = await link.resolve(USE, [site]);
+    expect(fake.servers).toHaveLength(1);
+    expect(resolutions.map((answer) => answer.status)).toEqual([status]);
+    expect(diagnostics.degraded).toBe(status === 'unresolved');
+    await link.close();
+    expect(bothLooks(warnings)).toEqual(said);
   });
 
   const noType: Handler = (method, params, n) =>

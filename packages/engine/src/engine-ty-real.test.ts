@@ -541,7 +541,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
     describe('a class with a base ty does not know', () => {
       const HEAD = [
         'from contextlib import contextmanager',
-        'from typing import Generic, Iterator, TypeVar',
+        'from typing import Any, Generic, Iterator, TypeVar',
         'from absent import Meta, Unres',
         'T = TypeVar("T")',
         'class Part:',
@@ -595,6 +595,52 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             ...USE_PART,
           ],
           ['unresolved'],
+        ],
+        [
+          'the same, when what the caller gives is declared Any',
+          [
+            'class A(Unres):',
+            '    def __init__(self, given: Any):',
+            '        self.part = given',
+            '        if not given: self.part = Part()',
+            ...USE_PART,
+          ],
+          ['unresolved'],
+        ],
+        [
+          'a call after the unknown base goes with it',
+          [
+            'def make(): return Late',
+            'class A(Unres, make()):',
+            ...OWN_PART,
+            ...USE_PART,
+            '    def two(self): self.late.go()',
+          ],
+          [GO, 'unresolved'],
+        ],
+        // Python's order is A, Mixin, Unres, Late, and B, R, O, Unres, Late: what Late gives may be hidden.
+        [
+          'a class that stands before the unknown base and again after it',
+          [
+            'class Mixin(Late): pass',
+            'class A(Mixin, Unres, Late):',
+            '    def __init__(self): self.part = Part()',
+            ...USE_PART,
+            '    def two(self): self.late.go()',
+          ],
+          [GO, 'unresolved'],
+        ],
+        [
+          'the same, through a base that is open itself',
+          [
+            'class O(Unres, Late): pass',
+            'class R(Late): pass',
+            'class B(R, O):',
+            '    def __init__(self): self.part = Part()',
+            ...USE_PART,
+            '    def two(self): self.late.go()',
+          ],
+          [GO, 'unresolved'],
         ],
         [
           'a field that is declared, or None',
@@ -678,10 +724,69 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
             '    def use(self):',
             '        self.name.upper()',
             '        self.__class__.__name__.lower()',
+            '        type(self).__name__.lower()',
             '',
           ].join('\n'),
         });
-        expect(calls('m.py')).toEqual(['5 upper external', '6 lower unresolved']);
+        const got = calls('m.py').filter((call) => / (?:upper|lower) /.test(call));
+        expect(got).toEqual(['5 upper external', '6 lower unresolved', '7 lower unresolved']);
+      });
+
+      // ty prints `Unknown` for `self.part.pr` either way: only what it is read of says which `pr` it is.
+      it.each<readonly [string, readonly string[], readonly string[]]>([
+        ['a part', ['self.part = Part2()'], [`REFERENCES ${inM('Part2#pr().')}`]],
+        [
+          'what the caller gave, or a part',
+          ['self.part = given', '        if not given: self.part = Part2()'],
+          [],
+        ],
+      ])('a property that gives something unknown, read of %s', async (_, body, expected) => {
+        const { uses } = await indexed({
+          'm.py': [
+            ...HEAD,
+            'class Part2:',
+            '    @property',
+            '    def pr(self): return Unres()',
+            'class A(Unres):',
+            '    def __init__(self, given):',
+            `        ${body.join('\n')}`,
+            '    def use(self): return self.part.pr',
+            '',
+          ].join('\n'),
+        });
+        expect(uses('m.py').filter((use) => use.includes('#pr()'))).toEqual(expected);
+      });
+
+      // A dataclass generates its `__init__`, and ty names the one above it for that.
+      it.each<readonly [string, readonly string[], string]>([
+        [
+          'one a dataclass generates',
+          ['@dataclass', 'class Mid(Top):', '    x: int'],
+          'unresolved',
+        ],
+        [
+          'one under a decorator with no types',
+          ['class Mid:', '    @raw', '    def __init__(self, x): pass'],
+          inM('Mid#__init__().'),
+        ],
+      ])('`super().__init__()`: %s', async (_, mid, expected) => {
+        const { calls } = await indexed({
+          'm.py': [
+            'from dataclasses import dataclass',
+            'def raw(f):',
+            '    def inner(*a, **k): return f(*a, **k)',
+            '    return inner',
+            'class Top:',
+            '    def __init__(self, y): pass',
+            ...mid,
+            'class Kid(Mid):',
+            '    def __init__(self): super().__init__(1)',
+            '',
+          ].join('\n'),
+        });
+        expect(calls('m.py').filter((call) => call.includes(' __init__ '))).toEqual([
+          `11 __init__ ${expected}`,
+        ]);
       });
 
       // Condition 3: the answer for `super().held()` changes no other site of the file.
@@ -840,6 +945,11 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           '    from absent import json',
           '    def json(): pass',
           '    json()',
+          'def p():',
+          '    from lib import json',
+          '    def json(): pass',
+          '    json()',
+          '    def h(): json()',
           'json()',
           '',
         ].join('\n'),
@@ -850,7 +960,9 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         '8 json `lib.py`/json().',
         '11 json unresolved',
         `15 json ${inM('n().json().')}`,
-        `16 json ${inM('json().')}`,
+        `19 json ${inM('p().json().')}`,
+        `20 json ${inM('p().json().')}`,
+        `21 json ${inM('json().')}`,
       ]);
     });
 

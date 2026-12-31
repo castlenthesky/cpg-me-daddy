@@ -755,6 +755,14 @@ describe('when the channel is there', () => {
     );
     expect(other.pythonClasses?.classes).toHaveLength(1);
     expect(other.pythonClasses).not.toHaveProperty('script');
+    // A tree that is one ERROR has no channel (decision 163a's rule for the whole of it).
+    const text = lines(guard, '    f()', 'class C:', '    def f(self');
+    const [rootType, broken] = await withFile('pkg/broken.py', text, (root, file) => [
+      root.type,
+      file,
+    ]);
+    expect(rootType).toBe('ERROR');
+    expect(broken).not.toHaveProperty('pythonClasses');
     const ts = await extracted('src/run.ts', "if (__name__ == '__main__') { go(); }\n");
     expect(ts).not.toHaveProperty('pythonClasses');
   });
