@@ -1,6 +1,7 @@
 // Which imports ty would read as another module than python-path (loop 15 decisions 686, 694; sprint 15A),
 // and the text it is given instead. ty's own search order was probed on ty 1.5.0 and is stated in
 // ty-search.ts; the expected values are read off each layout by hand from python-path's rules and those.
+import type { WorkspacePath } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import type { ImportBindingRef } from './contract';
@@ -68,6 +69,26 @@ describe('tySearch: which imports are misread', () => {
 const hide = (text: string, ...modules: string[]) => withoutModules(text, new Set(modules));
 
 describe('tySearch: where ty looks (decisions 678, 686)', () => {
+  it.each([
+    [['a', 'b'], ['b/t/use.py']],
+    [['b', 'a'], ['a/t/use.py']],
+  ])(
+    'of two copies, ty reads the one in the first of %j: only the other package is shown less',
+    (order, hidden) => {
+      const files = ['a/t/__init__.py', 'a/t/fake.py', 'b/t/__init__.py', 'b/t/fake.py'];
+      const { misread } = tySearch(
+        '/ws',
+        { projectPackages: new Map([['t', order.map((root) => wsPath(root))]]) },
+        new Map([
+          ...files.map((file): [WorkspacePath, ImportBindingRef[]] => [wsPath(file), []]),
+          [wsPath('a/t/use.py'), [from('t.fake', 'F')]],
+          [wsPath('b/t/use.py'), [from('t.fake', 'F')]],
+        ]),
+      );
+      expect([...misread.keys()]).toEqual(hidden);
+    },
+  );
+
   it("python-path's source roots, then its projects' package roots, each once", () => {
     const { extraPaths } = tySearch(
       '/ws',

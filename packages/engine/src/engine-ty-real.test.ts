@@ -320,16 +320,32 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       expect(uses(USE).filter((use) => use.includes('`p-a/'))).toEqual([]);
     });
 
-    it('the package whose copy ty does read keeps its links: nothing is hidden there', async () => {
-      const { calls } = await indexed({
-        ...TWO,
-        'p-a/samples/use.py': 'from samples.fake import make\n[make()][0].run()\n',
-      });
-      expect(calls('p-a/samples/use.py')).toEqual([
-        '2 make `p-a/samples/fake.py`/make().',
-        '2 run `p-a/samples/fake.py`/Fake#run().',
-      ]);
-    });
+    // cpg gives ty the projects' folders in the order of the package names they ship.
+    it.each([
+      ['aa', 'p-a', 'p-b'],
+      ['zz', 'p-b', 'p-a'],
+    ])(
+      'p-a ships %s: ty reads the copy in %s, so that package keeps its links',
+      async (name, first, second) => {
+        const line = 'from samples.fake import make\n[make()][0].run()\n';
+        const { 'p-a/pyproject.toml': _, 'p-a/aa/__init__.py': __, ...rest } = TWO;
+        const { calls } = await indexed({
+          ...rest,
+          'p-a/pyproject.toml': project(name),
+          [`p-a/${name}/__init__.py`]: '',
+          'p-a/samples/use.py': line,
+          'p-b/samples/use.py': line,
+        });
+        expect(calls(`${first}/samples/use.py`)).toEqual([
+          `2 make \`${first}/samples/fake.py\`/make().`,
+          `2 run \`${first}/samples/fake.py\`/Fake#run().`,
+        ]);
+        expect(calls(`${second}/samples/use.py`)).toEqual([
+          `2 make \`${second}/samples/fake.py\`/make().`,
+          '2 run unresolved',
+        ]);
+      },
+    );
 
     it('a hidden name is no outer definition of the same name, nor a builtin', async () => {
       const { calls } = await indexed({
@@ -553,10 +569,16 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ['Base#', 'Plain#'],
         ],
         [
-          'one function or another: ty names only the first, so not all is known (decision 682)',
-          'def f(k):\n    g = one if k else two\n    g()',
+          'one function or another',
+          'def num(n: int) -> int: return n\ndef f(k):\n    g = one if k else num\n    g()',
           'g',
-          [],
+          ['num().', 'one().'],
+        ],
+        [
+          'one object with __call__ or another',
+          'class Num:\n    def __call__(self, n: int) -> int: return n\ndef f(t: Tool | Num): t(8)',
+          't',
+          ['Num#__call__().', 'Tool#__call__().'],
         ],
         ['one function', 'def f():\n    g = one\n    g()', 'g', ['one().']],
         ["a parameter's default is not what is passed", 'def f(g=one): g()', 'g', []],
@@ -577,12 +599,6 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           'class Deco:\n    def __init__(self, fn): pass\n    def __call__(self): pass\nclass H:\n    @Deco\n    def m(self): pass\ndef f(h: H): h.m()',
           'm',
           ['H#m().'],
-        ],
-        [
-          'one object with __call__ or another: ty names only one (decision 682)',
-          'class Pick:\n    def __call__(self): pass\ndef f(t: Tool | Pick): t()',
-          't',
-          [],
         ],
         ['an object with __call__', 'def f(t: Tool): t()', 't', ['Tool#__call__().']],
         [
@@ -614,6 +630,30 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         const { calls } = await indexed({ 'm.py': [...HEAD, ''].join('\n') });
         expect(calls('m.py')).toContain(`6 cls ${inM('Base#')}`);
         expect(calls('m.py')).toContain(`11 __init__ ${inM('Base#__init__().')}`);
+      });
+
+      // ty 1.5.0 folds what has one and the same signature into the first and names no other.
+      describe.each([
+        ['functions', 'def f(k):\n    g = one if k else two\n    g()', 'g', ['one().', 'two().']],
+        [
+          'objects with __call__',
+          'class Pick:\n    def __call__(self): pass\ndef f(g: Tool | Pick): g()',
+          'g',
+          ['Pick#__call__().', 'Tool#__call__().'],
+        ],
+      ])('one or another of two %s with the same signature', (_what, body, name, both) => {
+        const linked = async () => {
+          const { calls } = await indexed({ 'm.py': `${[...HEAD, body].join('\n')}\n` });
+          const line = calls('m.py').findLast((call) => call.split(' ')[1] === name) ?? '';
+          return both.filter((target) => line.includes(`\`m.py\`/${target}`));
+        };
+        // A known loss: Python may run either (loop 15 decision 703).
+        it.fails('gives both', async () => {
+          expect(await linked()).toEqual(both);
+        });
+        it('never gives one as if it were the only one', async () => {
+          expect(await linked()).not.toHaveLength(1);
+        });
       });
 
       it('an overload set is one definition: resolved, not ambiguous (decision 679a)', async () => {
