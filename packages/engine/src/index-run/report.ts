@@ -144,6 +144,7 @@ export function interruptedRun(
     // REAL (BMO-237, decision 428): an interrupted run reads no ambient file.
     ambient: new Map(),
     ambientRevisions: new Map(),
+    declared: new Map(),
     // REAL (PV1a)
     pythonTargets: walked.pythonTargets,
   };
@@ -241,6 +242,7 @@ export function finishedRun(
     // REAL (BMO-237, decision 428)
     ambient: configuration.ambient,
     ambientRevisions: configuration.ambientRevisions,
+    declared: configuration.declared,
     // REAL (PV1a)
     pythonTargets,
   };

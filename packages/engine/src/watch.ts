@@ -41,6 +41,7 @@ import {
 } from './watch-batch/code';
 import {
   readAmbientChannels,
+  readDeclaredNames,
   readConfiguration,
   readPythonProjects,
   writeNpmManifests,
@@ -639,6 +640,7 @@ export async function runWatch(
           heldReads: new ReadIndex(indexRun.reads ?? new Map()),
           readsIncomplete: indexRun.reads === undefined,
           heldAmbient: new Map(indexRun.ambient),
+          heldDeclared: indexRun.declared,
           heldConfigTexts,
           heldConfigUnread,
           heldExtends,
@@ -656,6 +658,7 @@ export async function runWatch(
           attempted: { code: new Set(), rewrites: new Set(), marks: new Map() },
           feed: createViewFeed(),
           reported: new Set<string>(indexRun.reportedFailures),
+          isLossTold: false,
           graphSeq: 0,
         };
         const { report } = indexRun;
@@ -901,6 +904,7 @@ export async function runWatch(
             if ((await readPythonProjects(run, ctx)) === 'stopped') return;
             if ((await readConfiguration(run, ctx)) === 'stopped') return;
             await readAmbientChannels(run, ctx);
+            await readDeclaredNames(run, ctx);
             if ((await resolveBatch(run, ctx)) === 'stopped') return;
             if ((await writeExtracted(run, ctx)) === 'stopped') return;
             if ((await writeNpmManifests(run, ctx)) === 'stopped') return;

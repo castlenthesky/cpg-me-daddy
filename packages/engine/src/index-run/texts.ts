@@ -1,8 +1,9 @@
 // REAL (loop 15 decision 770, sprint 15G). What the walk read, kept until the resolve pass has ended, for the
 // checkers: they answer from it, never from a disk that may have moved on.
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import type { IndexedFiles } from '@cpg/resolve';
 import type { IndexRequest } from '../port';
+import { declaredNamesOf, isDeclared, type DeclaredNames } from '../checker-answers';
 import type { WalkResult } from '../walker/walker';
 
 export interface WalkedTexts {
@@ -15,6 +16,8 @@ export interface WalkedTexts {
   /** As the links take it: rejects for a file the walk did not read, and once the texts are dropped. */
   readonly readText: (absolutePath: string) => Promise<string>;
   readonly indexed: () => IndexedFiles;
+  /** The stubs and declaration files among them, with the modules each names (C-WATCH INV-36). */
+  readonly declared: () => DeclaredNames;
   /** The hash of every file the walk read. */
   readonly revisions: () => ReadonlyMap<string, string>;
   /** The run is over: nothing is kept. */
@@ -56,6 +59,12 @@ export function textsFor({ resolve, root }: IndexRequest['config']): WalkedTexts
     },
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `add` takes no other key
     indexed: () => ({ directories, paths: [...texts.keys()] as WorkspacePath[] }),
+    declared: () =>
+      new Map(
+        [...texts].flatMap(([path, bytes]) =>
+          isWorkspacePath(path) && isDeclared(path) ? [[path, declaredNamesOf(path, bytes)]] : [],
+        ),
+      ),
     revisions: () => revisions,
     drop() {
       texts.clear();

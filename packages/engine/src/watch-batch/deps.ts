@@ -1,6 +1,7 @@
 // What `index()` hands the watch (IndexRun) and what createEngine hands `runWatch` (WatchDeps).
 // Types only; `../watch` re-exports both.
 
+import type { DeclaredNames } from '../checker-answers';
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type { ApplyTally, ResolveBatch, TsProjectConfig } from '@cpg/resolve';
@@ -98,6 +99,8 @@ export interface IndexRun {
   readonly ambient: ReadonlyMap<WorkspacePath, FileAugmentation>;
   /** The walk's revision_id of each source `.d.ts` it read, to seed the watch session (decision 428). */
   readonly ambientRevisions: ReadonlyMap<WorkspacePath, string>;
+  /** What the stubs and declaration files name, for a watch (C-WATCH INV-36); empty with no checker on. */
+  readonly declared: DeclaredNames;
 }
 
 /** What `runWatch` takes from createEngine. */
@@ -162,9 +165,11 @@ export interface WatchDeps {
     },
     extra?: Pick<
       ResolvePassOptions,
-      'stale' | 'failed' | 'budget' | 'ambient' | 'projects' | 'tallies'
+      'stale' | 'failed' | 'budget' | 'ambient' | 'projects' | 'tallies' | 'changed' | 'declared'
     >,
   ) => Promise<ResolvePassOutcome>;
+  /** Whether a type checker answered in the index the watch started with (C-WATCH INV-36). Absent: none did. */
+  readonly isCheckerOn?: () => boolean;
   /** The built-in memory store's `readFile` (BMO-157): reads a dependent's slice before rebuilding its replace-file. */
   readonly readFile: (file: WorkspacePath) => Promise<FileSlice>;
   /**

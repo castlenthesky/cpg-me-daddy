@@ -6,6 +6,7 @@ import { compareCodeUnits, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type { ApplyTally, ResolveBatch, TsProjectConfig } from '@cpg/resolve';
 import type { NormalizedChange } from '@cpg/watch';
 import type { ReadIndex } from '../cascade';
+import type { DeclaredNames } from '../checker-answers';
 import type { HeldFile } from '../held-files';
 import type { PythonTargets } from '../python-versions';
 import type { ResolvePassOutcome } from '../resolve-pass';
@@ -30,6 +31,13 @@ export class HeldPaths {
   /** Whether `path` is held, as a file or as a directory. */
   has(path: WorkspacePath): boolean {
     return this.files.has(path) || this.directories.has(path);
+  }
+
+  /** The held files under the directory `path`. */
+  filesUnder(path: WorkspacePath): WorkspacePath[] {
+    // REAL
+    if (!this.directories.has(path)) return [];
+    return [...this.files].filter((file) => file.startsWith(`${path}/`));
   }
 
   /**
@@ -194,6 +202,8 @@ export interface WatchState {
   readsIncomplete: boolean;
   /** BMO-237 (decision 428): each source .d.ts's augmentation channel, never a graph file. */
   heldAmbient: ReadonlyMap<WorkspacePath, FileAugmentation>;
+  /** What the stubs and declaration files name; empty with no checker on (C-WATCH INV-36). */
+  heldDeclared: DeclaredNames;
   heldConfigTexts: ReadonlyMap<WorkspacePath, string | undefined>;
   heldConfigUnread: ReadonlyMap<WorkspacePath, string>;
   /** Decisions 470 (e), 473: the extends targets the held configuration names, held as configuration. */
@@ -214,6 +224,8 @@ export interface WatchState {
   readonly feed: ViewFeed;
   /** The code-tier failure groups already said by this watch, the index's included. */
   readonly reported: Set<string>;
+  /** Whether the watch has said that it takes a checker's answers back (C-WATCH INV-36). */
+  isLossTold: boolean;
   /** The graph seq of the watch's last delta; 0 at ready. */
   graphSeq: number;
 }

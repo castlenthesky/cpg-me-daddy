@@ -25,6 +25,7 @@ import {
   type TsProjectConfig,
 } from '@cpg/resolve';
 import { ReadRecorder, type FileReads, type ReadIndex } from './cascade';
+import { holdsAnswers, takenBack, type DeclaredNames, type TakenBack } from './checker-answers';
 import {
   extractionOf,
   isHeldFile,
@@ -34,7 +35,12 @@ import {
 } from './held-files';
 import { projectPackagesOf } from './python-projects';
 import { compactResolution, resolvedFile, type ResolvedFile } from './resolve-stages/by-file';
-import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
+import {
+  hasQuestions,
+  readDeclared,
+  resolveWhole,
+  type OpenedChain,
+} from './resolve-stages/whole-file';
 import { PassWorkspace } from './resolve-stages/workspace';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
@@ -233,6 +239,10 @@ export type ResolvePassOutcome =
        * threw. Index and watch mark each one asked stale. Every other file is as if it had not failed.
        */
       readonly failedFiles: readonly FailedFile[];
+      /** C-WATCH INV-36: the files that lead to the batch and hold no checker's answer, with an open call. */
+      readonly unasked: readonly WorkspacePath[];
+      /** C-WATCH INV-36: the files that had a checker's answers in `held` and are to lose them by this batch. */
+      readonly lostAnswers: readonly WorkspacePath[];
     }
   | {
       readonly kind: 'failed';
@@ -312,6 +322,17 @@ export interface ResolvePassOptions {
     readonly index: ReadIndex;
     readonly before: ReadonlyMap<WorkspacePath, HeldFile | undefined>;
   };
+  /**
+   * C-WATCH INV-36: with a type checker on, what the batch changed. CASCADE then also holds each held file
+   * with a checker's answers that leads to one of them. Absent: none does.
+   */
+  readonly changed?: readonly WorkspacePath[];
+  /**
+   * C-WATCH INV-36: the modules that each stub and declaration file names. The pass looks them up and gives the
+   * reads under that file's path, for each when it resolves every file, else for those the batch changed or that
+   * lead to it. Absent: none.
+   */
+  readonly declared?: DeclaredNames;
   /**
    * U7.1.1 part 2 (controller decision 264): held files step 4 resolves whole as cascade files
    * whatever CASCADE says: the watch's drain names its stale files here.
@@ -425,11 +446,35 @@ function besideMoved(
   return !sameBeside(modulesBesideScripts(rootPath, layout, filesBefore), besideScripts);
 }
 
+/** What the batch takes back of the checkers' answers (C-WATCH INV-36); nothing with no checker on. */
+function takenBackBy(options: ResolvePassOptions, { files }: PassWorkspace): TakenBack {
+  const { cascade, changed, held } = options;
+  if (cascade === undefined || changed === undefined || held === undefined) {
+    return { reached: new Set(), named: [], leading: new Set() };
+  }
+  return takenBack(files, held, { ...cascade, changed, ambient: options.ambient ?? new Map() });
+}
+
+/** The files that hold a checker's answers in `held` and do not keep them. */
+function lostAnswers(
+  { changed, held, resolve }: ResolvePassOptions,
+  { files }: PassWorkspace,
+  cascadeSet: ReadonlySet<WorkspacePath> | undefined,
+): WorkspacePath[] {
+  if (changed === undefined) return [];
+  return [...files.keys()].filter(
+    (path) =>
+      (cascadeSet === undefined || cascadeSet.has(path) || resolve?.has(path) === true) &&
+      holdsAnswers(held?.get(path)),
+  );
+}
+
 /** CASCADE (step 4): undefined resolves every held file whole. */
 function cascadeOf(
   options: ResolvePassOptions,
   workspace: PassWorkspace,
   python: { readonly layout: PythonLayout; readonly besideScripts: ModulesBeside },
+  { reached: unsure }: TakenBack,
 ): ReadonlySet<WorkspacePath> | undefined {
   if (options.cascade === undefined) return undefined;
   const { index, before } = options.cascade;
@@ -438,6 +483,7 @@ function cascadeOf(
   const reached = index.cascade(before, workspace, workspace.definitions);
   const failed = [...(options.failed?.keys() ?? [])];
   for (const path of index.readersOf(before, workspace, failed)) reached.add(path);
+  for (const path of unsure) reached.add(path);
   return reached;
 }
 
@@ -716,7 +762,8 @@ function summaryOf(
  *    `sourceRoots` is, when `besideScripts` of the files before the batch does: what python-path searches
  *    moved, and no recorded query sees that. Otherwise CASCADE is
  *    `options.cascade.index.cascade(options.cascade.before, set, lookup)`, with the paths of
- *    `options.failed` that read a file of `before`, whatever it answers now (ReadIndex.readersOf).
+ *    `options.failed` that read a file of `before`, whatever it answers now (ReadIndex.readersOf), and, with
+ *    `options.changed`, the held files a checker's answers are taken back from (`takenBack`, C-WATCH INV-36).
  *    Two answers are the same when they agree on `status`, `reason`, `resolvedBy`, `confidence`,
  *    `target` (`fqn` and `filePath`), `candidates` (each entry's `fqn` and `filePath`, in order; BMO-266:
  *    a call has an edge to each), `definition` (`filePath`, `position.row`, `position.column`)
@@ -758,7 +805,8 @@ export async function runResolvePass(
     if (duplicates.length > 0) return failed(`duplicate paths: ${duplicates.join(', ')}`);
     const layout = pythonLayout(options, workspace);
     const besideScripts = modulesBesideScripts(options.rootPath, layout, workspace.files);
-    cascadeSet = cascadeOf(options, workspace, { layout, besideScripts });
+    const taken = takenBackBy(options, workspace);
+    cascadeSet = cascadeOf(options, workspace, { layout, besideScripts }, taken);
 
     chain = new ChainResolver(
       options.createLinks({
@@ -773,6 +821,14 @@ export async function runResolvePass(
 
     const opened = { chain, recorder };
     const { answered, status } = await answerFiles(options, workspace, cascadeSet, opened);
+    for (const [path, names] of options.declared ?? []) {
+      const isDue =
+        cascadeSet === undefined ||
+        taken.leading.has(path) ||
+        options.changed?.includes(path) === true;
+      // oxlint-disable-next-line no-await-in-loop -- one recording at a time
+      if (isDue) answered.reads.set(path, await readDeclared(opened, path, names));
+    }
     const applied = applyAnswers(workspace, answered);
 
     outcome = {
@@ -785,6 +841,8 @@ export async function runResolvePass(
       cascade: answered.cascade,
       reads: answered.reads,
       failedFiles: answered.failedFiles,
+      unasked: taken.named,
+      lostAnswers: lostAnswers(options, workspace, cascadeSet),
     };
   } catch (error) {
     outcome = failed(errorMessage(error));

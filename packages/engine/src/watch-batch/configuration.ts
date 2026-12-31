@@ -1,6 +1,7 @@
 // The batch phases about configuration: the Python project files, the TypeScript configuration, the
 // ambient `.d.ts` channels (steps 4b and 4c), and the manifests a change of them rewrites.
 
+import { changedPaths, declaredNamesOf, isCheckerInput, isDeclared } from '../checker-answers';
 import type { FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, WORKSPACE_ROOT, type WorkspacePath } from '@cpg/model';
 import { DAMAGED_AUGMENTATION } from '../ambient';
@@ -219,6 +220,29 @@ export async function readAmbientChannels(run: BatchRun, ctx: BatchContext): Pro
     ctx.changedAmbient = true;
     ctx.nextAmbient = channels;
   }
+}
+
+/** Step 4d, with a type checker on: what the batch changed for it, and what its stubs and declaration files name. */
+export async function readDeclaredNames(run: BatchRun, ctx: BatchContext): Promise<void> {
+  const { deps, state } = run;
+  if (deps.isCheckerOn?.() !== true) return;
+  const changes = [...ctx.batch.changes, ...ctx.sideChanges];
+  const changed = changedPaths(changes, state.held, state.heldDeclared);
+  ctx.changedForChecker = changed;
+  // The files left stale for one of these name it (ORIGINS).
+  for (const path of changed) if (isCheckerInput(path)) ctx.configOrigins.add(path);
+  const declared = new Map(state.heldDeclared);
+  for (const path of changed) declared.delete(path);
+  for (const { kind, entry, path } of changes) {
+    if (kind === 'deleted' || entry !== 'file' || !isDeclared(path)) continue;
+    try {
+      declared.set(path, declaredNamesOf(path, (await readText(run, ctx, path)).bytes));
+    } catch {
+      // The session reads it again: `readText` has noted it as unread.
+      declared.set(path, []);
+    }
+  }
+  ctx.nextDeclared = declared;
 }
 
 /**

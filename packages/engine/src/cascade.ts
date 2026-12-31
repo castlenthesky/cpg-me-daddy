@@ -12,7 +12,7 @@
 // parameter-signature edit changes the hash and no answer of the default chain.
 
 import { sealExtractedFiles, type ExtractedFile, type PythonClasses } from '@cpg/extract';
-import type { WorkspacePath } from '@cpg/model';
+import { isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
   createDefinitionLookup,
   type DefinitionLookup,
@@ -356,6 +356,15 @@ const channelText = (channel: PythonClasses | undefined): string =>
         classes: channel.classes.map(({ position: _position, ...rest }) => rest),
       });
 
+/** `path` with the other files its Python module can be; any other file alone. */
+function sameModule(path: WorkspacePath): WorkspacePath[] {
+  const module = /^(.*?)(?:(?:^|\/)__init__)?\.pyi?$/.exec(path)?.[1];
+  if (module === undefined || module === '') return [path];
+  return ['.py', '.pyi', '/__init__.py', '/__init__.pyi']
+    .map((end) => `${module}${end}`)
+    .filter(isWorkspacePath);
+}
+
 /** One held query and the readers that hold it. */
 interface HeldQuery {
   readonly key: string;
@@ -654,6 +663,35 @@ export class ReadIndex {
       return 'typeFqn' in query && fqns.has(query.typeFqn);
     };
     return among.filter((reader) => this.byReader.get(reader)?.some(isRead) === true);
+  }
+
+  /**
+   * Every held reader that leads to one of `starts`: a query it holds is about that path, about a symbol of its
+   * file (`symbolsOf`), or about another reader that leads there (C-WATCH INV-36). The files one Python module
+   * can be are one path.
+   */
+  leadingTo(
+    starts: Iterable<WorkspacePath>,
+    symbolsOf: (path: WorkspacePath) => readonly { readonly fqn: string }[],
+  ): Set<WorkspacePath> {
+    // REAL
+    const leading = new Set<WorkspacePath>();
+    const next = new Set<WorkspacePath>([...starts].flatMap(sameModule));
+    // A Set gives what is added to it while it is read.
+    for (const path of next) {
+      const about = [
+        this.byPath.get(path),
+        ...symbolsOf(path).map(({ fqn }) => this.byFqn.get(fqn)),
+      ];
+      for (const { readers } of about.flatMap((queries) => [...(queries?.values() ?? [])])) {
+        for (const reader of readers) {
+          if (leading.has(reader)) continue;
+          leading.add(reader);
+          for (const same of sameModule(reader)) next.add(same);
+        }
+      }
+    }
+    return leading;
   }
 
   /** The queries with a `path` the batch names. */

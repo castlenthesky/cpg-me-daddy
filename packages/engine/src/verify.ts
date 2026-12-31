@@ -545,11 +545,11 @@ export type ResolveRecord =
  * degradedBatches <g>, timedOutSites <t>; backend <backend>, restarts <backendRestarts>` from the
  * summary and its report, then the checker part from `record.checker` (absent or off: nothing):
  * `; checker ty unavailable: <reason>`; `; checker ty on`; or, when
- * `withoutChecker` has n paths, `; checker ty on, <n> file(s) hold python-path answers
- * until the next index: <paths>` (code-unit order, joined by `, `), `on, <record.checker.at>` in place of
+ * `withoutChecker` has n paths, the body starts with `<n> file(s) hold no answers of the checker ty: <paths>; `
+ * (code-unit order, joined by `, `, the first 20 and `, ...`), `on, <record.checker.at>` in place of
  * `on` when it says where the server is; then the TypeScript checker's part
  * from `record.tsChecker` (U9.1.3, decision 542) in the same three forms, `ts-checker` in place of
- * `ty` and `ts-path` in place of `python-path`. The checker part and
+ * `ty`. The checker part and
  * timedOutSites never change a state; the stale and fail details carry them too. `<kinds>` is one part per RefKind with sites, in the vocabulary's order (call, import,
  * receiver, receiver-type, base), joined by `; `: `<kind> <siteCount> sites, unresolved <r>%
  * (<status> <n>, ...)`, `<r>` being `(unresolvedRate[kind] * 100).toFixed(1)` (each kind over its
@@ -557,15 +557,23 @@ export type ResolveRecord =
  * order (resolved, ambiguous, external, unresolved, dynamic), joined by `, `; `no ref sites` when no
  * kind has sites.
  */
-function checkerPart(checker: CheckerRecord | undefined, name: string, shipped: string): string {
+function checkerPart(checker: CheckerRecord | undefined, name: string): string {
   if (checker === undefined || checker.state === 'off') return '';
   if (checker.state === 'unavailable') {
     return `; checker ${name} unavailable: ${checker.reason}`;
   }
+  return `; checker ${name} on${checker.at === undefined ? '' : `, ${checker.at}`}`;
+}
+
+/** How many files a detail lists. */
+const LISTED = 20;
+
+/** The files that hold no answers of the checker since the last index, with their number; '' when all do. */
+function unansweredPart(checker: CheckerRecord | undefined, name: string): string {
+  if (checker?.state !== 'on' || checker.withoutChecker.length === 0) return '';
   const paths = checker.withoutChecker.toSorted(compareCodeUnits);
-  const on = `; checker ${name} on${checker.at === undefined ? '' : `, ${checker.at}`}`;
-  if (paths.length === 0) return on;
-  return `${on}, ${String(paths.length)} file(s) hold ${shipped} answers until the next index: ${paths.join(', ')}`;
+  const more = paths.length > LISTED ? ', ...' : '';
+  return `${String(paths.length)} file(s) hold no answers of the checker ${name}: ${paths.slice(0, LISTED).join(', ')}${more}; `;
 }
 
 export function resolutionHealth(
@@ -620,13 +628,15 @@ export function resolutionHealth(
 
   const kindsText = kindParts.length > 0 ? kindParts.join('; ') : 'no ref sites';
   const body =
+    unansweredPart(record.checker, 'ty') +
+    unansweredPart(record.tsChecker, 'ts-checker') +
     `${kindsText}; ` +
     `edges CALLS ${String(summary.edgeCounts.CALLS)}, IMPORTS ${String(summary.edgeCounts.IMPORTS)}, INHERITS_FROM ${String(summary.edgeCounts.INHERITS_FROM)}; ` +
     `droppedNoSymbol ${String(report.droppedNoSymbol)}; ` +
     `degradedBatches ${String(report.degradedBatches)}, timedOutSites ${String(summary.timedOutSites)}; ` +
     `backend ${summary.backend}, restarts ${String(report.backendRestarts)}` +
-    checkerPart(record.checker, 'ty', 'python-path') +
-    checkerPart(record.tsChecker, 'ts-checker', 'ts-path');
+    checkerPart(record.checker, 'ty') +
+    checkerPart(record.tsChecker, 'ts-checker');
   const observed = report.degradedBatches;
 
   const { failedFiles = [] } = record;

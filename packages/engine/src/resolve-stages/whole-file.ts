@@ -2,7 +2,7 @@
 // imports, and every query its links and its answers make, recorded for the watch's cascade.
 
 import type { ExtractedFile } from '@cpg/extract';
-import { errorMessage, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
+import { errorMessage, isWorkspacePath, makeSymbolFqn, type WorkspacePath } from '@cpg/model';
 import type { ChainResolver, ModuleQuestion, ResolveBatch } from '@cpg/resolve';
 import type { FileReads, ReadRecorder } from '../cascade';
 
@@ -57,6 +57,37 @@ function sitelessQuestions(file: ExtractedFile): ModuleQuestion[] {
     questions.push({ id: node.id, nodeId: node.id, module: text, relativeDepth: 0 });
   }
   return questions;
+}
+
+/**
+ * Asks for the modules `names`, which a type checker follows and no link is asked, for what the lookups read alone:
+ * the watch follows that (C-WATCH INV-36), and the answers write nothing.
+ */
+async function readNames(
+  chain: ChainResolver,
+  path: WorkspacePath,
+  names: readonly string[],
+): Promise<void> {
+  if (names.length === 0) return;
+  // A stub finds what it imports as its module does.
+  const reader = path.replace(/\.pyi$/, '.py');
+  const isPython = reader.endsWith('.py');
+  const questions = names.map((name) => {
+    const module = isPython ? name.replace(/^\.+/, '') : name;
+    return { id: name, nodeId: name, module, relativeDepth: name.length - module.length };
+  });
+  if (isWorkspacePath(reader)) await chain.loads(reader, questions);
+}
+
+/** What the modules `names` of the stub or declaration file `path` read, recorded as a file's reads are. */
+export async function readDeclared(
+  { chain, recorder }: OpenedChain,
+  path: WorkspacePath,
+  names: readonly string[],
+): Promise<FileReads> {
+  recorder.begin(path, new Set());
+  await readNames(chain, path, names);
+  return recorder.end();
 }
 
 /** Whether the pass asks its links anything about `file`: a ref site, or an import that names none. */
@@ -132,6 +163,7 @@ export async function resolveWhole(
     }
     noteAnswers(recorder, batch);
     noteLoads(recorder, path, batch);
+    await readNames(chain, path, file.moduleNames ?? []);
     return { kind: 'resolved', batch, reads: recorder.end() };
   } catch (error) {
     return { kind: 'failed', message: errorMessage(error), reads: recorder.end() };

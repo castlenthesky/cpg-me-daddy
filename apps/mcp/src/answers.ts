@@ -286,6 +286,7 @@ function statusFields(status: SourceStatus, payload: GraphPayload | null) {
     stale_files: payload === null ? null : staleFiles(payload),
     damaged_files: payload === null ? null : damagedFiles(payload),
     unextracted: payload === null ? null : unextractedLanguages(payload),
+    files_without_checker_answers: status.filesWithoutChecker ?? null,
     packages: payload === null ? null : packageStatusOf(payload),
   };
 }

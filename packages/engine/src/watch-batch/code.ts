@@ -6,6 +6,7 @@ import { compareCodeUnits, errorMessage, makeNodeId, type WorkspacePath } from '
 import { toWriteOp, type WriteOp } from '@cpg/store';
 import { attachSourceFile, errorFileOp, errorReason, type CodeTierFailure } from '../code-tier';
 import type { HeldFile } from '../held-files';
+import { holdsAnswers, isCheckerInput } from '../checker-answers';
 import { attachPackageImports, packageScopeOf } from '../package-imports';
 import { isPyprojectFile } from '../python-versions';
 import {
@@ -184,7 +185,9 @@ function askedFailures({ failedFiles }: ResolvedOutcome): FailedFile[] {
 export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
   const { deps, state } = run;
   const { deletedFiles, codeless, extracted } = ctx;
+  const { changedForChecker: changed } = ctx;
   if (
+    changed?.some(isCheckerInput) !== true &&
     state.attempted.rewrites.size === 0 &&
     deletedFiles.length === 0 &&
     codeless.length === 0 &&
@@ -226,6 +229,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
       projects: { now: ctx.nextPyprojectTexts, before: state.heldPyprojectTexts },
       failed,
       tallies: state.heldTallies,
+      ...(changed === undefined ? {} : { changed, declared: ctx.nextDeclared }),
       budget: {
         deadline: ctx.batch.clock.settledAt + run.budgetMs,
         now: deps.now,
@@ -237,6 +241,16 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
   if (run.stopped()) return 'stopped';
   if (outcome.kind === 'failed') failPass(ctx, outcome);
   else ctx.resolveWarnings.push(...failedFileWarnings(askedFailures(outcome)));
+  if (outcome.kind === 'resolved' && changed !== undefined) {
+    // An attempt that was refused has dropped the held answers of what it rewrote (`heldAnswers`).
+    const dropped = [...state.attempted.rewrites].filter((path) =>
+      holdsAnswers(state.heldBatches.get(path)),
+    );
+    const lost = new Set([...outcome.lostAnswers, ...dropped]).size;
+    if (lost > 0) {
+      ctx.lossWarning = `${String(lost)} file(s) lost the answers of a type checker because ${changed[0] ?? ''} changed; the next index brings them back`;
+    }
+  }
   return 'done';
 }
 

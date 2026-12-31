@@ -2,6 +2,7 @@
 // for each batch; BatchContext is one batch's accumulators, made by `startBatch` and dropped when
 // the batch ends. The steps the phases cite are those of `runWatch`'s doc comment (`../watch`).
 
+import type { DeclaredNames } from '../checker-answers';
 import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, type WorkspacePath } from '@cpg/model';
 import type { TsProjectConfig } from '@cpg/resolve';
@@ -127,9 +128,14 @@ export interface BatchContext {
   changedAmbient: boolean;
   nextAmbient: ReadonlyMap<WorkspacePath, FileAugmentation>;
   nextManifests: ReadonlyMap<WorkspacePath, string>;
+  /** Every path the batch changed (`changedPaths`), with a type checker on (C-WATCH INV-36); else undefined. */
+  changedForChecker: readonly WorkspacePath[] | undefined;
+  nextDeclared: DeclaredNames;
 
   resolveOutcome: ResolvePassOutcome | undefined;
   readonly resolveWarnings: string[];
+  /** What to say when this is the first batch that takes a checker's answers back (C-WATCH INV-36). */
+  lossWarning: string | undefined;
   /** Every path step 7 wrote a rewrite for (applied or not). */
   readonly rewritten: WorkspacePath[];
   /** Decision 197: one warning per dependent its store slice could not rebuild. */
@@ -208,8 +214,11 @@ export function startBatch(
     changedAmbient: false,
     nextAmbient: state.heldAmbient,
     nextManifests: state.heldManifests,
+    changedForChecker: undefined,
+    nextDeclared: state.heldDeclared,
     resolveOutcome: undefined,
     resolveWarnings: [],
+    lossWarning: undefined,
     rewritten: [],
     redeliver: [],
     newStale: new Map(),

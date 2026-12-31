@@ -98,6 +98,8 @@ export interface HeldFile {
   readonly syntaxError?: string;
   /** The extraction's `unextracted`, the same array (loop 13 decision 630); no key when it has none. */
   readonly unextracted?: readonly string[];
+  /** The extraction's `moduleNames`, the same array (loop 15 decision 773); no key when it has none. */
+  readonly moduleNames?: readonly string[];
   /**
    * The extraction's `typeMembers`, the same array (BMO-229 R1a, controller decisions 378 and 379:
    * DefinitionLookup.typeMembers reads it, so the held form keeps it, as it keeps `exports`); no
@@ -267,6 +269,7 @@ export function compactFile(file: ExtractedFile): HeldFile {
     ...(file.typeMembers !== undefined ? { typeMembers: file.typeMembers } : {}),
     ...(file.returnTypes !== undefined ? { returnTypes: file.returnTypes } : {}),
     ...(file.typeBases !== undefined ? { typeBases: file.typeBases } : {}),
+    ...(file.moduleNames !== undefined ? { moduleNames: file.moduleNames } : {}),
     ...(file.augmentation !== undefined ? { augmentation: file.augmentation } : {}),
     ...(file.pythonClasses !== undefined ? { pythonClasses: file.pythonClasses } : {}),
     lookup,
@@ -365,6 +368,7 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     ...(held.typeMembers !== undefined ? { typeMembers: held.typeMembers } : {}),
     ...(held.returnTypes !== undefined ? { returnTypes: held.returnTypes } : {}),
     ...(held.typeBases !== undefined ? { typeBases: held.typeBases } : {}),
+    ...(held.moduleNames !== undefined ? { moduleNames: held.moduleNames } : {}),
     ...(held.augmentation !== undefined ? { augmentation: held.augmentation } : {}),
     ...(held.pythonClasses !== undefined ? { pythonClasses: held.pythonClasses } : {}),
   };

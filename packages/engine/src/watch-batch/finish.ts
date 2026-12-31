@@ -63,6 +63,10 @@ export function advanceHeld(run: BatchRun, ctx: BatchContext): void {
     heldReads.forget(file);
   }
   state.heldManifests = ctx.nextManifests;
+  for (const path of state.heldDeclared.keys()) {
+    if (!ctx.nextDeclared.has(path)) heldReads.forget(path);
+  }
+  state.heldDeclared = ctx.nextDeclared;
   state.heldPyprojectTexts = ctx.nextPyprojectTexts;
   for (const entry of ctx.extracted) {
     heldFiles.set(entry.path, compactFile(entry.file));
@@ -127,6 +131,9 @@ export function emitBatch(
 /** The batch's warnings, in the order runWatch's doc comment gives, then the rescan they promise. */
 export function emitBatchWarnings(run: BatchRun, ctx: BatchContext, at: number): void {
   if (run.stopped()) return;
+  const { state } = run;
+  const loss = state.isLossTold || ctx.lossWarning === undefined ? [] : [ctx.lossWarning];
+  if (loss.length > 0) state.isLossTold = true;
   for (const message of [
     ...failureWarnings(ctx.failures, run.state.reported),
     ...ctx.noModuleWarnings,
@@ -134,6 +141,7 @@ export function emitBatchWarnings(run: BatchRun, ctx: BatchContext, at: number):
     ...ctx.validityWarnings,
     ...ctx.pyprojectWarnings,
     ...ctx.resolveWarnings,
+    ...loss,
     ...ctx.redeliver,
   ]) {
     run.emit({ kind: 'warning', message }, at);

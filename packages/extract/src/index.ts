@@ -4,3 +4,4 @@
 export * from './contract';
 export { sealExtractedFiles } from './digest';
 export { createExtractor } from './extractor';
+export { moduleNamesOf } from './module-names';

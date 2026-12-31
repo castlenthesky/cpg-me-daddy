@@ -45,6 +45,13 @@ export interface ExtractedFile {
   /** The adapter's `unextracted`, written as FILE.unextracted (loop 13 decision 630); no key when it has none. */
   readonly unextracted?: readonly string[];
   /**
+   * The modules the text names where no ref site does, distinct, in code-unit order (loop 15 decision 773,
+   * module-names.ts), a relative Python one with its dots: `importlib.import_module('a')`, `import('./a')`, and
+   * in a damaged file every import. Absent when there is none. Only the reads of a resolve pass use it (C-WATCH
+   * INV-36): it never reaches toWriteOp, the digest or a store.
+   */
+  readonly moduleNames?: readonly string[];
+  /**
    * The newest Python syntax form the file uses (python-floor.ts, BMO-160 1a R6): present exactly
    * when the extractor's grammar is `python` and `pythonFloorOf` of the extract's tree (the adapter's
    * `treeFor` answer, decision 346c) is defined, on the file of an `ok` and of a `truncated` outcome.

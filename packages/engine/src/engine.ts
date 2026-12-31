@@ -94,6 +94,7 @@ import type {
 import { outsideOfTy } from './ty-inputs';
 import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
 import { PassWorkspace } from './resolve-stages/workspace';
+import { nameFiles } from './checker-answers';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { runWatch, type IndexRun } from './watch';
 import { trackedIgnored, type AskGit } from './walker/tracked';
@@ -290,6 +291,9 @@ const TS_WARMUP_MS = 60_000;
 /** The files the TypeScript checker reads (TsCheckerResolver.reads). */
 const TS_CHECKED = /\.(?:ts|tsx|mts|cts)$/;
 const TS_DECLARATION = /\.d\.(?:ts|mts|cts)$/;
+const isTypescript = (path: string): boolean => TS_CHECKED.test(path) && !TS_DECLARATION.test(path);
+const isPython = (path: string): boolean => /\.pyi?$/.test(path);
+const isOn = ({ state }: CheckerRecord): boolean => state === 'on';
 
 export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEngine {
   // REAL
@@ -396,7 +400,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const locateTyOf = deps.locateTy ?? hostDoesNotLookForTy;
   const createTyOf = deps.createTy ?? createTy;
   // The checker as the last index pass found it, and the Python files a watch's per-save pass
-  // (the shipped chain) resolved since, which hold python-path's answers (decision 301).
+  // (the shipped chain) resolved since, or that a checker might answer otherwise now (C-WATCH INV-36).
   let checkerRecord: CheckerRecord = { state: 'off' };
   const withoutChecker = new Set<WorkspacePath>();
   // U9.1.3 (decision 542): the TypeScript checker's, the same way.
@@ -404,6 +408,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
   const createTs = deps.createTsChecker ?? createTsChecker;
   let tsCheckerRecord: CheckerRecord = { state: 'off' };
   const withoutTsChecker = new Set<WorkspacePath>();
+  const isCheckerOn = (): boolean => [checkerRecord, tsCheckerRecord].some(isOn);
   let resolveRecord: ResolveRecord | undefined;
 
   function recordResolve(outcome: ResolvePassOutcome, throughSeq: number): void {
@@ -789,6 +794,11 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
       const validator =
         deps.locatePython !== undefined ? createValidator(deps.locatePython) : undefined;
       const workspace = new PassWorkspace();
+      const tell = (event: WatchEvent): void => {
+        const isCounted = (event.kind === 'ready' || event.kind === 'batch') && isCheckerOn();
+        const filesWithoutChecker = withoutChecker.size + withoutTsChecker.size;
+        onEvent(isCounted ? { ...event, filesWithoutChecker } : event);
+      };
       const watching = runWatch(
         {
           runIndex,
@@ -813,29 +823,20 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               ...(extra?.budget !== undefined ? { budget: extra.budget } : {}),
               ...(extra?.ambient !== undefined ? { ambient: extra.ambient } : {}),
               ...(extra?.projects !== undefined ? { projects: extra.projects } : {}),
+              ...(extra?.changed !== undefined ? { changed: extra.changed } : {}),
+              ...(extra?.declared !== undefined ? { declared: extra.declared } : {}),
             });
-            if (checkerRecord.state === 'on' && outcome.kind === 'resolved') {
-              const next = new Set<WorkspacePath>();
-              for (const [path, batch] of outcome.batches) {
-                if (!/\.pyi?$/.test(path)) continue;
-                if (withoutChecker.has(path) || held.get(path) !== batch) next.add(path);
+            if (outcome.kind === 'resolved') {
+              if (checkerRecord.state === 'on') nameFiles(withoutChecker, held, outcome, isPython);
+              if (tsCheckerRecord.state === 'on') {
+                nameFiles(withoutTsChecker, held, outcome, isTypescript);
               }
-              withoutChecker.clear();
-              for (const path of next) withoutChecker.add(path);
-            }
-            if (tsCheckerRecord.state === 'on' && outcome.kind === 'resolved') {
-              const next = new Set<WorkspacePath>();
-              for (const [path, batch] of outcome.batches) {
-                if (!TS_CHECKED.test(path) || TS_DECLARATION.test(path)) continue;
-                if (withoutTsChecker.has(path) || held.get(path) !== batch) next.add(path);
-              }
-              withoutTsChecker.clear();
-              for (const path of next) withoutTsChecker.add(path);
             }
             return outcome;
           },
           readFile: (file) => memory.readFile(file),
           recordResolve,
+          isCheckerOn,
           backend,
           now: readNow,
           ...(deps.timers !== undefined ? { timers: deps.timers } : {}),
@@ -844,7 +845,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
             : {}),
         },
         req,
-        onEvent,
+        tell,
         signal,
       );
       return validator === undefined ? watching : watching.finally(() => validator.dispose());

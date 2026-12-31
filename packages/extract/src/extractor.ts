@@ -36,6 +36,7 @@ import { thisAliasesOf } from './this-aliases';
 import { localFunctionsOf } from './local-functions';
 import { namespacesOf } from './opened-scopes';
 import { augmentationOf } from './typescript-augment';
+import { moduleNamesOf } from './module-names';
 import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './typescript-receivers';
 import { unreadNamesIn, type UnreadNames } from './unread-names';
 import { EXTRACT_CONTRACT_VERSION } from './version';
@@ -204,6 +205,11 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
 
     const syntaxError = syntaxErrorOf(request.root, fileAdapter.misreadAt?.(request.root));
     const pythonFloor = request.grammarId === 'python' ? pythonFloorOf(tree) : undefined;
+    const moduleNames = moduleNamesOf(
+      request.root.text,
+      request.grammarId,
+      syntaxError !== undefined,
+    );
     const receivers =
       request.grammarId === 'python' ? pythonReceiversOf(tree, built.refSites) : undefined;
     const classesOnly =
@@ -298,6 +304,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       ...(typeMembers !== undefined ? { typeMembers } : {}),
       ...(returnTypes !== undefined ? { returnTypes } : {}),
       ...(typeBases !== undefined ? { typeBases } : {}),
+      ...(moduleNames !== undefined ? { moduleNames } : {}),
       ...(augmentation !== undefined ? { augmentation } : {}),
       ...(pythonClasses !== undefined ? { pythonClasses } : {}),
     };

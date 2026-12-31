@@ -39,7 +39,7 @@ export interface SourceStatus {
   readonly error: string | null;
   /**
    * How many files hold no answers of a type checker, as the watch last said (C-WATCH INV-36); absent when it
-   * said none, and with falkor, where no watch runs here. SEAT (sprint 15K-1): never set yet.
+   * said none, and with falkor, where no watch runs here. REAL.
    */
   readonly filesWithoutChecker?: number;
 }
@@ -177,8 +177,15 @@ export function attachGraph(opts: AttachOptions): GraphSource {
     void closeSession();
   }
 
+  /** What the watch says of the files without a checker's answers; it says nothing with no checker on. */
+  function noteUnanswered(count: number | undefined): void {
+    if (count === undefined) delete current.filesWithoutChecker;
+    else current.filesWithoutChecker = count;
+  }
+
   function onEvent(event: WatchEvent): void {
     if (closing || current.state === 'error') return;
+    if (event.kind === 'ready' || event.kind === 'batch') noteUnanswered(event.filesWithoutChecker);
     if (event.kind === 'ready') {
       current.generation += 1;
       current.updatedAt = opts.now();

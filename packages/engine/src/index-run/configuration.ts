@@ -5,6 +5,7 @@ import type { FileAugmentation } from '@cpg/extract';
 import type { WorkspacePath } from '@cpg/model';
 import type { TsProjectConfig } from '@cpg/resolve';
 import { readAmbient } from '../ambient';
+import type { DeclaredNames } from '../checker-answers';
 import { isNpmManifest } from '../manifests';
 import { packageScopeOf, type PackageScope } from '../package-imports';
 import { isPyprojectFile } from '../python-versions';
@@ -26,6 +27,8 @@ export interface ProjectConfiguration {
   /** REAL (BMO-237, decision 428): each source .d.ts's augmentation channel, no node. */
   readonly ambient: ReadonlyMap<WorkspacePath, FileAugmentation>;
   readonly ambientRevisions: ReadonlyMap<WorkspacePath, string>;
+  /** What the stubs and declaration files name; none without a checker's texts. */
+  readonly declared: DeclaredNames;
   /** The root linker files on disk the walk did not read, each with its reason. */
   readonly configUnread: ReadonlyMap<WorkspacePath, string>;
   readonly tsProject: TsProjectConfig;
@@ -127,6 +130,7 @@ export async function readConfiguration(
   return {
     ambient,
     ambientRevisions,
+    declared: ctx.texts?.declared() ?? new Map(),
     configUnread,
     tsProject,
     manifestFiles,
