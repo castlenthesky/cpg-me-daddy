@@ -12,9 +12,9 @@ import {
   isFileSync,
   locateBasedpyright,
   locateCpython,
-  locateTy,
   nodeProcessHost,
   trackedIgnored,
+  tyFinder,
 } from '@cpg/engine';
 
 /**
@@ -27,12 +27,13 @@ const runsAsNode =
 import { serveEngine } from './engine-server';
 
 if (parentPort !== null)
-  serveEngine(parentPort, (config, watchBackend) =>
+  serveEngine(parentPort, (config, watchBackend, ty) =>
     createEngine(config, {
       watchBackend,
       locateChecker: () =>
         locateBasedpyright(process.env, isFileSync, runsAsNode ? bundledBasedpyright() : undefined),
-      locateTy: () => locateTy(process.env, isFileSync),
+      // Downloads the pinned ty once for the extension host's life, not this worker's (sprint 15D).
+      locateTy: tyFinder({ env: process.env, ...ty }),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
       trackedIgnored: (root) => trackedIgnored(root, process.env),

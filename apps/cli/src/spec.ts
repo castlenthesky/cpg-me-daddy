@@ -94,7 +94,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     ...store,
     ...consumers,
     bool('dry-run', 'index without a store'),
-    bool('rebuild', 'drop and recreate the graph key'),
+    bool('rebuild', 'drop and recreate the graph key first (--store falkor only)'),
     bool('quiet', 'no progress on stderr'),
   ]),
   cmd(

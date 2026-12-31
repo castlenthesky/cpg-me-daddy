@@ -350,7 +350,8 @@ function entryAuditRow(row: Row, at: () => number, calledBy: string): AuditEntry
  * `applied` with no plan -> throws the planner's refusal unchanged; `applied` with `written === 1`
  * -> applied receipt and audit; any other reply (not one record row, non-applied with `written`
  * other than 0, unknown outcome, `applied` with `written` other than 1) -> BACKEND, never a
- * receipt. A merge-filesystem or merge-singleton plans, refuses an unsafe whole-graph scope
+ * receipt. A merge-singleton whose `createdAt` no META_DATA bears -> `applied:false`, `other-graph`.
+ * A merge-filesystem or merge-singleton plans, refuses an unsafe whole-graph scope
  * (INV-7), and sends each statement as one client call (query, or roQuery when readOnly) with its
  * own timeoutMs. Receipt counts come from the reply metadata (Nodes created, Nodes deleted,
  * Relationships created), never from the op; removedSymbolIds from a `removedSymbolIds` column a
@@ -460,6 +461,8 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
         contextOf(op),
       );
       replies.push(reply);
+      if (op.kind === 'merge-singleton' && op.createdAt !== undefined && reply.data.length === 0)
+        return notAppliedReceipt({ reason: 'other-graph' }, now() - start);
       if (plan.destructive?.kind === 'entries') {
         for (const row of reply.data) {
           const entry = entryAuditRow(row, now, op.kind);

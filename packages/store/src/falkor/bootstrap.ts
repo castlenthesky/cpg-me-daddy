@@ -5,8 +5,8 @@
 // Order of work:
 //   1. Read META_DATA.schema_version and META_DATA.tiers (one roQuery). A version different from
 //      CPG_SCHEMA.version, or tiers different from the writer's (BootstrapOptions.tiers, sorted; none
-//      recorded counts as different; controller decision 256) -> REBUILD: the graph is a cache with
-//      no migration path (CPG_SCHEMA.version doc), so dropGraph(), then
+//      recorded counts as different; controller decision 256), or BootstrapOptions.rebuild -> REBUILD:
+//      the graph is a cache with no migration path (CPG_SCHEMA.version doc), so dropGraph(), then
 //      query('RETURN 1') to re-materialise the empty key. (The archive reported 'mismatch' and left
 //      the rebuild to its caller; U5.1.1 puts it here.) Reading first means a rebuild never creates
 //      indexes only to drop them.
@@ -20,7 +20,8 @@
 //      reply is "PENDING"; db.constraints() is polled to OPERATIONAL. FAILED, or no OPERATIONAL
 //      within constraintTimeoutMs -> StoreError SCHEMA_INVALID.
 //   4. The META_DATA singleton is written (MERGE, keyless) when absent or rebuilt; untouched when
-//      matched. It records the writer's tiers, sorted (controller decision 256).
+//      matched. It records the writer's tiers, sorted (controller decision 256), and `unfinished` true:
+//      the graph is empty, and stays marked until the engine's index has written all of it (sprint 15D).
 //
 // Every query/roQuery passes { timeoutMs } (trailing TIMEOUT, C-STORE INV-18); every read is
 // roQuery (INV-17). Labels and property names in the DDL text come from the SCHEMA_* constants,
@@ -50,7 +51,7 @@ const SCHEMA_VERSION_QUERY =
 const META_DATA_MERGE =
   'MERGE (m:META_DATA) ON CREATE SET m.schema_version = $version, ' +
   'm.engine_version = $engineVersion, m.overlays = [], m.created_at = $createdAt, m.tiers = $tiers, ' +
-  'm.write_seq = $writeSeq';
+  'm.write_seq = $writeSeq, m.unfinished = true';
 
 interface IndexRow {
   readonly label: string;
@@ -78,6 +79,7 @@ interface Ctx {
   readonly sleep: (ms: number) => Promise<void>;
   readonly engineVersion: string;
   readonly tiers: readonly string[];
+  readonly rebuild: boolean;
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -236,9 +238,10 @@ async function run(ctx: Ctx): Promise<BootstrapReport> {
   // INV-28: a rebuild continues the dropped graph's counter (+1 for the rebuild); a new graph starts at 0.
   let writeSeq = 0;
   let action: SchemaVersionResult['action'];
-  if (found === undefined) {
+  if (found === undefined && !ctx.rebuild) {
     action = 'created';
   } else if (
+    !ctx.rebuild &&
     found === expected &&
     foundTiers !== undefined &&
     foundTiers.length === ctx.tiers.length &&
@@ -298,6 +301,7 @@ export async function bootstrapSchema(
     sleep: opts.sleep ?? defaultSleep,
     engineVersion: opts.engineVersion ?? 'unknown',
     tiers: [...(opts.tiers ?? ['cfg'])].toSorted(),
+    rebuild: opts.rebuild ?? false,
   };
   try {
     return await run(ctx);

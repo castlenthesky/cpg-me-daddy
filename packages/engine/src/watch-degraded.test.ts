@@ -26,6 +26,7 @@ import type {
 } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { createEngine } from './engine';
 import type { StoreTarget, WatchEvent } from './port';
 
@@ -73,14 +74,7 @@ async function openFake(config: CpgStoreConfig, _options: OpenCpgStoreOptions) {
   const store: FalkorStore = {
     ...backing,
     graphName: config.graph,
-    // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- a fake with no rows
-    read: async <T>() => ({
-      data: [] as readonly T[],
-      wallMs: 1,
-      serverMs: 1,
-      meta: [],
-      columns: [],
-    }),
+    read: wholeRead,
     schemaVersion: () => Promise.resolve(undefined),
   };
   const opened: OpenedCpgStore = {

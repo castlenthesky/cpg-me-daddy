@@ -231,7 +231,16 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   project's environment itself (`./.venv` at the root, else the `python` on PATH). `tools/loner-oracle-python.mjs`
   judges the function graph's Python loners by basedpyright's references.
 - REAL (loop 15 decisions 676 to 678, sprint 15A): `resolve.python.checker` (`off`, the default, or `fill`) runs ty in
-  basedpyright's place, through the fill adapter, in index passes only. `locateTy(env, isFile, bundled)` asks CPG_TY,
-  then PATH, then `bundled`, which no host passes. The three hosts pass it; `tools/ty-hosts.test.mjs` fails when one
-  does not. `engine-ty-real.test.ts` runs the real server: it needs CPG_TY, is skipped without it, and fails in CI.
+  basedpyright's place, through the fill adapter, in index passes only. The three hosts pass `tyFinder` (below);
+  `tools/ty-hosts.test.mjs` fails when one does not. `locateTy(env, isFile, bundled)` is the search without a
+  download: CPG_TY, then PATH, then `bundled`. `engine-ty-real.test.ts` runs the real server: it needs CPG_TY, is skipped without it, and fails in CI.
+- REAL (loop 15 decisions 696 and 731, sprint 15D): `src/ty/` gets ty. `find.ts` (`tyFinder`, one per process) decides
+  which ty; `install.ts` downloads and writes it; `archive.ts` takes the one file out; `release.ts` holds the sha256 of
+  each archive and program. A new TY_VERSION does not compile until its pins stand there: take the archives' from the
+  release's `sha256.sum`, and the programs' from archives that match it. `download-real.test.ts` holds them against the
+  release and is the one test that reaches the internet: `CPG_TY_DOWNLOAD_TEST=1`, one CI step on Linux. Every other
+  test gives the finder an environment and a release of its own.
+- REAL (loop 15 decision 712, sprint 15D): a FalkorDB graph that bootstrap created or rebuilt is marked
+  (`META_DATA.unfinished`) until `index` has written all of it; `read`, `verify`, `inspect` and `inspectShared` refuse it
+  until then (`readWhole`, `isNotWhole`), and an index whose graph is rebuilt under it fails (`writeWhole`). A test that seeds a graph by hand and reads it through the engine must set the mark false.
 - REAL (2026-12-22, owner request: a class used without a call is used; schema version 23): USES_TYPE (a class named as a type) is a resolve edge type in the held-files slice, the sink's and the store's revision-unchanged compare and `identityInvariants`' target check, and `verify` reads a ResolveReport with no `type` key as none. The function graph gives user -> class for each REFERENCES (a class read as a value) and USES_TYPE edge to a kept TYPE_DECL, from a METHOD, a TYPE_DECL or a MODULE, each candidate of an ambiguous one; an ambiguous REFERENCES edge's METHOD candidates are edges too (functionUses still gives it none and counts it `ambiguous` once, so hub is unchanged); nothing is tallied. `callers_of`, `impact` and the call coverage bases still read calls alone.

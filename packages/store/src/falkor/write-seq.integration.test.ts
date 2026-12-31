@@ -308,6 +308,28 @@ describe.skipIf(!available)('META_DATA.write_seq: every write path (C-STORE INV-
     expect(await fx.seq()).toBe(1);
   });
 
+  // Sprint 15D: the index that finishes a graph writes to the graph it began on, or to none.
+  it('merge-singleton with createdAt: +1 on the META_DATA that bears it; on any other nothing changes', async () => {
+    const fx = await fixture('write seq singleton of');
+    const mark = async () =>
+      (
+        await fx.raw.roQuery<{ at: unknown; half: unknown }>(
+          'MATCH (m:META_DATA) RETURN m.created_at AS at, m.unfinished AS half',
+        )
+      ).data;
+    const [{ at, half } = { at: undefined, half: undefined }] = await mark();
+    expect([typeof at, half]).toEqual(['string', true]);
+    const op = { kind: 'merge-singleton', metadata: { unfinished: false } } as const;
+    const before = await fx.seq();
+    const other = await fx.write({ ...op, createdAt: `${String(at)}0` });
+    expect(other).toMatchObject({ applied: false, notApplied: { reason: 'other-graph' } });
+    expect([await mark(), await fx.seq()]).toEqual([[{ at, half: true }], before]);
+    const own = await deltaOf(fx, async () => {
+      expect((await fx.write({ ...op, createdAt: String(at) })).applied).toBe(true);
+    });
+    expect([await mark(), own]).toEqual([[{ at, half: false }], 1]);
+  });
+
   it('a refused op moves nothing: a whole-graph delete without the token', async () => {
     const fx = await fixture('write seq refused');
     await fx.write(f.TREE);
@@ -429,6 +451,13 @@ describe.skipIf(!available)(
       expect((await fx.write(f.writeB(1))).applied).toBe(true);
       expect((await fx.write(f.del('pkg/b.py', 2))).applied).toBe(true);
       await fx.write(removal('pkg'));
+      expect(await metaRows(fx)).toEqual([]);
+    });
+
+    it('a merge-singleton with createdAt creates none', async () => {
+      const fx = await fixture('write seq no meta singleton of', { bootstrap: false });
+      const op = { kind: 'merge-singleton', metadata: { unfinished: false } } as const;
+      expect((await fx.write({ ...op, createdAt: 't' })).applied).toBe(false);
       expect(await metaRows(fx)).toEqual([]);
     });
 

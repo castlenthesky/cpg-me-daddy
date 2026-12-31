@@ -4,7 +4,7 @@
 // trusted stated on every answer: the rows are whatever the query returns, so the answer says how
 // many code files are not ready and whether the graph changed while it ran.
 
-import { engineFailureOf, fileNotReady } from '@cpg/engine';
+import { engineFailureOf, fileNotReady, isNotWhole } from '@cpg/engine';
 import { CPG_SCHEMA, WORKSPACE_ROOT, errorMessage, isWorkspacePath, makeNodeId } from '@cpg/model';
 import type { NodeLabel } from '@cpg/model';
 import { errorEnvelope, pagedEnvelope } from './envelope';
@@ -71,7 +71,8 @@ export interface QueryCypherArgs {
  *    at once, with no further read. The query (c) rejecting answers an error envelope at once:
  *    code `query-timeout` for an engine-timeout EngineError (engineFailureOf), `query-rejected` for
  *    engine-rejected (FalkorDB or its driver refused the query: a write, a syntax error, a value it
- *    cannot take), `read-failed` for anything else; message the error's message (String() of a
+ *    cannot take), `read-failed` for anything else, a graph that is not whole (isNotWhole) included;
+ *    message the error's message (String() of a
  *    non-Error), verbatim. A count read (a or c) rejecting fails the answer too, never rows without
  *    trust, and never in the query's name: always `read-failed`, message "the FILE count read before
  *    the query failed: " (b) or "the FILE count read after the query failed: " (d) and the error's
@@ -195,7 +196,7 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
     const code: EnvelopeErrorCode =
       kind === 'engine-timeout'
         ? 'query-timeout'
-        : kind === 'engine-rejected'
+        : kind === 'engine-rejected' && !isNotWhole(error)
           ? 'query-rejected'
           : 'read-failed';
     return failed(code, errorMessage(error));

@@ -682,7 +682,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   above. A removal path is never split across statements, so no reader sees half a subtree gone;
  *   between statements a reader can see the earlier removals applied and the later ones or the adds
  *   not yet (U5.1.1: filesystem ops may chunk at 5000 rows).
- * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned.
+ * - merge-singleton: `MERGE (m:META_DATA) SET m += $metadata`, metadata pruned; with `createdAt`, a MATCH
+ *   on it in the MERGE's place, which returns a row when it matched.
  * - mark-stale (C-STORE INV-27, controller decision 264): EXACTLY one statement, `UNWIND $files AS
  *   _row MATCH (f:FILE {path: _row.file}) WHERE f.<FILE_CODE_REVISION> IS NOT NULL AND
  *   f.<FILE_CODE_SEQ> < $seq AND f.status IN ['ready', 'stale'] SET f.status = 'stale',
@@ -1146,7 +1147,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     return { statements, destructive };
   }
 
-  function planMergeSingleton(metadata: Properties): WritePlan {
+  function planMergeSingleton(metadata: Properties, createdAt: string | undefined): WritePlan {
     if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
       throw storeError('WRITE_SHAPE_VIOLATION', 'merge-singleton needs a metadata object');
     }
@@ -1154,12 +1155,15 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     if (Object.hasOwn(metadata, 'write_seq')) {
       throw storeError('WRITE_SHAPE_VIOLATION', 'merge-singleton may not carry write_seq (INV-28)');
     }
-    const cypher =
-      'MERGE (m:META_DATA) SET m += $metadata, m.write_seq = coalesce(m.write_seq, 0) + 1';
-    return {
-      statements: [statement(cypher, { metadata: prune(metadata) })],
-      destructive: undefined,
-    };
+    const set = 'SET m += $metadata, m.write_seq = coalesce(m.write_seq, 0) + 1';
+    const only =
+      createdAt === undefined
+        ? statement(`MERGE (m:META_DATA) ${set}`, { metadata: prune(metadata) })
+        : statement(`MATCH (m:META_DATA {created_at: $createdAt}) ${set} RETURN m.write_seq`, {
+            metadata: prune(metadata),
+            createdAt,
+          });
+    return { statements: [only], destructive: undefined };
   }
 
   function planMarkStale(op: Extract<WriteOp, { readonly kind: 'mark-stale' }>): WritePlan {
@@ -1209,7 +1213,7 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
         case 'merge-filesystem':
           return planMergeFilesystem(op);
         case 'merge-singleton':
-          return planMergeSingleton(op.metadata);
+          return planMergeSingleton(op.metadata, op.createdAt);
         case 'mark-stale':
           // REAL
           return planMarkStale(op);

@@ -15,6 +15,7 @@ import { createMemoryStore, type MemoryStore } from '@cpg/sink';
 import type { CpgStoreConfig, OpenedCpgStore, WriteOp } from '@cpg/store';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import { afterEach, describe, expect, it } from 'vitest';
+import { wholeRead } from '../test/support/whole-read';
 import { createEngine, type EngineDeps } from './engine';
 import type { IndexProgress, IndexReport, StoreTarget, WatchEvent } from './port';
 
@@ -63,7 +64,6 @@ function recorded(store: MemoryStore): { readonly sink: MemoryStore; readonly op
   return { sink: { ...store, write }, ops };
 }
 
-const read = (): Promise<never> => Promise.reject(new Error('read not expected'));
 const schemaVersion = async (): Promise<undefined> => undefined;
 
 interface Options {
@@ -78,7 +78,7 @@ async function index(root: string, { deps, durable, onProgress }: Options = {}) 
   const openFalkor = async (config: CpgStoreConfig): Promise<OpenedCpgStore> => {
     if (durable === undefined) throw new Error('no FalkorDB in this session');
     return {
-      store: { ...durable, graphName: config.graph, read, schemaVersion },
+      store: { ...durable, graphName: config.graph, read: wholeRead, schemaVersion },
       bootstrapReport: undefined,
       endpoint: { host: config.host, port: config.port },
       close: async () => {},

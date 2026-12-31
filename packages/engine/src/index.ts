@@ -19,7 +19,7 @@ export type { FilesystemTier } from './walker/filesystem-tier';
 export { createEngine, defaultResolvers } from './engine';
 export type { EngineConfig, EngineDeps, EngineSink } from './engine';
 export { createParcelWatchBackend } from '@cpg/watch';
-export { EngineError, engineFailureOf } from './falkor-session';
+export { EngineError, engineFailureOf, isNotWhole } from './falkor-session';
 export type { EngineStoreSettings, OpenFalkor } from './falkor-session';
 export type { DoctorProbes } from './doctor';
 export {
@@ -32,7 +32,8 @@ export {
   locateTypescript,
   nodeProcessHost,
 } from './checker';
-export type { CheckerLinkOptions, CheckerLocation, TyLinkOptions } from './checker';
+export type { CheckerLinkOptions, CheckerLocation, TyAsk, TyLinkOptions } from './checker';
+export { tyFinder } from './ty/find';
 export {
   CHECK_BUDGET_MS,
   createPythonValidator,

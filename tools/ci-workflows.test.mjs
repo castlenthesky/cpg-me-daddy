@@ -627,6 +627,29 @@ describe('ty in CI (loop 15 decision 677, sprint 15A)', () => {
     }
   });
 
+  // Sprint 15D: no other step, and no script a developer runs, lets a test reach the internet.
+  it('one step of one job makes the real download: on Linux, after the packages are built', () => {
+    const real = jobs.flatMap(([name, job]) =>
+      job.steps.filter((step) => step.env?.CPG_TY_DOWNLOAD_TEST).map((step) => [name, step]),
+    );
+    expect(real).toEqual([
+      [
+        'ci.yml check',
+        {
+          run: 'bunx vitest run packages/engine/src/ty/download-real.test.ts',
+          if: "${{ runner.os == 'Linux' }}",
+          env: { CPG_TY_DOWNLOAD_TEST: '1' },
+        },
+      ],
+    ]);
+    const { steps } = ci.jobs.check;
+    expect(steps.indexOf(real[0][1])).toBeGreaterThan(
+      steps.findIndex(({ run }) => run === 'bun run check'),
+    );
+    for (const file of ['package.json', 'turbo.json'])
+      expect(readFileSync(join(REPO, file), 'utf8')).not.toContain('CPG_TY_DOWNLOAD_TEST');
+  });
+
   it('the tests see CPG_TY and CI through turbo', () => {
     const text = readFileSync(join(REPO, 'turbo.json'), 'utf8');
     const task = text.slice(text.indexOf('"//#test:coverage"'));
