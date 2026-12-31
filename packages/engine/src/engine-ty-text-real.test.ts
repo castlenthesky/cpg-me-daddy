@@ -656,6 +656,44 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           ],
         ],
         [
+          'where annotations are read late',
+          [
+            'from __future__ import annotations',
+            'from typing import Generic',
+            'from gone import Item',
+            'class Box(Generic[Item]):',
+            '    def item(self) -> Item: ...',
+            'def f(b: Box[Value]):',
+            '    [b][0].item().go()  #= go: Value#go',
+          ],
+        ],
+        [
+          'where annotations are read late, under another name',
+          [
+            'from __future__ import annotations',
+            'from typing import Generic',
+            'from gone import A as T',
+            'class Box(Generic[T]):',
+            '    def item(self) -> T: ...',
+            'def f(b: Box[Value]):',
+            '    [b][0].item().go()  #= go: Value#go',
+          ],
+        ],
+        [
+          'where annotations are read late, two of one import',
+          [
+            'from __future__ import annotations',
+            'from typing import Generic',
+            'from gone import T, U',
+            'class Pair(Generic[T, U]):',
+            '    def one(self) -> T: ...',
+            '    def two(self) -> U: ...',
+            'def f(p: Pair[Value, Other]):',
+            '    [p][0].one().go()  #= go: Value#go',
+            '    [p][0].two().go()  #= go: Other#go',
+          ],
+        ],
+        [
           'under another name, two of them, on a line with more',
           [
             'from typing import Generic',
@@ -670,6 +708,29 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         ],
       ])('%s', async (_, rows) => {
         expect(await unmetOf(inM(rows))).toEqual([]);
+      });
+      it.each<Case>([
+        ['', []],
+        [' that is read late', ['from __future__ import annotations']],
+      ])('imported from a file of the workspace that takes it too%s', async (_, late) => {
+        const takes = [
+          'class Box(Generic[T]):',
+          '    def item(self) -> T: ...',
+          'def f(b: Box[Value]):',
+          '    [b][0].item().go()  #= go: Value#go',
+        ];
+        const project = {
+          'lib.py': LIB,
+          'own.py': [
+            ...late,
+            'from typing import Generic',
+            'from lib import Value',
+            'from gone import T',
+            ...takes,
+          ],
+          'm.py': [...late, 'from typing import Generic', HEAD, 'from own import T', ...takes],
+        };
+        expect(await unmetOf(project)).toEqual([]);
       });
     });
 

@@ -435,6 +435,12 @@ describe('a parameter of Generic[..] that ty knows nothing of', () => {
       { 1: 'from gone import \u01c3, \\', 2: `    U${DEFINED}` },
     ],
     [
+      'under another name, on the next line',
+      ['from gone import Item as \\', '    T'],
+      importAt(1, 17, 'gone', 'Item', 'T'),
+      { 2: `    \u01c3${DEFINED}` },
+    ],
+    [
       'before a carriage return',
       ['from gone import T\r'],
       T,
@@ -447,6 +453,12 @@ describe('a parameter of Generic[..] that ty knows nothing of', () => {
     });
     expect(first).toEqual(lines);
     expect(second).toEqual(lines.map((line, i) => changed[i] ?? line));
+  });
+
+  it('an import that is not where it is said to be stays as it is', () => {
+    const lines = ['from typing import Generic', 'from gone import A', 'class A(Generic[T]): pass'];
+    const { second } = shownOf(lines, fileOf([T]), { isUnknown: () => true });
+    expect(second).toEqual(lines);
   });
 
   it('one that ty knows stays as it is', () => {
