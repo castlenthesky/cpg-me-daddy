@@ -768,6 +768,52 @@ describe('the second look, at classes with a base ty does not know', () => {
     await link.close();
   });
 
+  // Decision 772: ty works out again what it knew each time it is given another file.
+  it.each([
+    ['ty', 0],
+    ['the second look', 1],
+  ])(
+    '%s has every file, also one with nothing to ask of, before its first question',
+    async (_, n) => {
+      const REST = wsPath('b/rest.py');
+      const atQuestion: string[][] = [];
+      const made: { fake?: ReturnType<typeof fakeLsp> } = {};
+      const base = server('Unknown', second);
+      const { fake, link } = linkOf(
+        {
+          files: new Map([
+            [USE, fileWith([baseSite], [A])],
+            [MORE, fileWith([], [{ ...A, bases: [] }])],
+            [REST, fileWith([], [])],
+          ]),
+          readText: async () => OPEN,
+          search: { extraPaths: [], misread: new Map() },
+        },
+        (method, params, at) => {
+          if (method.startsWith('textDocument/') && at === n) {
+            const given: string[] = [];
+            for (const sent of made.fake?.notifications ?? []) {
+              if (sent.server !== n || sent.method !== 'textDocument/didOpen') continue;
+              if (isRecord(sent.params) && isRecord(sent.params['textDocument']))
+                given.push(String(sent.params['textDocument']['uri']));
+            }
+            atQuestion.push(given.toSorted());
+          }
+          return base(method, params, at);
+        },
+      );
+      made.fake = fake;
+      await link.open({ rootPath: '/ws', definitions });
+      await link.resolve(USE, [go]);
+      await link.close();
+      expect(atQuestion[0]).toEqual([
+        'file:///ws/b/more.py',
+        'file:///ws/b/rest.py',
+        'file:///ws/b/use.py',
+      ]);
+    },
+  );
+
   it('only what ty names nothing for is taken from it: ty’s own answer stands', async () => {
     const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
     const { link } = await looked(
@@ -1138,9 +1184,9 @@ describe('code that ty misjudges is shown to it another way', () => {
     await link.close();
   });
 
-  it('nothing to show another way: no file is given, and no other server starts', async () => {
+  it('nothing to show another way: ty is given the file once, as written, and no other server starts', async () => {
     const { fake, link } = await shownOf(['x = 1']);
-    expect(textsOf(fake, 0)).toEqual([]);
+    expect(textsOf(fake, 0)).toEqual(['x = 1']);
     expect(fake.servers).toHaveLength(1);
     await link.close();
   });
