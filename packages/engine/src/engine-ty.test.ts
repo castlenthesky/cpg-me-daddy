@@ -1,0 +1,173 @@
+// Loop 15 decisions 676 and 677 (sprint 15A): `resolve.python.checker: fill` in an index pass. When ty is
+// looked for, what else then runs, what the user is told and what resolution-health says. The link is a
+// fake built through EngineDeps.createTy; the real server is engine-ty-real.test.ts's. Expected values come
+// from those decisions, never from running cpg.
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { unresolved, type Resolver } from '@cpg/resolve';
+import { createMemoryStore } from '@cpg/sink';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { CheckerLocation, TyLinkOptions } from './checker';
+import { createEngine, type EngineDeps } from './engine';
+import type { IndexConfig, StoreTarget } from './port';
+
+const TARGET: StoreTarget = { host: 'localhost', port: 6382, graph: 'cpg' };
+const never = new AbortController().signal;
+const FOUND: CheckerLocation = { kind: 'found', command: '/opt/ty' };
+const SOURCE = 'def f(x):\n    x.go()\n';
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+/** A link that answers nothing, `kinds` and all as TyResolver's. */
+const silentLink = (id: string): Resolver => ({
+  id,
+  precision: 'checker',
+  capabilities: {
+    extensions: ['.py', '.pyi'],
+    kinds: ['call'],
+    host: 'headless',
+    maxConcurrentFiles: 1,
+  },
+  open: async () => {},
+  fileChanged: async () => {},
+  resolve: async (filePath, refs) => ({
+    resolutions: refs.map((ref) => unresolved(ref, id, 'no-definition')),
+    diagnostics: {
+      resolverId: id,
+      filePath,
+      siteCount: refs.length,
+      backend: 'ready',
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    },
+  }),
+  status: () => ({ resolverId: id, state: 'ready', restarts: 0 }),
+  close: async () => {},
+});
+
+async function index(
+  python: NonNullable<NonNullable<IndexConfig['resolve']>['python']>,
+  ty: CheckerLocation = FOUND,
+  name = 'm.py',
+  source = SOURCE,
+) {
+  const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+  roots.push(root);
+  await writeFile(join(root, name), source);
+  const seen = { lookedForTy: 0, lookedForOther: 0, made: [] as TyLinkOptions[] };
+  const deps: Partial<EngineDeps> = {
+    memoryStore: createMemoryStore(),
+    locateTy: () => {
+      seen.lookedForTy += 1;
+      return ty;
+    },
+    createTy: (options) => {
+      seen.made.push(options);
+      return silentLink('ty');
+    },
+    locateChecker: () => {
+      seen.lookedForOther += 1;
+      return { kind: 'found', command: '/opt/bp' };
+    },
+    createChecker: () => silentLink('basedpyright'),
+  };
+  const engine = createEngine(
+    { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+    deps,
+  );
+  const session = await engine.connect(TARGET, { readOnly: false });
+  const config = {
+    root,
+    resolve: { checker: { perFileMs: 1234, perSiteMs: 56 }, python },
+  };
+  const report = await engine.index({ config, session, resumeFrom: null }, () => {}, never);
+  const verified = await engine.verify(
+    await engine.connect(TARGET, { readOnly: true }),
+    { root },
+    null,
+  );
+  const health = verified.checks.find(({ id }) => id === 'resolution-health');
+  return { ...seen, warnings: report.warnings, health, root };
+}
+
+describe('resolve.python.checker', () => {
+  it.each([[undefined], ['off' as const]])(
+    '%s: ty is not looked for, basedpyright is as before',
+    async (checker) => {
+      const run = await index({
+        basedpyright: 'fill',
+        ...(checker === undefined ? {} : { checker }),
+      });
+      expect([run.lookedForTy, run.lookedForOther, run.made.length]).toEqual([0, 1, 0]);
+      expect(run.health?.detail).toMatch(/; checker basedpyright on$/);
+    },
+  );
+
+  it("fill: ty alone, built with the found command and the checkers' budget; health names it", async () => {
+    const run = await index({ checker: 'fill', basedpyright: 'off' });
+    expect([run.lookedForTy, run.lookedForOther, run.made.length]).toEqual([1, 0, 1]);
+    expect(run.made[0]).toMatchObject({
+      command: '/opt/ty',
+      budget: { perSiteMs: 56, perFileMs: 1234, warmupMs: 4000 },
+      outsideExternal: true,
+    });
+    expect(run.warnings).toEqual([]);
+    expect(run.health?.detail).toMatch(/; checker ty on$/);
+  });
+
+  it.each([['fill' as const], ['auto' as const]])(
+    'fill beside a basedpyright the user set to %s: one warning says ty runs, and basedpyright is not looked for',
+    async (basedpyright) => {
+      const run = await index({ checker: 'fill', basedpyright });
+      expect([run.lookedForTy, run.lookedForOther]).toEqual([1, 0]);
+      expect(run.warnings).toHaveLength(1);
+      expect(run.warnings[0]).toContain('ty runs');
+      expect(run.warnings[0]).toContain('basedpyright does not');
+    },
+  );
+
+  it('fill, ty not found: one warning with the reason and how to install it; python-path goes on', async () => {
+    const run = await index(
+      { checker: 'fill', basedpyright: 'off' },
+      { kind: 'unavailable', reason: 'no ty on PATH' },
+    );
+    expect(run.made).toHaveLength(0);
+    expect(run.warnings).toHaveLength(1);
+    for (const part of ['no ty on PATH', 'uv tool install ty==1.5.0', 'CPG_TY', 'python-path'])
+      expect(run.warnings[0]).toContain(part);
+    expect(run.health?.detail).toMatch(/; checker ty unavailable: no ty on PATH$/);
+  });
+
+  it('fill with no Python file: ty is not looked for and nobody is told', async () => {
+    const run = await index(
+      { checker: 'fill', basedpyright: 'off' },
+      FOUND,
+      'm.ts',
+      'export {};\n',
+    );
+    expect([run.lookedForTy, run.warnings]).toEqual([0, []]);
+  });
+
+  it('a host that does not say where ty is does not look: unavailable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+    roots.push(root);
+    await writeFile(join(root, 'm.py'), SOURCE);
+    const engine = createEngine(
+      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+      { memoryStore: createMemoryStore() },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const config = {
+      root,
+      resolve: { python: { checker: 'fill' as const, basedpyright: 'off' as const } },
+    };
+    const { warnings } = await engine.index({ config, session, resumeFrom: null }, () => {}, never);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('this host does not look for ty');
+  });
+});

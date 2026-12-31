@@ -30,6 +30,7 @@ import {
   nodeProcessHost,
   type CheckerLinkOptions,
   type CheckerLocation,
+  type TyLinkOptions,
   type WarmResolver,
 } from './checker';
 import {
@@ -173,6 +174,14 @@ export interface EngineDeps {
    * on `[command, '--stdio']`).
    */
   readonly createChecker?: (options: CheckerLinkOptions) => Resolver;
+  /**
+   * Loop 15 decision 677: where ty is, asked once per index pass while resolve.python.checker is fill
+   * and the pass extracted a Python file. A host passes `locateTy` over its environment. Default:
+   * unavailable, `this host does not look for ty`.
+   */
+  readonly locateTy?: () => CheckerLocation;
+  /** Builds the ty link for one index pass. Default: `createTy` (TyResolver on `[command, 'server']`). */
+  readonly createTy?: (options: TyLinkOptions) => Resolver;
   /**
    * U9.1.3 (controller decision 542): where the TypeScript checker's `typescript` is for the
    * workspace at `root`, asked once per index pass while resolve.typescript.checker is fill. The

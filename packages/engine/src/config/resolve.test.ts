@@ -115,7 +115,12 @@ describe('resolveConfig: built-in defaults', () => {
         perSiteMs: builtIn(250),
         checker: { perFileMs: builtIn(600000), perSiteMs: builtIn(30000) },
         // Owner decision 2026-12-22: basedpyright fills by default (sprint 91a's default was off).
-        python: { sourceRoots: builtIn('auto'), basedpyright: builtIn('fill') },
+        python: {
+          sourceRoots: builtIn('auto'),
+          basedpyright: builtIn('fill'),
+          // Loop 15 decision 676: ty is off unless a layer turns it on.
+          checker: builtIn('off'),
+        },
         // U9.1.3 (controller decision 542): the TypeScript checker is off unless a layer turns it on.
         typescript: { checker: builtIn('off') },
       },
@@ -280,6 +285,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'resolve.checker.perSiteMs': 22,
       'resolve.python.sourceRoots': ['a/src', 'b'],
       'resolve.python.basedpyright': 'auto',
+      'resolve.python.checker': 'fill',
       'resolve.typescript.checker': 'fill',
       // BMO-160 1a R1: 'auto' from a layer (a specifier's check is the python.requiresPython block's).
       'python.requiresPython': 'auto',
@@ -351,7 +357,11 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
         perFileMs: f(12),
         perSiteMs: f(13),
         checker: { perFileMs: f(21), perSiteMs: f(22) },
-        python: { sourceRoots: f(['a/src', 'b']), basedpyright: f('auto') },
+        python: {
+          sourceRoots: f(['a/src', 'b']),
+          basedpyright: f('auto'),
+          checker: f('fill'),
+        },
         typescript: { checker: f('fill') },
       },
       python: { requiresPython: f('auto') },
@@ -579,6 +589,10 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.basedpyright', true],
     ['resolve.python.basedpyright', ''],
     ['resolve.python.basedpyright', null],
+    // Loop 15 decision 676: off or fill, nothing else (no auto).
+    ['resolve.python.checker', 'auto'],
+    ['resolve.python.checker', 'on'],
+    ['resolve.python.checker', true],
     // U9.1.3 (decision 542): off or fill, nothing else (no auto).
     ['resolve.typescript.checker', 'auto'],
     ['resolve.typescript.checker', 'on'],
@@ -706,6 +720,8 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['resolve.python.basedpyright', 'auto'],
     // BMO-161 (decision 323): fill, a value of the same switch.
     ['resolve.python.basedpyright', 'fill'],
+    ['resolve.python.checker', 'off'],
+    ['resolve.python.checker', 'fill'],
     ['resolve.typescript.checker', 'off'],
     ['resolve.typescript.checker', 'fill'],
     ['analyze.rules.hub.top', 0],
@@ -869,6 +885,28 @@ describe('resolveConfig is pure', () => {
 });
 
 describe('toCpgConfigInput', () => {
+  // Loop 15 decision 676: while ty fills, it is the only Python checker. basedpyright's own default
+  // is no wish of the user's; a value the user set is, and the engine then says which one runs.
+  it.each([
+    ['fill', undefined, 'off'],
+    ['fill', 'fill', 'fill'],
+    ['fill', 'auto', 'auto'],
+    ['fill', 'off', 'off'],
+    ['off', undefined, 'fill'],
+  ])(
+    'python.checker %s with basedpyright set to %s hands the engine %s',
+    (checker, set, handed) => {
+      const r = resolveConfig([
+        CWD,
+        at('file', 'F', {
+          'resolve.python.checker': checker,
+          ...(set === undefined ? {} : { 'resolve.python.basedpyright': set }),
+        }),
+      ]);
+      expect(toCpgConfigInput(r).resolve?.python).toMatchObject({ checker, basedpyright: handed });
+    },
+  );
+
   // Review r2-6: a list of source roots (decision 131) is carried as given, in its order.
   it('keeps a source-roots list, in its order', () => {
     const r = resolveConfig([
@@ -905,7 +943,7 @@ describe('toCpgConfigInput', () => {
         perFileMs: 900,
         perSiteMs: 250,
         checker: { perFileMs: 600000, perSiteMs: 30000 },
-        python: { sourceRoots: 'auto', basedpyright: 'fill' },
+        python: { sourceRoots: 'auto', basedpyright: 'fill', checker: 'off' },
         typescript: { checker: 'off' },
       },
       python: { requiresPython: 'auto' },

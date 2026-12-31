@@ -33,6 +33,11 @@ const SHARD_RUN =
   'bun run check:gates --shard ${{ matrix.shard }}/8 --ledger gates-ledger/${{ matrix.shard }}.json';
 const VERIFY_RUN = 'node tools/prove-gates.mjs --verify-ledgers gates-ledger';
 const runs = (job) => job.steps.map((step) => step.run).filter(Boolean);
+/** Loop 15 decision 677: the steps that install ty for the vitest suites; their version is held below. */
+const TY_RUNS = [
+  expect.stringMatching(/^uv tool install ty==/),
+  'echo "CPG_TY=$(uv tool dir --bin)/ty" >> "$GITHUB_ENV"',
+];
 
 // BMO-171 (controller decisions 333c and 333b): mutation.yml's `alert` job. Its one step runs here as
 // the runner runs it (`shell: bash`), against a stand-in `gh` that records each call (its arguments,
@@ -371,6 +376,7 @@ describe('mutation.yml', () => {
     // import is TS2307 and Stryker stops before the first mutant (every run until 2026-12-07).
     expect(runs(stryker)).toEqual([
       'bun install --frozen-lockfile',
+      ...TY_RUNS,
       'bun run build:native',
       'bun run typecheck',
       'bun run test:mutation',
@@ -385,9 +391,9 @@ describe('mutation.yml', () => {
     );
     expect(others).toEqual([]);
     const job = mutation.jobs[id];
-    // Nothing before it but the install, so a red Stryker run (stop-list 78) cannot skip it.
+    // Nothing before it but the installs, so a red Stryker run (stop-list 78) cannot skip it.
     expect(job.needs).toBeUndefined();
-    expect(runs(job)).toEqual(['bun install --frozen-lockfile', SHARD_RUN]);
+    expect(runs(job)).toEqual(['bun install --frozen-lockfile', ...TY_RUNS, SHARD_RUN]);
     const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
     expect(checkout?.with).toMatchObject({ 'fetch-depth': 0 });
     // BMO-166: 8 shards and the ledger proof, with no selection env (every case, slow ones too); the
@@ -550,5 +556,46 @@ describe('resolver-harness.yml (U6c.3c, controller decision 151e)', () => {
     expect(upload).toBeGreaterThan(at((step) => step.run === 'bun run harness:resolve'));
     expect(job.steps[upload].if).toBe('${{ !cancelled() }}');
     expect(job.steps[upload].with).toMatchObject({ path: 'test/harness/resolver/out/' });
+  });
+});
+
+describe('ty in CI (loop 15 decision 677, sprint 15A)', () => {
+  const version = /TY_VERSION = '([^']+)'/.exec(
+    readFileSync(join(REPO, 'packages/resolve/src/ty.ts'), 'utf8'),
+  )?.[1];
+  const INSTALL = `uv tool install ty==${version}`;
+  const EXPORT = 'echo "CPG_TY=$(uv tool dir --bin)/ty" >> "$GITHUB_ENV"';
+  /** The commands that run the vitest suites. */
+  const TESTS = ['bun run check', 'bun run test:mutation', SHARD_RUN];
+  const jobs = Object.entries({ ci, mutation }).flatMap(([file, { jobs: all }]) =>
+    Object.entries(all).map(([id, job]) => [`${file}.yml ${id}`, job]),
+  );
+  const testing = jobs.filter(([, job]) => runs(job).some((run) => TESTS.includes(run)));
+
+  it('every job that runs the suites installs the tested version first and says where it is', () => {
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(testing.map(([name]) => name)).toEqual([
+      'ci.yml check',
+      'ci.yml gates',
+      'mutation.yml mutation',
+      'mutation.yml gates',
+    ]);
+    for (const [name, job] of testing) {
+      const at = (pred) => job.steps.findIndex(pred);
+      const order = [
+        at((step) => step.uses?.startsWith('astral-sh/setup-uv@')),
+        at((step) => step.run === INSTALL),
+        at((step) => step.run === EXPORT),
+        at((step) => TESTS.includes(step.run)),
+      ];
+      expect([name, order.includes(-1)]).toEqual([name, false]);
+      expect([name, order]).toEqual([name, order.toSorted((a, b) => a - b)]);
+    }
+  });
+
+  it('the tests see CPG_TY and CI through turbo', () => {
+    const text = readFileSync(join(REPO, 'turbo.json'), 'utf8');
+    const task = text.slice(text.indexOf('"//#test:coverage"'));
+    expect(/"env": (\[[^\]]*\])/.exec(task)?.[1]).toBe('["CPG_TY", "CI"]');
   });
 });

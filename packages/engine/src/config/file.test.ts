@@ -286,6 +286,13 @@ describe('parseConfigFile', () => {
     },
   );
 
+  // Loop 15 decision 676: the file key is resolve.python.checker.
+  it.each([['off'], ['fill']])('resolve.python.checker %s maps to the same key', (value) => {
+    const doc = parseConfigFile(`version: 1\nresolve: { python: { checker: ${value} } }\n`, SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['resolve.python.checker']).toBe(value);
+  });
+
   it('resolve.python.basedpyright is fill when the file does not set it (owner decision 2026-12-22)', () => {
     const doc = parseConfigFile('version: 1\nresolve: { python: { source_roots: auto } }\n', SRC);
     const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
@@ -683,6 +690,11 @@ describe('parseConfigFile', () => {
     ],
     ['a zero per_file_ms', 'version: 1\nresolve: { per_file_ms: 0 }\n', 'resolve.per_file_ms'],
     // Sprint 91a (decision 301): off or auto only; BMO-161 (decision 323) adds fill.
+    [
+      'a Python checker switch that is neither off nor fill',
+      'version: 1\nresolve: { python: { checker: auto } }\n',
+      'resolve.python.checker',
+    ],
     [
       'a basedpyright switch that is neither off, auto nor fill',
       'version: 1\nresolve: { python: { basedpyright: on } }\n',
