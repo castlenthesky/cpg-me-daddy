@@ -219,19 +219,18 @@ Layout and rules: `docs/outline/03-architecture.md` §2. Root `AGENTS.md` applie
   gives nothing); a Python METHOD that is decorated (its `range` starts above its `name_range`) or named `__x__` gets
   an edge from its definer, as an inline one does; and an `ambiguous` CALLS edge's candidates are edges (the CALL
   still counts `ambiguous` once).
-- REAL (2026-12-22). `resolve.python.basedpyright` defaults to `off` since loop 15 decision 696 (it was `fill`), and is
-  looked for only while `resolve.python.checker` is `off`. An index pass looks for either checker only when it extracted a
-  `.py` or `.pyi` file, so a workspace with no Python neither starts one nor warns. `locateBasedpyright(env, isFile, bundled)` asks CPG_BASEDPYRIGHT, then PATH, then
-  `bundled`: `bundledBasedpyright()`, the `basedpyright` dependency of this package (`langserver.index.js`, run as
-  `[process.execPath, it, '--stdio']`). The CLI, cpg-mcp and the VS Code worker (only where `process.execPath` runs as
-  node) pass it. A checker is asked only in an index pass, never on a save, so its budget is its own:
+- REAL (2026-12-22). A checker is asked only in an index pass, never on a save, so its budget is its own:
   `resolve.checker.perFileMs` 600000 and `resolve.checker.perSiteMs` 30000 (cpg.config.yaml `resolve.checker.per_file_ms`,
-  `per_site_ms`); `resolve.perFileMs`/`perSiteMs` stay the shipped links' per-save budget. Filling, a checker answers
-  outside the workspace `external` (`CheckerLinkOptions.outsideExternal`; see packages/resolve). basedpyright finds the
-  project's environment itself (`./.venv` at the root, else the `python` on PATH). `tools/loner-oracle-python.mjs`
-  judges the function graph's Python loners by basedpyright's references.
+  `per_site_ms`); `resolve.perFileMs`/`perSiteMs` stay the shipped links' per-save budget. It answers outside the
+  workspace `external` (`CheckerLinkOptions.outsideExternal`; see packages/resolve).
+- REAL (loop 15 decisions 676, 696 and 753, sprint 15E): basedpyright is gone; ty replaced it. `config/file.ts` refuses
+  the key `resolve.python.basedpyright` by name, whatever its value, since an ignored `off` would run ty against its author.
+  basedpyright is an outside judge in tests only: `test/harness/resolver`, `tools/ladder-oracle.mjs`, and
+  `tools/loner-oracle-python.mjs`, which judges the function graph's Python loners by its references. They take it from
+  CPG_BASEDPYRIGHT, else PATH (`uv tool install basedpyright`). It is in no package.json, and
+  `tools/dependency-hygiene.test.mjs` keeps it so.
 - REAL (loop 15 decisions 676 to 678 and 696, sprints 15A and 15E): `resolve.python.checker` (`fill`, the default, or `off`)
-  runs ty through the fill adapter, in index passes only. The default is the configuration's (`CONFIG_DEFAULTS`): an engine
+  runs ty through the fill adapter, in index passes that extracted a `.py` or `.pyi` file only. The default is the configuration's (`CONFIG_DEFAULTS`): an engine
   that is given no `checker` value runs none. The three hosts pass `tyFinder` (below);
   `tools/ty-hosts.test.mjs` fails when one does not. `locateTy(env, isFile, bundled)` is the search without a
   download: CPG_TY, then PATH, then `bundled`. `engine-ty-real.test.ts` runs the real server: it needs CPG_TY, is skipped without it, and fails in CI.

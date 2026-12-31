@@ -46,7 +46,11 @@ const pythonImports = (files: readonly ExtractedFile[]): PythonImports =>
 const pythonFiles = (files: readonly ExtractedFile[]): PythonFiles =>
   new Map(files.flatMap((file) => (/\.pyi?$/.test(file.path) ? [[file.path, file] as const] : [])));
 
-/** `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). */
+/**
+ * `base` with ty filling what the others left, if it is there (loop 15 decisions 676 to 678). It is on by
+ * default (decision 696), so it is looked for only when the pass extracted a `.py` or `.pyi` file: a workspace
+ * with no Python neither starts it nor warns.
+ */
 async function withTy(
   deps: IndexDeps,
   ctx: IndexContext,
@@ -54,18 +58,14 @@ async function withTy(
   files: readonly ExtractedFile[],
 ): Promise<CreateLinks> {
   const { root, resolve } = ctx.req.config;
-  const other = resolve?.python?.basedpyright ?? 'off';
-  if (other !== 'off') {
-    ctx.warnings.push(
-      `resolve.python.checker is fill and resolve.python.basedpyright is ${other}: ty runs, basedpyright does not`,
-    );
-  }
+  if (resolve?.python?.checker !== 'fill') return base;
+  if (!files.some(({ path }) => /\.pyi?$/.test(path))) return base;
   const location = await deps.locateTy({
     signal: ctx.signal,
     download: ctx.req.download !== false,
   });
   if (location.kind === 'unavailable') {
-    deps.recordChecker('python', { state: 'unavailable', reason: location.reason, name: 'ty' });
+    deps.recordChecker('python', { state: 'unavailable', reason: location.reason });
     ctx.warnings.push(
       `ty unavailable: ${location.reason}; Python resolves with python-path. Install it with \`uv tool install ty==${TY_VERSION}\`, or set CPG_TY to its path`,
     );
@@ -74,7 +74,7 @@ async function withTy(
   const { command, how, note } = location;
   if (note !== undefined) ctx.warnings.push(note);
   const at = how === undefined ? {} : { at: `${command} (${how})` };
-  deps.recordChecker('python', { state: 'on', withoutChecker: [], name: 'ty', ...at });
+  deps.recordChecker('python', { state: 'on', withoutChecker: [], ...at });
   return (options) => {
     const { extraPaths, misread } = tySearch(root, options, pythonImports(files));
     const link = deps.createTy({
@@ -88,45 +88,6 @@ async function withTy(
     });
     return [...base(options), fillAdapter(link)];
   };
-}
-
-/**
- * `base` with basedpyright, first (`auto`) or filling what the others left (`fill`), if it is there.
- * A checker is on by default (ty since loop 15 decision 696), so one is looked for only when the pass
- * extracted a `.py` or `.pyi` file: a workspace with no Python neither starts it nor warns.
- */
-async function withPythonChecker(
-  deps: IndexDeps,
-  ctx: IndexContext,
-  base: CreateLinks,
-  extractedFiles: readonly ExtractedFile[],
-): Promise<CreateLinks> {
-  const { resolve } = ctx.req.config;
-  const checkerSwitch = resolve?.python?.basedpyright;
-  const isTy = resolve?.python?.checker === 'fill';
-  if (!isTy && checkerSwitch !== 'auto' && checkerSwitch !== 'fill') return base;
-  if (!extractedFiles.some((file) => /\.pyi?$/.test(file.path))) return base;
-  if (isTy) return withTy(deps, ctx, base, extractedFiles);
-  const location = deps.locateChecker();
-  if (location.kind === 'unavailable') {
-    deps.recordChecker('python', { state: 'unavailable', reason: location.reason });
-    ctx.warnings.push(
-      `basedpyright unavailable: ${location.reason}; Python resolves with python-path`,
-    );
-    return base;
-  }
-  deps.recordChecker('python', { state: 'on', withoutChecker: [] });
-  const budget = budgetOf(ctx);
-  const createChecker = (): Resolver =>
-    deps.createChecker({
-      command: location.command,
-      host: deps.processHost,
-      budget,
-      outsideExternal: checkerSwitch === 'fill',
-    });
-  return checkerSwitch === 'fill'
-    ? (options) => [...base(options), fillAdapter(createChecker())]
-    : (options) => [createChecker(), ...base(options)];
 }
 
 /** `base` with the run's TypeScript checker filling what the others left, if there is one. */
@@ -174,7 +135,7 @@ export async function resolveFiles(
     deps,
     ctx,
     ts,
-    await withPythonChecker(deps, ctx, deps.createLinks, extractedFiles),
+    await withTy(deps, ctx, deps.createLinks, extractedFiles),
   );
   const pass = await runResolvePass(extractedFiles, {
     rootPath: config.root,

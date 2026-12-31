@@ -3,7 +3,7 @@
 //
 // /usr/bin/time -l gives the measured process's own peak RSS, user+sys CPU, page faults,
 // instructions retired and cycles. The `ps` sampler adds what time cannot see: the peak of the
-// summed RSS of every descendant (a uv probe, a basedpyright child) and the tree's CPU time.
+// summed RSS of every descendant (a uv probe, a ty child) and the tree's CPU time.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';

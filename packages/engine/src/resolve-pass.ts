@@ -3,7 +3,7 @@
 // their ref sites one file at a time, and applyFile turns each file's answers into edges that the
 // file's own replace-file carries (C-RESOLVE guarantees: resolution is a THIRD pass after every file
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
-// default_chains v1_python_cli: chain(python-path > null) until basedpyright lands (U8).
+// default_chains v1_python_cli: chain(python-path > null), and the checkers after them (index-run/resolve.ts).
 
 import type { FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } from '@cpg/model';

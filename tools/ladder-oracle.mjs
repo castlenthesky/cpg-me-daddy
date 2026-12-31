@@ -14,7 +14,8 @@
 //
 // Exit 1 on any DISAGREE or missing. Exit 2, before anything is built, when nothing can be asked: an
 // unknown or unreadable rung, a missing or unreadable workspace of a rung with sites, no rung, or no
-// CALL or IMPORT question in the rungs asked (decision 346, sprint 9T). Out of band by design
+// CALL or IMPORT question in the rungs asked (decision 346, sprint 9T); and when a server cannot be started,
+// as where there is no basedpyright. Out of band by design
 // (C-RESOLVE harness, U6c.3): it spawns two language servers, so `bun run check` does not run it.
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,6 +23,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { serverCommand } from './loner-oracle-python.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LADDER = join(ROOT, 'fixtures/ladder');
@@ -34,11 +36,11 @@ const READY_BUDGET_MS = 4000;
 const SERVERS = {
   py: {
     languageId: 'python',
-    command: process.execPath,
-    args: [
-      join(dirname(require.resolve('basedpyright/package.json')), 'langserver.index.js'),
-      '--stdio',
-    ],
+    // Read when a Python site is asked: a judge from outside (loop 15 decision 729), which may not be there.
+    get command() {
+      return serverCommand();
+    },
+    args: ['--stdio'],
     initializationOptions: {},
   },
   ts: {
@@ -277,7 +279,10 @@ for (const rung of rungs) {
       (f) => mine.some((s) => s.file === f) || f.endsWith(kind === 'py' ? '.py' : '.ts'),
     );
     const lines = (f) => readFileSync(join(root, f), 'utf8').split('\n');
-    const server = await openServer(kind, root, files);
+    const server = await openServer(kind, root, files).catch((error) => {
+      console.error(`ladder-oracle: ${errorCode(error)}`);
+      process.exit(2);
+    });
     for (const site of mine) {
       for (const pos of questionsFor(site, lines(site.file))) {
         const isImportBinding = (a) =>

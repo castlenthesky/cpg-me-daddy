@@ -13,8 +13,6 @@ import { join } from 'node:path';
 import {
   createEngine,
   isFileSync,
-  bundledBasedpyright,
-  locateBasedpyright,
   locateTypescript,
   locateCpython,
   nodeProcessHost,
@@ -73,11 +71,10 @@ process.once('SIGINT', () => controller.abort());
 void run(process.argv.slice(2), io, {
   manifest,
   trackedIgnored: askGit,
-  // Decision 301: the CLI is the host that reads the environment to find basedpyright (decision 141).
-  // PV1a (decision 348d Q1): and to find each CPython release.
+  // Decision 301: the CLI is the host that reads the environment to find ty, and each CPython release (PV1a,
+  // decision 348d Q1).
   createEngine: (config) =>
     createEngine(config, {
-      locateChecker: () => locateBasedpyright(process.env, isFileSync, bundledBasedpyright()),
       locateTy: findTy,
       // U9.1.3 (decision 542): and to find typescript for the workspace being indexed.
       locateTypescript: (root) => locateTypescript(process.env, root, isFileSync),

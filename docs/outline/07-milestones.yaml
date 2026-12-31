@@ -756,9 +756,9 @@ milestones:
   # ═══════════════════════════════════════════════════════════════════════════════════════════════
   - id: U8
     name: Headless Python resolver
-    goal: "basedpyright-langserver as a subprocess over stdio resolves receiver-typed calls under plain node; EVAL_TYPE is admitted; precision stays at zero disagreements; recall is reported against the ceiling; the resolver has a latency gate."
+    goal: "a Python checker as a subprocess over stdio (ty; basedpyright until loop 15 decisions 676 and 696) resolves receiver-typed calls under plain node; EVAL_TYPE is admitted; precision stays at zero disagreements; recall is reported against the ceiling; the resolver has a latency gate."
     why_here: "Receiver type inference is 59.3% of achievable call edges (M-RESOLVE-receiver-gap); the driver is ~313 lines (M-RESOLVE-headless-cost); it is the funded step DQ-09 named."
-    delivers: ["BasedpyrightResolver (LSP over stdio via ProcessHost, the nine host-independent behaviors)", "EVAL_TYPE admission", "per-save ref-site budget gate", "optional VS Code accelerator link", "purity proof re-run"]
+    delivers: ["the checker link (LSP over stdio via ProcessHost, the nine host-independent behaviors): BasedpyrightResolver, since loop 15 TyResolver", "EVAL_TYPE admission", "per-save ref-site budget gate", "optional VS Code accelerator link", "purity proof re-run"]
     gate:
       machine:
         - "runtime purity proof: zero vscode modules with the LSP resolver in the chain"
@@ -787,7 +787,7 @@ milestones:
             acceptance:
               - "receiver-type resolutions become EVAL_TYPE (CALL -> SYMBOL {relation: receiver-type}) only when the admission gate passes; the schema's reserved_edges entry moves to edges (version bump per F-3); a receiver resolution whose definition is cross-file is DISCARDED for RECEIVER and answered via EVAL_TYPE (C-RESOLVE rule 18)"
             decisions: [DQ-09]
-          - { id: U8.1.3, title: "resolve.python.checker: fill (ty)", epic: E-RESOLVE, acceptance: ["ty last in index passes through the fill adapter; the graph of an unset key is unchanged; a missing, wrong, crashing or hung ty never fails an index and is never silent; measured on agent-framework (M-RESOLVE-ty)"], status: "built (loop 15 decisions 676 to 700); default off pending the A/B" }
+          - { id: U8.1.3, title: "resolve.python.checker: fill (ty)", epic: E-RESOLVE, acceptance: ["ty last in index passes through the fill adapter; the graph of an unset key is unchanged; a missing, wrong, crashing or hung ty never fails an index and is never silent; measured on agent-framework (M-RESOLVE-ty)"], status: "built (loop 15 decisions 676 to 700); the default since decision 696 (sprint 15E), and the only Python checker: BasedpyrightResolver of U8.1.1 is removed" }
       - id: U8.2
         name: Gates, accelerator, harness growth
         stories:
@@ -798,7 +798,7 @@ milestones:
           - id: U8.2.2
             title: Optional VS Code accelerator link
             epic: E-HOST
-            acceptance: ["apps/vscode may register a ~40-line VsCodeDefinitionResolver behind the same seam as the FIRST link in chain(vscode > basedpyright > python-path > null); the chain refuses to construct without parity; goldens are unchanged (resolvedBy/confidence excluded); the host writes no second population under CALLS"]
+            acceptance: ["apps/vscode may register a ~40-line VsCodeDefinitionResolver behind the same seam as the FIRST link in chain(vscode > python-path > ty > null); the chain refuses to construct without parity; goldens are unchanged (resolvedBy/confidence excluded); the host writes no second population under CALLS"]
             decisions: [DQ-09]
             lessons: [L-01]
 

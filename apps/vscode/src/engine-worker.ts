@@ -7,31 +7,20 @@
 import { tmpdir } from 'node:os';
 import { parentPort } from 'node:worker_threads';
 import {
-  bundledBasedpyright,
   createEngine,
   isFileSync,
-  locateBasedpyright,
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
   tyFinder,
 } from '@cpg/engine';
 
-/**
- * basedpyright, where the configuration asks for it (loop 15 decision 696), is the one on PATH or the
- * one installed with cpg, which this process's own binary runs; under Electron that binary is node only
- * with ELECTRON_RUN_AS_NODE=1, so the installed one is offered only then.
- */
-const runsAsNode =
-  process.versions['electron'] === undefined || process.env['ELECTRON_RUN_AS_NODE'] === '1';
 import { serveEngine } from './engine-server';
 
 if (parentPort !== null)
   serveEngine(parentPort, (config, watchBackend, ty) =>
     createEngine(config, {
       watchBackend,
-      locateChecker: () =>
-        locateBasedpyright(process.env, isFileSync, runsAsNode ? bundledBasedpyright() : undefined),
       // Downloads the pinned ty once for the extension host's life, not this worker's (sprint 15D).
       locateTy: tyFinder({ env: process.env, ...ty }),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.

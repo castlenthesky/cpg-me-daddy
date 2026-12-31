@@ -9,10 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format } from 'node:util';
 import type {
-  bundledBasedpyright,
   createEngine,
   isFileSync,
-  locateBasedpyright,
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
@@ -116,8 +114,6 @@ function serve(workspace: string, configFile: string | undefined, version: strin
   const engine: {
     createEngine: typeof createEngine;
     isFileSync: typeof isFileSync;
-    locateBasedpyright: typeof locateBasedpyright;
-    bundledBasedpyright: typeof bundledBasedpyright;
     locateCpython: typeof locateCpython;
     nodeProcessHost: typeof nodeProcessHost;
     trackedIgnored: typeof trackedIgnored;
@@ -137,9 +133,6 @@ function serve(workspace: string, configFile: string | undefined, version: strin
     // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
     createEngine: (config) =>
       engine.createEngine(config, {
-        // Asked only where the configuration turns ty off and basedpyright on (loop 15 decision 696).
-        locateChecker: () =>
-          engine.locateBasedpyright(process.env, engine.isFileSync, engine.bundledBasedpyright()),
         locateTy: findTy,
         locatePython: engine.locateCpython(
           process.env,
