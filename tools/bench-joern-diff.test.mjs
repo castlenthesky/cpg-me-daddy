@@ -4,7 +4,7 @@
 // the test chooses; an interpreter of Python adds about 10 MB each.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -258,6 +258,32 @@ describe('the memory figure, from a run to the page', () => {
     );
   });
 
+  it('report.mjs says where figures that were measured apart come from, with their range', () => {
+    const copy = join(dir, 'measured/2027-01-02');
+    cpSync(runDir, copy, { recursive: true });
+    const doc = runJson(join(copy, 'new'));
+    const rounds = [
+      [30, 330],
+      [10, 110],
+      [20, 220],
+    ].map(([wallS, peakMB], i) => ({
+      round: `cpg-r${i + 1}`,
+      at: '2027-01-03T10:00:00.000Z',
+      wallS,
+      peakMB,
+    }));
+    doc.cpg.measured = { apart: 'measured apart from the graded run', cpgCommit: 'c1', rounds };
+    write(join(copy, 'new/run.json'), doc);
+    const docs = join(dir, 'evals-measured');
+    write(join(docs, 'LEARNINGS.md'), '');
+    must('node', [join(BENCH, 'report.mjs'), copy, docs]);
+    const page = (name) => readFileSync(join(docs, name, '2027-01-02/README.md'), 'utf8');
+    expect(page('new')).toContain(
+      'cpg analyze: the median of 3 rounds of 2027-01-03, measured apart from the graded run (cpg `c1`). Wall 10.0 to 30.0 s, all processes 110 to 330 MB.',
+    );
+    expect(page('reused')).not.toContain('measured apart');
+  });
+
   it('dashboard-data.py gives the page the tree, and every row says which figure it has', () => {
     const out = join(dir, 'dash');
     // As the runs before this sprint left them: no word on what the figure counts.
@@ -341,5 +367,204 @@ describe('compare.mjs: a call through a non-null assertion', () => {
 
   it('another member is not, and the row that is left names the member', () => {
     expect(compared([['n', 'x.m!']])).toEqual({ matched: 0, left: ['n', 'm'] });
+  });
+});
+
+// Controller point C2.7: a run that is graded already gets time and memory measured again, by script. The
+// figures are made up here; each median is worked out by hand.
+/** A run.json with the parts that apply-measure.mjs reads; `step` is one tool's time and memory. */
+const runOf = (name, { cpg = {}, parse = {}, export_ = {}, commit = 'p1', ...rest } = {}) => ({
+  name,
+  commit,
+  language: 'pythonsrc',
+  cpg: { commit: 'c1', dirty: false, node: 'v24', exit: 0, time: null, mem: null, ...cpg },
+  joern: {
+    version: 'joern 4',
+    xmx: '12g',
+    parse: { exit: 0, time: null, mem: null, ...parse },
+    export: { exit: 0, time: null, mem: null, ...export_ },
+  },
+  finishedAt: '2027-01-02T10:00:00.000Z',
+  ...rest,
+});
+const measuredStep = (wallS, cpuS, maxRssMB, peakMB) => ({
+  exit: 0,
+  time: { wallS, cpuS, maxRssMB, exit: 0, cpuPercent: '100%' },
+  mem: {
+    peakMB,
+    atPeak: [{ command: `node ${peakMB}`, mb: peakMB }],
+    samples: 5,
+    countedByRss: [],
+  },
+});
+const NOT_RUN = { exit: -1 };
+const FIRST = { wallS: 9, cpuS: 99, maxRssMB: 900, exit: 0, cpuPercent: '1%' };
+const ROW = 'why\t--ignore x';
+const corpusOf = (names, row = ROW) =>
+  names.map((n) => `${n}\t${n}\t.\tpythonsrc\t${row}\n`).join('');
+
+const apply = ({ measure, target }) =>
+  run('node', [join(BENCH, 'apply-measure.mjs'), measure, target]);
+const both = (target) =>
+  ['a', 'b'].map((name) => readFileSync(join(target, name, 'run.json'), 'utf8'));
+const figuresOf = ({ time, mem }) => [time.wallS, time.cpuS, time.maxRssMB, mem.peakMB];
+
+describe('apply-measure.mjs: time and memory measured apart, put into a run', () => {
+  /** A run of `a` and `b`, and three rounds of each tool; `b` has no new Joern figure. */
+  const planted = (change = {}) => {
+    const at = mkdtempSync(join(dir, 'apply-'));
+    const target = join(at, 'run');
+    const measure = join(at, 'measure');
+    for (const name of ['a', 'b'])
+      write(
+        join(target, name, 'run.json'),
+        runOf(name, { cpg: { time: FIRST }, parse: { time: FIRST }, export_: { time: FIRST } }),
+      );
+    write(join(target, 'corpus.tsv'), corpusOf(['a', 'b']));
+    const rounds = [
+      [1, 30, 3, 300, 330],
+      [2, 10, 1, 100, 110],
+      [3, 20, 2, 200, 220],
+    ];
+    for (const [round, ...figures] of rounds) {
+      for (const name of ['a', 'b'])
+        write(
+          join(measure, `cpg-r${round}`, name, 'run.json'),
+          runOf(name, {
+            cpg: measuredStep(...figures),
+            parse: NOT_RUN,
+            export_: NOT_RUN,
+            ...change.cpg,
+          }),
+        );
+      write(join(measure, `cpg-r${round}`, 'corpus.tsv'), corpusOf(['a', 'b'], change.row));
+      write(
+        join(measure, `joern-r${round}`, 'a', 'run.json'),
+        runOf('a', {
+          cpg: NOT_RUN,
+          parse: measuredStep(...figures.map((x) => x * 2)),
+          export_: measuredStep(...figures.map((x) => x * 3)),
+          ...change.joern,
+        }),
+      );
+      write(join(measure, `joern-r${round}`, 'corpus.tsv'), corpusOf(['a', 'b']));
+    }
+    return { target, measure };
+  };
+
+  it('puts the median of the rounds where the figures are read, for each step', () => {
+    const at = planted();
+    expect(apply(at)).toMatchObject({ status: 0, stderr: '' });
+    const { cpg, joern } = runJson(join(at.target, 'a'));
+    expect(figuresOf(cpg)).toEqual([20, 2, 200, 220]);
+    expect(figuresOf(joern.parse)).toEqual([40, 4, 400, 440]);
+    expect(figuresOf(joern.export)).toEqual([60, 6, 600, 660]);
+    // Who held it, of the round that has the median.
+    expect(cpg.mem.atPeak).toEqual([{ command: 'node 220', mb: 220 }]);
+  });
+
+  it("keeps the graded run's own figures under their own name, also when it is run twice", () => {
+    const at = planted();
+    apply(at);
+    const once = both(at.target);
+    expect(apply(at).status).toBe(0);
+    expect(both(at.target)).toEqual(once);
+    const { cpg, joern } = JSON.parse(once[0]);
+    expect([cpg.gradedRun, joern.parse.gradedRun, joern.export.gradedRun]).toEqual([
+      { time: FIRST, mem: null },
+      { time: FIRST, mem: null },
+      { time: FIRST, mem: null },
+    ]);
+  });
+
+  it('records each round, when it was, which cpg, and that it was apart from the graded run', () => {
+    const at = planted();
+    apply(at);
+    const { cpg } = runJson(join(at.target, 'a'));
+    expect(cpg.measured).toEqual({
+      apart: 'measured apart from the graded run',
+      from: at.measure,
+      cpgCommit: 'c1',
+      rounds: [
+        {
+          round: 'cpg-r1',
+          at: '2027-01-02T10:00:00.000Z',
+          wallS: 30,
+          cpuS: 3,
+          maxRssMB: 300,
+          peakMB: 330,
+        },
+        {
+          round: 'cpg-r2',
+          at: '2027-01-02T10:00:00.000Z',
+          wallS: 10,
+          cpuS: 1,
+          maxRssMB: 100,
+          peakMB: 110,
+        },
+        {
+          round: 'cpg-r3',
+          at: '2027-01-02T10:00:00.000Z',
+          wallS: 20,
+          cpuS: 2,
+          maxRssMB: 200,
+          peakMB: 220,
+        },
+      ],
+    });
+  });
+
+  it('leaves a tool that was not measured again as it is, and says so', () => {
+    const at = planted();
+    const { stdout } = apply(at);
+    const { cpg, joern } = runJson(join(at.target, 'b'));
+    expect(cpg.time.wallS).toBe(20);
+    expect(joern.parse).toEqual({ exit: 0, time: FIRST, mem: null });
+    expect(stdout).toMatch(
+      /^b: Joern was not measured again; its figure stays the largest process$/m,
+    );
+  });
+
+  it.each([
+    [
+      'another cpg commit',
+      { cpg: { cpg: { ...measuredStep(1, 1, 1, 1), commit: 'c2' } } },
+      'cpg commit',
+    ],
+    [
+      'a cpg tree with changes',
+      { cpg: { cpg: { ...measuredStep(1, 1, 1, 1), dirty: true } } },
+      'uncommitted',
+    ],
+    ['another commit of the project', { cpg: { commit: 'p2' } }, 'project commit'],
+    ['another commit of the project under Joern', { joern: { commit: 'p2' } }, 'project commit'],
+    [
+      'another Joern',
+      { joern: { joern: { ...runOf('a').joern, version: 'joern 5' } } },
+      'Joern version',
+    ],
+    ['another heap cap', { joern: { joern: { ...runOf('a').joern, xmx: '8g' } } }, 'heap cap'],
+    ['another scope', { row: 'why\t--ignore y' }, 'corpus.tsv'],
+    [
+      'a step that failed',
+      { cpg: { cpg: { ...measuredStep(1, 1, 1, 1), exit: 137 } } },
+      'exit 137',
+    ],
+    ['no tree memory', { cpg: { cpg: { ...measuredStep(1, 1, 1, 1), mem: null } } }, 'no memory'],
+  ])('refuses %s, and writes nothing', (_what, change, why) => {
+    const at = planted(change);
+    const before = both(at.target);
+    const { status, stderr } = apply(at);
+    expect(status).toBe(1);
+    expect(stderr).toContain(why);
+    expect(both(at.target)).toEqual(before);
+  });
+
+  it('refuses a folder without rounds, and a project whose cpg was not measured', () => {
+    const at = planted();
+    expect(apply({ ...at, measure: join(at.target, 'a') })).toMatchObject({ status: 1 });
+    write(join(at.target, 'c/run.json'), runOf('c', { cpg: { time: FIRST } }));
+    const { status, stderr } = apply(at);
+    expect([status, stderr]).toEqual([1, expect.stringContaining('c: no round measured cpg')]);
   });
 });

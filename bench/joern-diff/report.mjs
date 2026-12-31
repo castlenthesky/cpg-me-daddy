@@ -65,6 +65,21 @@ const treeMB = (step) => (step.mem ? `${fmt(step.mem.peakMB)} MB` : 'not measure
 /** The one figure of a corpus row: all processes, else the largest one, and that is said. */
 const memoryMB = (step) =>
   step.mem ? treeMB(step) : `${fmt(step.time?.maxRssMB)} MB (largest process)`;
+/** Where a step's figures come from when apply-measure.mjs put them in, with their range; else nothing. */
+const measuredNote = (label, step) => {
+  if (!step.measured) return [];
+  const { apart, rounds, cpgCommit, joernVersion } = step.measured;
+  const days = [...new Set(rounds.map(({ at }) => at.slice(0, 10)))].join(' and ');
+  const range = (key, digits) => {
+    const values = rounds.map((round) => round[key]);
+    return `${fmt(Math.min(...values), digits)} to ${fmt(Math.max(...values), digits)}`;
+  };
+  const tool = cpgCommit ? `cpg \`${cpgCommit.slice(0, 8)}\`` : joernVersion;
+  return [
+    `${label}: the median of ${rounds.length} rounds of ${days}, ${apart} (${tool}). Wall ${range('wallS', 1)} s, all processes ${range('peakMB')} MB.`,
+    '',
+  ];
+};
 const table = (head, rows) =>
   [
     `| ${head.join(' | ')} |`,
@@ -178,6 +193,9 @@ for (const p of stats.projects) {
     '',
     'Joern export is the query script that dumps its graph for comparison; a Joern user pays parse plus queries.',
     '',
+    ...measuredNote('cpg analyze', run.cpg),
+    ...measuredNote('Joern parse', run.joern.parse),
+    ...measuredNote('Joern export', run.joern.export),
     '## What each tool found',
     '',
     table(

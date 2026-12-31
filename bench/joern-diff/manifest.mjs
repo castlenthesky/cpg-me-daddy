@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Write run.json for one project run: pinned versions, machine, and for each step the GNU `time -v`
 // figures (`time`; its maxRssMB is the largest single process) and the memory of the whole process tree
-// (`mem`, from tree-mem.py; null when it was not measured). Called by run-project.sh; every field is read from disk or a command, never assumed.
+// (`mem`, from tree-mem.py; null when it was not measured). Called by run-project.sh; every field is read
+// from disk or a command, never assumed.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
