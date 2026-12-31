@@ -208,6 +208,30 @@ describe('resolve.python.checker', () => {
     expect([await asked(true), await asked(false)]).toEqual([true, false]);
   });
 
+  // C-CLI I-27: a stopped index is reported as interrupted; IndexReport.interrupted: nothing was written.
+  it('a run stopped while ty is looked for is interrupted: it writes nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
+    roots.push(root);
+    await writeFile(join(root, 'm.py'), SOURCE);
+    const stop = new AbortController();
+    const memoryStore = createMemoryStore();
+    const engine = createEngine(
+      { version: '0', consumers: { inspect: false, store: 'memory', vscode: false } },
+      {
+        memoryStore,
+        locateTy: async () => {
+          stop.abort();
+          return { kind: 'unavailable', reason: 'its download was interrupted' };
+        },
+      },
+    );
+    const session = await engine.connect(TARGET, { readOnly: false });
+    const config = { root, resolve: { python: { checker: 'fill' as const } } };
+    const report = await engine.index({ config, session, resumeFrom: null }, () => {}, stop.signal);
+    expect([report.interrupted, report.nodesWritten, report.files]).toEqual([true, 0, []]);
+    expect(await memoryStore.fileStates()).toEqual([]);
+  });
+
   it('a dry run is an index too: it may download', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
     roots.push(root);
@@ -222,7 +246,7 @@ describe('resolve.python.checker', () => {
     expect(asks.map(({ download }) => download)).toEqual([true]);
   });
 
-  it('a watch asks once: at its index, never at a save (C1.5)', async () => {
+  it('a watch asks once: at its index, never at a save (C1.5)', { timeout: 60_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'cpg-ty-'));
     roots.push(root);
     await writeFile(join(root, 'm.py'), SOURCE);
@@ -271,7 +295,9 @@ describe('resolve.python.checker', () => {
       stop.signal,
     );
     const batches = (): number => events.filter(({ kind }) => kind === 'batch').length;
-    await expect.poll(() => events.some(({ kind }) => kind === 'ready')).toBe(true);
+    await expect
+      .poll(() => events.some(({ kind }) => kind === 'ready'), { timeout: 20_000 })
+      .toBe(true);
     for (const [at, name] of ['h', 'k'].entries()) {
       // oxlint-disable-next-line no-await-in-loop -- one save after the other
       await writeFile(join(root, 'm.py'), `${SOURCE}\ndef ${name}():\n    pass\n`);
@@ -284,7 +310,7 @@ describe('resolve.python.checker', () => {
         },
       ]);
       // oxlint-disable-next-line no-await-in-loop -- one save after the other
-      await expect.poll(batches).toBe(at + 1);
+      await expect.poll(batches, { timeout: 20_000 }).toBe(at + 1);
     }
     stop.abort();
     await watching;

@@ -1,12 +1,13 @@
 // Sprint 15D (loop 15 decisions 696 and 731, the controller's points C1.1, C1.5 and C1.6): which ty a host
 // gives the engine. Fake tys are shell scripts, the release is a local server's; HOME and the cache are
 // folders of the test. Expected values come from those decisions, never from running cpg.
+import { spawnSync } from 'node:child_process';
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { release, sends, serve, tyProgram } from '../../test/support/ty-release';
-import { cacheFolder, tyFinder, type TyFinderOptions, type TyMachine } from './find';
+import { cacheFolder, isMusl, tyFinder, type TyFinderOptions, type TyMachine } from './find';
 
 const ends: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -71,7 +72,8 @@ describe('tyFinder: an installed ty', () => {
   it('CPG_TY wins whatever its version is: not even asked for it, and nothing is downloaded', async () => {
     const u = await user({ path: [tyProgram()] });
     const named = await program(join(u.root, 'mine'), tyProgram('0.1.0', `: > "${u.root}/ran"`));
-    const found = await u.finder({ env: { CPG_TY: named, HOME: u.home } })(ASK);
+    const PATH = dirname(u.tys[0] ?? '');
+    const found = await u.finder({ env: { CPG_TY: named, HOME: u.home, PATH } })(ASK);
     expect(found).toEqual({ kind: 'found', command: named, how: 'named by CPG_TY' });
     expect([u.asked.length, u.said, await exists(join(u.root, 'ran'))]).toEqual([0, [], false]);
   });
@@ -94,6 +96,8 @@ describe('tyFinder: an installed ty', () => {
     'the tested release on PATH (`ty %s`) is used: no download, no word',
     async (version) => {
       const u = await user({ path: [tyProgram(version)] });
+      // The user's own comes before the copy cpg keeps.
+      await program(u.kept, tyProgram());
       expect(await u.finder()(ASK)).toEqual({
         kind: 'found',
         command: u.tys[0],
@@ -129,6 +133,17 @@ describe('tyFinder: an installed ty', () => {
       expect(u.said[0]).toContain(`${u.tys[0]} ${why}`);
     },
   );
+
+  it('another version on PATH and a good kept copy: the kept one, with no word', async () => {
+    const u = await user({ path: [tyProgram('1.6.0')] });
+    await program(u.kept, tyProgram());
+    expect(await u.finder()(ASK)).toEqual({
+      kind: 'found',
+      command: u.kept,
+      how: 'ty 1.5.0, downloaded by cpg',
+    });
+    expect([u.asked.length, u.said]).toEqual([0, []]);
+  });
 
   it('one on PATH that never answers is given up', { timeout: 20_000 }, async () => {
     const u = await user({ path: ['#!/bin/sh\nexec sleep 60\n'] });
@@ -189,6 +204,16 @@ describe('tyFinder: the download', () => {
     expect(await exists(join(u.root, 'ran'))).toBe(false);
     expect(u.asked).toHaveLength(1);
     expect(u.said[0]).toContain('damaged');
+  });
+
+  it('a copy that is replaced while cpg runs does not run at the next index: it is checked before each use', async () => {
+    const u = await user();
+    const find = u.finder();
+    await find(ASK);
+    await program(u.kept, tyProgram('1.5.0', `: > "${u.root}/ran"`));
+    expect(await find(ASK)).toMatchObject({ kind: 'found', command: u.kept });
+    expect(await readFile(u.kept)).toEqual(tyProgram());
+    expect(await exists(join(u.root, 'ran'))).toBe(false);
   });
 
   it('a damaged kept copy that cannot be replaced does not run either', async () => {
@@ -281,6 +306,38 @@ describe('tyFinder: the download', () => {
     expect(await find(ASK)).toMatchObject({ kind: 'found', command: u.kept });
   });
 
+  it('a run that begins just as another is stopped has a download of its own', async () => {
+    let asks = 0;
+    const u = await user({
+      answer: (_request, response) => {
+        asks += 1;
+        if (asks > 1) response.end(REAL.archive);
+      },
+    });
+    const find = u.finder();
+    const stop = new AbortController();
+    const stopped = find({ signal: stop.signal, download: true });
+    await expect.poll(() => asks).toBe(1);
+    // Both wait for the one download when it is stopped, and one asks right after.
+    const waiting = find(ASK);
+    stop.abort();
+    const after = find(ASK);
+    expect(await stopped).toMatchObject({ kind: 'unavailable' });
+    for (const found of await Promise.all([waiting, after]))
+      expect(found).toMatchObject({ kind: 'found', command: u.kept });
+    expect(u.failures).toEqual([]);
+  });
+
+  it("goes through the environment's proxy", async () => {
+    const u = await user();
+    const env = { HOME: u.home, HTTPS_PROXY: u.server.url };
+    const over = { env, release: { from: 'https://ty.invalid', build: REAL.build } };
+    await u.finder(over)(ASK);
+    expect(u.asked.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'CONNECT ty.invalid:443',
+    ]);
+  });
+
   it('a run that downloads nothing (cpg verify): says that none is there yet, and leaves the next free to', async () => {
     const u = await user();
     const find = u.finder();
@@ -320,6 +377,13 @@ describe('tyFinder: the download', () => {
   });
 });
 
+const on = (platform: string, home?: string): TyMachine => ({
+  platform,
+  arch: 'x64',
+  musl: false,
+  home,
+});
+
 describe('tyFinder: another version on PATH when the pinned one cannot be had (decision 731)', () => {
   it.each([
     ['the download failed', {}, 'answered 404'],
@@ -336,19 +400,34 @@ describe('tyFinder: another version on PATH when the pinned one cannot be had (d
     },
   );
 
+  it.each<[string, (u: Awaited<ReturnType<typeof user>>) => Partial<TyFinderOptions>, boolean]>([
+    [
+      'no build for this machine',
+      () => ({ machine: { ...on('freebsd'), home: '/h' }, release: undefined }),
+      true,
+    ],
+    ['no folder to keep it in', ({ tys }) => ({ env: { PATH: dirname(tys[0] ?? '') } }), true],
+    [
+      'a folder that cannot be written',
+      ({ tys }) => ({ env: { PATH: dirname(tys[0] ?? ''), XDG_CACHE_HOME: tys[0] } }),
+      true,
+    ],
+    ['an earlier failure of this host', () => ({ failed: 'its download failed: the moon' }), true],
+    ['a run that downloads nothing', () => ({}), false],
+  ])('%s: the same', async (_when, over, download) => {
+    const u = await user({ path: [tyProgram('1.6.0')] });
+    const found = await u.finder(over(u))({ signal: never, download });
+    expect(found).toMatchObject({ kind: 'found', command: u.tys[0], how: 'ty 1.6.0 on PATH' });
+    expect(found).toHaveProperty('note', expect.stringContaining('1.5.0'));
+    expect(u.asked).toHaveLength(0);
+  });
+
   it('what is not ty is never used', async () => {
     const u = await user({ path: ['no program'], env: { CPG_TY_DOWNLOAD: 'off' } });
     const found = await u.finder()(ASK);
     expect(found).toMatchObject({ kind: 'unavailable' });
     expect(found).toHaveProperty('reason', expect.stringContaining(`${u.tys[0]} is not ty`));
   });
-});
-
-const on = (platform: string, home?: string): TyMachine => ({
-  platform,
-  arch: 'x64',
-  musl: false,
-  home,
 });
 
 describe('where the copy is kept', () => {
@@ -390,8 +469,26 @@ describe('where the copy is kept', () => {
   });
 });
 
+/** The line of a run on `machine` with the real release, stopped by that line: nothing is asked for. */
+async function stoppedLine(machine: TyMachine | undefined) {
+  const u = await user();
+  const stop = new AbortController();
+  const said: string[] = [];
+  const env = { XDG_CACHE_HOME: u.root, HTTPS_PROXY: u.server.url };
+  const say = (line: string) => {
+    said.push(line);
+    stop.abort();
+  };
+  await u.finder({ env, machine, release: undefined, say })({
+    signal: stop.signal,
+    download: true,
+  });
+  expect([said.length, u.asked.length]).toEqual([1, 0]);
+  return { root: u.root, line: said[0] ?? '' };
+}
+
 describe('the build for the machine', () => {
-  // The real pins: the proxy of the environment is asked for the host and refuses, so nothing leaves.
+  // The real pins: each run is stopped by the line that comes before its download, so nothing leaves.
   it.each<[string, string, boolean, string, string]>([
     ['linux', 'x64', false, 'linux-x64-gnu/ty', 'x86_64-unknown-linux-gnu.tar.gz'],
     ['linux', 'x64', true, 'linux-x64-musl/ty', 'x86_64-unknown-linux-musl.tar.gz'],
@@ -402,15 +499,9 @@ describe('the build for the machine', () => {
     ['win32', 'x64', false, 'win32-x64/ty.exe', 'x86_64-pc-windows-msvc.zip'],
     ['win32', 'arm64', false, 'win32-arm64/ty.exe', 'aarch64-pc-windows-msvc.zip'],
   ])('%s %s, musl %s: %s', async (platform, arch, musl, kept, archive) => {
-    const u = await user();
-    const env = { XDG_CACHE_HOME: u.root, HTTPS_PROXY: u.server.url };
-    const machine = { platform, arch, musl, home: undefined };
-    await u.finder({ env, machine, release: undefined })(ASK);
+    const { root, line } = await stoppedLine({ platform, arch, musl, home: undefined });
     const url = `https://github.com/astral-sh/ty/releases/download/1.5.0/ty-${archive}`;
-    expect(u.said[0]).toContain(` ${url} to ${join(u.root, 'cpg', 'ty', '1.5.0', kept)}`);
-    expect(u.asked.map(({ method, url: to }) => `${method} ${to}`)).toEqual([
-      'CONNECT github.com:443',
-    ]);
+    expect(line).toContain(` ${url} to ${join(root, 'cpg', 'ty', '1.5.0', kept)}`);
   });
 
   it.each([
@@ -424,10 +515,20 @@ describe('the build for the machine', () => {
     expect([u.asked.length, u.said]).toEqual([0, []]);
   });
 
-  it('this machine, when none is given: its platform and processor', async () => {
-    const u = await user();
-    const env = { XDG_CACHE_HOME: u.root, HTTPS_PROXY: u.server.url };
-    await u.finder({ env, machine: undefined })(ASK);
-    expect(u.said[0]).toContain(join('1.5.0', `${process.platform}-${process.arch}`));
+  it('this machine, when none is given: its platform, its processor, and its C library on Linux', async () => {
+    const { line } = await stoppedLine(undefined);
+    // `ldd` is glibc's or musl's own, and says which in its version.
+    const { stdout, stderr } = spawnSync('ldd', ['--version'], { encoding: 'utf8' });
+    const libc =
+      process.platform === 'linux' ? (/musl/.test(stdout + stderr) ? '-musl' : '-gnu') : '';
+    expect(line).toContain(join('1.5.0', `${process.platform}-${process.arch}${libc}`, 'ty'));
+  });
+
+  // Node's docs: header.glibcVersionRuntime is there on glibc alone.
+  it.each<[string, unknown, boolean]>([
+    ['glibc', { header: { glibcVersionRuntime: '2.39', glibcVersionCompiler: '2.28' } }, false],
+    ['musl', { header: { arch: 'x64' } }, true],
+  ])('isMusl: a report of a Linux on %s', (_libc, report, musl) => {
+    expect(isMusl(report)).toBe(musl);
   });
 });

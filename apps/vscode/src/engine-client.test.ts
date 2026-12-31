@@ -289,6 +289,19 @@ describe('createWorkerEngine: ty', () => {
 });
 
 describe('createWorkerEngine: calls', () => {
+  // Sprint 15D: what the engine port takes is not dropped on the way to the worker.
+  it('connect posts rebuild as it was given', () => {
+    const { engine, worker } = fake();
+    void reasonOf(engine.connect(ASKED, { readOnly: false, rebuild: true }));
+    expect(worker.posted.at(-1)).toStrictEqual({
+      type: 'connect',
+      id: 1,
+      target: ASKED,
+      readOnly: false,
+      rebuild: true,
+    });
+  });
+
   it('connect, inspect and close are messages; ids count from 1; the session has the answered target', async () => {
     const { engine, worker } = fake();
     const session = await connected(engine, worker);

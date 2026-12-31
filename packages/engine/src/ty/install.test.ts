@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'n
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   pinned,
@@ -22,6 +23,8 @@ import type { TyBuild } from './release';
 interface Broken {
   writeFile?: () => Promise<never>;
   rename?: (from: string) => Promise<never>;
+  /** Told of each file that is synced, by the path it was opened at. */
+  synced?: (path: string) => void;
 }
 const broken = vi.hoisted((): Broken => ({}));
 vi.mock('node:fs/promises', async (original) => {
@@ -32,6 +35,11 @@ vi.mock('node:fs/promises', async (original) => {
     open: async (...args: Parameters<typeof real.open>) => {
       const handle = await real.open(...args);
       if (broken.writeFile !== undefined) handle.writeFile = broken.writeFile;
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        await sync();
+        broken.synced?.(String(args[0]));
+      };
       return handle;
     },
   };
@@ -41,6 +49,7 @@ const ends: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   delete broken.writeFile;
   delete broken.rename;
+  delete broken.synced;
   await Promise.all(ends.splice(0).map((end) => end()));
 });
 
@@ -111,24 +120,25 @@ describe('installTy: the archive', () => {
 
   const evil: readonly Entry[] = [
     { name: '../evil', body: Buffer.from('evil') },
-    { name: '../../ty', body: Buffer.from('evil') },
-    { name: '/tmp/cpg-15d-evil', body: Buffer.from('evil') },
+    { name: '../ty', body: Buffer.from('evil') },
     { name: 'x/../ty-x/ty', body: Buffer.from('evil') },
     { name: 'ty-x/ty.txt', body: Buffer.from('evil') },
   ];
   it.each([
-    ['tar.gz', 'x.tar.gz', tarGz([...evil, { name: 'ty-x/ty', body: TY }, ...evil])],
-    ['zip', 'x.zip', zip([...evil, { name: 'ty.exe', body: TY }, ...evil])],
-  ])(
-    'a .%s that names paths outside the folder: only ty is taken',
-    async (_kind, name, archive) => {
-      const { url } = await server(sends(archive));
-      const { failed, left, to } = await install(url, pinned(name, archive, TY));
-      expect([failed, left]).toEqual([undefined, ['kept', join('kept', 'ty')]]);
-      expect(await readFile(to)).toEqual(TY);
-      await expect(stat('/tmp/cpg-15d-evil')).rejects.toThrow('ENOENT');
-    },
-  );
+    ['tar.gz', 'ty-x/ty', tarGz],
+    ['zip', 'ty.exe', zip],
+  ])('a .%s that names paths outside the folder: only ty is taken', async (kind, ty, pack) => {
+    // An absolute path of the test's own, so that a wrong program harms nothing else.
+    const elsewhere = await folder();
+    const all = [...evil, { name: join(elsewhere, 'evil'), body: Buffer.from('evil') }];
+    const archive = pack([...all, { name: ty, body: TY }, ...all]);
+    const name = `x.${kind}`;
+    const { url } = await server(sends(archive));
+    const { failed, left, to } = await install(url, pinned(name, archive, TY));
+    expect([failed, left]).toEqual([undefined, ['kept', join('kept', 'ty')]]);
+    expect(await readFile(to)).toEqual(TY);
+    expect(await readdir(elsewhere)).toEqual([]);
+  });
 
   it.each<[string, string, Buffer]>([
     ['a .tar.gz without ty', 'x.tar.gz', tarGz([{ name: 'ty-x/tz', body: TY }])],
@@ -236,9 +246,9 @@ describe('installTy: what does not come', () => {
   it('a body slower than answerMs still arrives: that limit is for the answer alone', async () => {
     const { url } = await server((_request, response) => {
       response.writeHead(200).flushHeaders();
-      setTimeout(() => response.end(archive), 300);
+      setTimeout(() => response.end(archive), 1300);
     });
-    const limits = { answerMs: 100, wholeMs: 60_000 };
+    const limits = { answerMs: 1000, wholeMs: 60_000 };
     expect((await install(url, build, { limits })).failed).toBeUndefined();
   });
 
@@ -252,10 +262,14 @@ describe('installTy: what does not come', () => {
     expect(left).toEqual(NOTHING);
   });
 
-  it('the signal ends it at once, and the connection with it', async () => {
+  it.each([
+    ['before the answer', false],
+    ['while the file arrives', true],
+  ])('the signal ends it at once, %s, and the connection with it', async (_when, begins) => {
     let gone = false;
     const { url, asked } = await server((_request, response) => {
       response.on('close', () => (gone = true));
+      if (begins) response.write(archive.subarray(0, 100));
     });
     const stop = new AbortController();
     const installing = install(url, build, {
@@ -263,6 +277,8 @@ describe('installTy: what does not come', () => {
       limits: { answerMs: 60_000, wholeMs: 60_000 },
     });
     await expect.poll(() => asked.length).toBe(1);
+    // Time for the first bytes to come, when some do.
+    await sleep(50);
     stop.abort();
     const { failed, left } = await installing;
     expect(failed).toBeDefined();
@@ -311,6 +327,15 @@ describe('installTy: the request', () => {
     const { failed, left } = await install(`${six.url}/0`, build);
     expect(failed).toContain('redirects more than 5 times');
     expect(six.asked).toHaveLength(6);
+    expect(left).toEqual(NOTHING);
+  });
+
+  it('a redirect to another scheme is not followed', async () => {
+    const { url } = await server((_request, response) => {
+      response.writeHead(302, { location: 'ftp://ty.invalid/x' }).end();
+    });
+    const { failed, left } = await install(url, build);
+    expect(failed).toContain('is not followed');
     expect(left).toEqual(NOTHING);
   });
 
@@ -390,15 +415,32 @@ describe('installTy: the request', () => {
     },
   );
 
-  it('https goes through HTTPS_PROXY, which learns the host and no more; one that refuses is named', async () => {
-    const proxy = await server(sends(archive));
-    const env = { HTTPS_PROXY: proxy.url };
-    const { failed } = await install('https://ty.invalid/a/secret/path', build, { env });
-    expect(proxy.asked.map(({ method, url }) => `${method} ${url}`)).toEqual([
-      'CONNECT ty.invalid:443',
-    ]);
-    expect(Object.keys(proxy.asked[0]?.headers ?? {})).not.toContain('user-agent');
-    expect(failed).toContain('could not be reached (ERR_PROXY_TUNNEL)');
+  it.each(['HTTPS_PROXY', 'https_proxy'])(
+    'https goes through %s, which learns the host and no more; one that refuses is named',
+    async (name) => {
+      const proxy = await server(sends(archive));
+      const env = { [name]: proxy.url };
+      const { failed } = await install('https://ty.invalid/a/secret/path', build, { env });
+      expect(proxy.asked.map(({ method, url }) => `${method} ${url}`)).toEqual([
+        'CONNECT ty.invalid:443',
+      ]);
+      expect(Object.keys(proxy.asked[0]?.headers ?? {})).not.toContain('user-agent');
+      expect(failed).toContain('could not be reached (ERR_PROXY_TUNNEL)');
+    },
+  );
+});
+
+describe('installTy: https and NO_PROXY', () => {
+  it.each(['NO_PROXY', 'no_proxy'])('%s keeps a host from HTTPS_PROXY', async (name) => {
+    const proxy = await server(() => {});
+    const closed = await server(() => {});
+    await closed.close();
+    const env = { HTTPS_PROXY: proxy.url, [name]: '127.0.0.1' };
+    const { failed } = await install(closed.url.replace('http:', 'https:'), release().build, {
+      env,
+    });
+    expect(failed).toContain('could not be reached (ECONNREFUSED)');
+    expect(proxy.asked).toHaveLength(0);
   });
 });
 
@@ -461,5 +503,24 @@ describe('installTy: the write', () => {
     };
     await expect(installTy(build, to, requestTo(url))).rejects.toThrow('stopped here');
     expect(seen).toEqual([true, false, TY, 0o755]);
+  });
+
+  it('two writers never share a part, and each part is synced before it takes its place', async () => {
+    const { url } = await server(sends(archive));
+    const to = join(await folder(), 'ty');
+    const steps: string[] = [];
+    broken.synced = (path) => steps.push(`synced ${path}`);
+    broken.rename = async (from) => {
+      steps.push(`renamed ${from}`);
+      throw new Error('stopped here');
+    };
+    // One after the other: a name by the clock or by the process would do for two at once.
+    await expect(installTy(build, to, requestTo(url))).rejects.toThrow('stopped here');
+    await expect(installTy(build, to, requestTo(url))).rejects.toThrow('stopped here');
+    const [first = '', second = ''] = steps
+      .filter((step) => step.startsWith('renamed '))
+      .map((step) => step.slice('renamed '.length));
+    expect(first).not.toBe(second);
+    expect(steps).toEqual([first, second].flatMap((part) => [`synced ${part}`, `renamed ${part}`]));
   });
 });

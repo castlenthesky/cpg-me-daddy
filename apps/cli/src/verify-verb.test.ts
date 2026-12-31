@@ -24,7 +24,7 @@ import type {
   VerifyConfig,
   VerifyReport,
 } from '@cpg/engine';
-import { createEngine } from '@cpg/engine';
+import { createEngine, EngineError } from '@cpg/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { captureIo } from './io';
 import { EXIT, run } from './run';
@@ -585,6 +585,21 @@ describe('cpg verify wiring', () => {
     await expect(cli(['verify', w], f.engine)).rejects.toThrow('boom');
     expect(f.closed()).toBe(2);
     expect(f.log.at(-1)).toBe('close');
+  });
+
+  // Sprint 15D: another process may rebuild the graph between verify's index and its read.
+  it('a graph that is refused as not whole: exit 1 and the reason, no crash', async () => {
+    const f = fakeEngine();
+    const message = 'the graph at 127.0.0.1:7000/g is not whole';
+    const engine: CpgEngine = {
+      ...f.engine,
+      verify: () =>
+        Promise.reject(new EngineError({ kind: 'engine-rejected', message, notWhole: true })),
+    };
+    const r = await cli(['verify', await workspace()], engine);
+    expect(r.code).toBe(EXIT.FAILED);
+    expect(r.stderr).toContain(`cpg: ${message}`);
+    expect(f.closed()).toBe(2);
   });
 
   it('a malformed --port exits 2 and never connects (I-12)', async () => {

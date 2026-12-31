@@ -121,6 +121,11 @@ export function storeFailure(
   );
 }
 
+/** SEAT (sprint 15D): whether an engine call was refused because no index has finished the graph. */
+export function isNotWhole(_error: unknown): boolean {
+  return false;
+}
+
 /**
  * CpgEngine.read over one FalkorStore: FalkorStore.read is GRAPH.RO_QUERY (INV-17), so a write
  * clause is refused by the server, never run. `now` measures elapsed time for a timeout's report.

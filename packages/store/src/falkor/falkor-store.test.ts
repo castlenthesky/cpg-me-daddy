@@ -901,6 +901,24 @@ describe('write: merge-filesystem, merge-singleton, whole-graph', () => {
     expect(calls.map((call) => call.method)).toEqual(['roQuery']);
   });
 
+  it.each<[string, readonly Record<string, unknown>[], string | undefined, boolean]>([
+    ['whose createdAt matched no row is not applied', [], 't1', false],
+    ['whose createdAt matched is', [{ 'm.write_seq': 2 }], 't1', true],
+    ['without createdAt is, though it returns no row', [], undefined, true],
+  ])('a merge-singleton %s', async (_which, data, createdAt, isApplied) => {
+    const { store } = await openStore(
+      () => ({ data }),
+      () => plan([statement('S', false)]),
+    );
+    const receipt = await store.write({
+      kind: 'merge-singleton',
+      metadata: { unfinished: false },
+      ...(createdAt === undefined ? {} : { createdAt }),
+    });
+    expect(receipt.applied).toBe(isApplied);
+    expect(receipt.notApplied).toEqual(isApplied ? undefined : { reason: 'other-graph' });
+  });
+
   it('maps a merge-filesystem failure with the op kind as context', async () => {
     const failure = new Error('boom');
     const { store } = await openStore(() => {

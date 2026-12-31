@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:net';
@@ -143,15 +144,32 @@ describe('cpg', () => {
     },
   );
 
+  it(
+    'a download that hangs is given up after 10 s, once, and the index ends',
+    { timeout: TIMEOUT },
+    async () => {
+      const { url, asked } = await proxy();
+      const root = workspace();
+      const { said, ended } = start([CLI, 'index', root], { cwd: root, env: userEnv(url) });
+      expect(await ended).toEqual({ code: 0, signal: null });
+      expect(asked).toEqual([CONNECT]);
+      const warnings = lines(said.err, 'ty unavailable');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('github.com did not answer in 10 s');
+    },
+  );
+
+  // C-CLI I-27: exit 130 in 2 s, and nothing is written.
   it('Ctrl-C ends an index whose download hangs', { timeout: TIMEOUT }, async () => {
     const { url, asked } = await proxy();
     const root = workspace();
-    const { child, ended } = start([CLI, 'index', root], { cwd: root, env: userEnv(url) });
+    const { child, said, ended } = start([CLI, 'index', root], { cwd: root, env: userEnv(url) });
     await expect.poll(() => asked, { timeout: TIMEOUT / 2 }).toEqual([CONNECT]);
     const begun = performance.now();
     child.kill('SIGINT');
-    await ended;
-    expect(performance.now() - begun).toBeLessThan(LIVE);
+    expect(await ended).toEqual({ code: 130, signal: null });
+    expect(performance.now() - begun).toBeLessThan(2000);
+    expect(said.out).toContain('written nodes=0 edges=0');
   });
 });
 
@@ -266,15 +284,29 @@ describe("the VS Code extension's engine worker", () => {
 });
 
 describe('whole processes on one cache', () => {
-  // 60 MB, so that the write lasts long enough to be hit.
   const PROGRAM = Buffer.concat([
     Buffer.from('#!/bin/sh\necho "ty 1.5.0"\nexit 0\n'),
-    Buffer.alloc(60_000_000, 'x'),
+    Buffer.alloc(10_000_000, 'x'),
   ]);
   const { archive, build } = release(PROGRAM);
   /** Finds ty in a process of its own and prints what it found. */
   const FIND = `
-    const [from, build] = process.argv.slice(1);
+    const [from, build, half] = process.argv.slice(1);
+    if (half !== undefined) {
+      // Each file this process writes is cut in the middle of its bytes, by SIGKILL.
+      const files = require('node:fs/promises');
+      const { open } = files;
+      files.open = async (...args) => {
+        const handle = await open(...args);
+        const write = handle.writeFile.bind(handle);
+        handle.writeFile = async (bytes) => {
+          await write(bytes.subarray(0, bytes.length / 2));
+          process.kill(process.pid, 'SIGKILL');
+          await new Promise(() => {});
+        };
+        return handle;
+      };
+    }
     const { tyFinder } = require(${JSON.stringify(join(REPO, 'packages/engine/dist/ty/find.js'))});
     const find = tyFinder({
       env: process.env,
@@ -290,7 +322,8 @@ describe('whole processes on one cache', () => {
     ends.push(server.close);
     const env = { XDG_CACHE_HOME: folder('cpg ty cache-') };
     const kept = join(env.XDG_CACHE_HOME, 'cpg', 'ty', '1.5.0', 'linux-x64-gnu');
-    const find = () => start(['-e', FIND, server.url, JSON.stringify(build)], { env });
+    const find = (...half) =>
+      start(['-e', FIND, server.url, JSON.stringify(build), ...half], { env });
     const left = () => {
       try {
         return readdirSync(kept);
@@ -321,15 +354,10 @@ describe('whole processes on one cache', () => {
     { timeout: TIMEOUT },
     async () => {
       const c = await cache();
-      const { child, ended } = c.find();
-      // The write has begun as soon as its file is there.
-      while (c.left().length === 0 && child.exitCode === null)
-        await new Promise((resolve) => {
-          setImmediate(resolve);
-        });
-      child.kill('SIGKILL');
-      expect(await ended).toEqual({ code: null, signal: 'SIGKILL' });
-      expect(c.left()).not.toContain('ty');
+      expect(await c.find('half').ended).toEqual({ code: null, signal: 'SIGKILL' });
+      const [part, ...more] = c.left();
+      expect([part === 'ty', more]).toEqual([false, []]);
+      expect(statSync(join(c.kept, part)).size).toBe(Math.floor(PROGRAM.length / 2));
       const next = c.find();
       await next.ended;
       expect(JSON.parse(next.said.out)).toMatchObject({ kind: 'found' });

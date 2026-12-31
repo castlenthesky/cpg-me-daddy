@@ -33,6 +33,11 @@ export interface TyFinderOptions {
   readonly versionMs?: number;
 }
 
+/** Whether the C library is musl, by Node's report of a Linux process: it names the glibc, and no musl. SEAT. */
+export function isMusl(_report: unknown): boolean {
+  throw new Error('SEAT: isMusl (sprint 15D)');
+}
+
 /**
  * The user's cache folder: XDG_CACHE_HOME when it is absolute (its specification ignores another), else the
  * platform's own under the home folder. undefined: neither is known.

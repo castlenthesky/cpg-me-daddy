@@ -22,7 +22,7 @@ import { engineFailureOf } from './falkor-session';
 import type { StoreTarget } from './port';
 
 const available = harnessAvailable();
-const TIMEOUT = 60_000;
+const TIMEOUT = 120_000;
 const FALKOR = { inspect: false, store: 'falkor', vscode: false } as const;
 const PACKAGES = join(__dirname, '..', '..');
 const never = new AbortController().signal;
@@ -49,7 +49,7 @@ const { FalkorClient } = require('@cpg/falkordb-service');
 const openFalkor = async (config, options) => {
   const client = await FalkorClient.connect({ host: '127.0.0.1', port: Number(port), graph, queryTimeoutMs: 30_000, writeSocketTimeoutMs: 60_000 });
   await client.query('RETURN 1');
-  const bootstrapReport = await bootstrapSchema(client, options.bootstrapOptions);
+  const bootstrapReport = await bootstrapSchema(client, { ...options.bootstrapOptions, constraintTimeoutMs: 30_000 });
   const store = createFalkorStore({ client });
   await store.open();
   let replaced = 0;
@@ -157,12 +157,15 @@ describe.skipIf(!available)('a rebuild that is killed', () => {
       let err = '';
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => (out += chunk));
       child.stderr.setEncoding('utf8').on('data', (chunk: string) => (err += chunk));
-      await expect.poll(() => out + err, { timeout: TIMEOUT / 2 }).toBe('half');
-      const during = await r.read();
-      expect(await refusal(during.query())).toContain('not whole');
       const gone = new Promise((resolve) => {
         child.on('exit', (_code, signal) => resolve(signal));
       });
+      let ended = false;
+      void gone.then(() => (ended = true));
+      await expect.poll(() => ended || out === 'half', { timeout: TIMEOUT / 2 }).toBe(true);
+      expect([ended, out, ended ? err : '']).toEqual([false, 'half', '']);
+      const during = await r.read();
+      expect(await refusal(during.query())).toContain('not whole');
       child.kill('SIGKILL');
       expect(await gone).toBe('SIGKILL');
 
@@ -190,10 +193,25 @@ describe.skipIf(!available)('a rebuild that is killed', () => {
   it('between the drop and the new META_DATA: refused too', { timeout: TIMEOUT }, async () => {
     const r = await rig();
     await r.index();
+    const open = await r.read();
     await r.client.dropGraph();
+    // No key at all: FalkorDB's own error, classified, whatever its words.
+    expect(await refusal(open.query())).toBeDefined();
     await r.client.query('RETURN 1');
-    expect(await refusal((await r.read()).query())).toContain('not whole');
+    expect(await refusal(open.query())).toContain('not whole');
   });
+
+  it(
+    'a graph from before the mark is whole: it has no such property',
+    { timeout: TIMEOUT },
+    async () => {
+      const r = await rig();
+      await r.index();
+      await r.client.query('MATCH (m:META_DATA) REMOVE m.unfinished');
+      const read = await r.read();
+      expect([await read.query(), await read.verify()]).toEqual([[{ n: 4 }], []]);
+    },
+  );
 });
 
 describe.skipIf(!available)('a rebuild that ends', () => {

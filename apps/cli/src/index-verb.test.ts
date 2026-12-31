@@ -846,10 +846,48 @@ describe('cpg index --rebuild', () => {
     expect(r.code).toBe(EXIT.OK);
     expect(f.log).toEqual(['connect', 'index', 'close']);
     expect(f.opened.map(({ opts }) => opts)).toEqual([{ readOnly: false, rebuild: true }]);
-    const told = r.stderr.filter((line) => line.includes('recreated'));
-    expect(told).toHaveLength(1);
-    expect(told[0]).toMatch(/^cpg: .*\bg\b.*127\.0\.0\.1:7000/);
+    expect(r.stderr.filter((line) => line.includes('recreated'))).toEqual([DROPPED]);
     expect(r.stdout.join('\n')).not.toContain('recreated');
+  });
+
+  // The old graph is gone however the index ends, so the user is told before it begins.
+  const DROPPED = 'cpg: dropped and recreated the graph g at 127.0.0.1:7000';
+  const argv = ['index', '--rebuild', '--store', 'falkor', '--port', '7000', '--graph', 'g', W];
+  it.each<[string, Partial<CpgEngine>, number, string[]]>([
+    [
+      'fails',
+      {
+        index: () =>
+          Promise.reject(new EngineError({ kind: 'engine-rejected', message: 'disk full' })),
+      },
+      EXIT.FAILED,
+      [DROPPED],
+    ],
+    [
+      'is interrupted',
+      { index: () => Promise.resolve({ ...REPORT, interrupted: true }) },
+      EXIT.INTERRUPTED,
+      [DROPPED],
+    ],
+    [
+      'never begins, for the server is down',
+      {
+        connect: () =>
+          Promise.reject(
+            new EngineError({
+              kind: 'engine-unavailable',
+              endpoint: '127.0.0.1:7000',
+              message: 'cannot reach FalkorDB',
+            }),
+          ),
+      },
+      EXIT.FAILED,
+      [],
+    ],
+  ])('an index that %s: stderr says of the drop what is true', async (_how, over, code, told) => {
+    const r = await cli(argv, { ...fakeEngine().engine, ...over });
+    expect(r.code).toBe(code);
+    expect(r.stderr.filter((line) => line.includes('recreated'))).toEqual(told);
   });
 
   it('the falkor store of a config file will do', async () => {

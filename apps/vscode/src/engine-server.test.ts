@@ -82,7 +82,7 @@ interface Watching {
 /** A HostEngine that records every call; every session it opens has the target OPENED. */
 function standIn(over: Partial<HostEngine> = {}) {
   const made: EngineConfig[] = [];
-  const connects: [StoreTarget, { readonly readOnly: boolean }][] = [];
+  const connects: [StoreTarget, Parameters<HostEngine['connect']>[1]][] = [];
   const inspects: [EngineSession, IndexConfig][] = [];
   const watches: Watching[] = [];
   const sessions: EngineSession[] = [];
@@ -178,6 +178,15 @@ describe('serveEngine: create and connect', () => {
         [ASKED, { readOnly: true }],
       ],
     ]);
+  });
+
+  it('connect with rebuild asks the engine for it (sprint 15D)', async () => {
+    const engine = standIn();
+    const c = channel(engine.create);
+    c.send({ type: 'create', config: CONFIG, watch: CAPS });
+    c.send({ type: 'connect', id: 7, target: ASKED, readOnly: false, rebuild: true });
+    await c.next();
+    expect(engine.connects).toEqual([[ASKED, { readOnly: false, rebuild: true }]]);
   });
 
   it('a second create makes nothing: the first engine keeps serving its sessions (sabotage #40)', async () => {

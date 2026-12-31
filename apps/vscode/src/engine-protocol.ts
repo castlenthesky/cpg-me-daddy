@@ -69,6 +69,7 @@ export type ToWorker =
       readonly id: number;
       readonly target: StoreTarget;
       readonly readOnly: boolean;
+      readonly rebuild?: boolean;
     }
   | {
       readonly type: 'watch';

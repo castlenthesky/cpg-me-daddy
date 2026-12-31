@@ -97,6 +97,8 @@ function probes(
     reachable?: boolean;
     open?: 'ok' | Error;
     schemaVersion?: number | undefined | Error;
+    /** META_DATA's row, read by the engine's own look at it (sprint 15D). */
+    meta?: Record<string, unknown> | Error;
     /** ensureReady's answer (default: none, all ready), or an Error startParser throws. */
     parser?: readonly ParseError[] | { readonly throws: Error } | { readonly rejects: Error };
     /** the ready service's provenance (default: every language from ADDON, registry order) */
@@ -120,7 +122,15 @@ function probes(
       const store: FalkorStore = {
         ...createMemoryStore(),
         graphName: config.graph,
-        read: () => Promise.reject(new Error('doctor does not read rows')),
+        // oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- FalkorStore.read's own signature
+        async read<T>(cypher: string) {
+          // Doctor reads no row but the graph's own mark.
+          if (!cypher.includes('m.unfinished')) throw new Error('doctor does not read rows');
+          if (over.meta instanceof Error) throw over.meta;
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fake's one row
+          const data = [over.meta ?? { created_at: 't' }] as readonly unknown[] as readonly T[];
+          return { data, wallMs: 1, serverMs: 1, meta: [], columns: [] };
+        },
         schemaVersion: () =>
           version instanceof Error ? Promise.reject(version) : Promise.resolve(version),
       };
@@ -326,6 +336,33 @@ describe('runDoctor', () => {
     const p = probes({ schemaVersion: new Error('socket closed') });
     const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
     expect(byId(report, 'schema-version')?.state).toBe('fail');
+    expect(byId(report, 'schema-version')?.detail).toContain('socket closed');
+    expect(p.closes()).toBe(1);
+  });
+
+  // Sprint 15D: every reader refuses such a graph, so doctor does not call it healthy.
+  it('a graph no index has finished fails graph-key with the index remedy', async () => {
+    const p = probes({ meta: { created_at: 't', unfinished: true } });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(byId(report, 'graph-key')).toMatchObject({ state: 'fail' });
+    expect(byId(report, 'graph-key')?.detail).toContain('not whole');
+    expect(byId(report, 'graph-key')?.remedy).toContain('cpg index');
+    expect(byId(report, 'schema-version')?.state).toBe('pass');
+    expect(p.closes()).toBe(1);
+  });
+
+  it.each([
+    { created_at: 't', unfinished: false },
+    { created_at: 't', unfinished: null },
+  ])('META_DATA %j: graph-key passes', async (meta) => {
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, probes({ meta }).probes);
+    expect(byId(report, 'graph-key')?.state).toBe('pass');
+  });
+
+  it('a look at the mark that throws is said, and the store is still closed', async () => {
+    const p = probes({ meta: new Error('socket closed') });
+    const report = await runDoctor(CONFIG, { nodeVersion: '24.0.0' }, p.probes);
+    expect(report.checks.filter(({ state }) => state === 'fail')).toHaveLength(1);
     expect(byId(report, 'schema-version')?.detail).toContain('socket closed');
     expect(p.closes()).toBe(1);
   });
