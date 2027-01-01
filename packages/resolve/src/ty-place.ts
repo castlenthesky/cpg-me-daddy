@@ -386,7 +386,8 @@ export async function placeBlanked(
  * `result` without the bindings of the site's name that no run has got to at the site, when order decides
  * (RefSite.reaches): ty names every binding of a scope, wherever it stands. With none left, what ty says of
  * the imports the name can reach. Where the name may also be a loop variable or the like, its type at the
- * site decides: nothing of the name itself stays.
+ * site decides: nothing of the name itself stays. A name that can reach nothing, as after a `del`, is not
+ * there: nothing stays, not even what an import gave it under another name.
  */
 export async function withinReach(
   { filePath, nameParts, reaches }: RefSite,
@@ -397,6 +398,7 @@ export async function withinReach(
   const locations =
     reaches === undefined || nameParts.length > 1 ? undefined : parseLocations(result);
   if (reaches === undefined || !locations?.length) return result;
+  if (reaches.length === 0) return [];
   const isTold = reaches.every(({ fqn, binding, builtin }) => fqn ?? binding ?? builtin);
   const left: unknown[] = [];
   for (const [i, { uri, position }] of locations.entries()) {
