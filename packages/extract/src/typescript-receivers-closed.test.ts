@@ -191,8 +191,8 @@ describe('RefSite.receiverCallClosed (BMO-229 R1g)', () => {
     const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
     const bare = file.refSites.map(({ receiverCallClosed: _c, ...site }) => site);
     expect([
-      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
-      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: file.refSites }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: bare }),
     ]).toEqual([true, false]);
   });
 });

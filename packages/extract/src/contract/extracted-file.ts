@@ -23,8 +23,6 @@ export interface ExtractedFile {
     readonly expressionNodes: number;
     readonly lineCount: number;
   };
-  /** A pure function of the four arrays; unchanged when only revision_id changes (I18, Q7). */
-  readonly elementDigest: string;
   /** sha256 of the normalized exported surface; U7 gates the cascade on it (ND-9). */
   readonly interfaceHash: string;
   /**
@@ -63,7 +61,7 @@ export interface ExtractedFile {
    * nor is anything a type inherits. A member whose name is a string (`'N'`, or computed, `['N']`) is
    * listed under N with no `fqn` or type field (BMO-174): it has no node, and a lookup that passed over
    * it would answer a base's N. Absent when the file lists no entry, and for Python. A non-graph
-   * channel: it never reaches toWriteOp, the digest or a store.
+   * channel: it never reaches toWriteOp, elementDigest or a store.
    *
    * JavaScript (BMO-174, controller decisions 496 and 497): the same entries for each class
    * declaration's TYPE_DECL, with no type field (`type`, `typeBuiltin`, `elementType`,
@@ -115,7 +113,7 @@ export interface ExtractedFile {
    * each give an entry when its node DEFINES a SYMBOL, as does a function stored on a property
    * (BMO-263) unless it DEFINES the SYMBOL of a field its class declares, whose type the field gives; overloads give one entry each under the same
    * fqn. Absent when the file lists no entry, and for every other grammar. A non-graph channel: it
-   * never reaches toWriteOp, the digest or a store.
+   * never reaches toWriteOp, elementDigest or a store.
    */
   readonly returnTypes?: readonly DeclaredReturn[];
   /**
@@ -127,15 +125,15 @@ export interface ExtractedFile {
    * 13Y-a). A class or interface declared anywhere else (in a function, a block), a class expression in a function,
    * an ambient `declare class` (no TYPE_DECL) and a type with no `extends` (an `implements` clause alone included)
    * give no entry. Absent when the file lists no entry, and for Python. A non-graph channel: it never reaches
-   * toWriteOp, the digest or a store.
+   * toWriteOp, elementDigest or a store.
    */
   readonly typeBases?: readonly TypeBases[];
   /**
    * What the file's AUGMENTATION BLOCKS add to declarations outside the workspace (BMO-237,
    * controller decisions 423 and 427): for a TypeScript or TSX file, present exactly when the file
    * holds at least one block (FileAugmentation states blocks, names, carries and merges); absent
-   * otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
-   * digest or a store. ts-path's external-root and built-in answers read it through
+   * otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp,
+   * elementDigest or a store. ts-path's external-root and built-in answers read it through
    * DefinitionLookup.augmented.
    */
   readonly augmentation?: FileAugmentation;
@@ -144,8 +142,8 @@ export interface ExtractedFile {
    * `pythonClassesOf` of the extract's tree (the adapter's `treeFor` answer, decision 346c) and of
    * the extraction's own nodes, edges and refSites, present exactly when the grammar is `python`,
    * the tree is not an ERROR node, and the file has at least one class statement, rename or entry of
-   * `variables` (BMO-265). Absent otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp, the
-   * digest or a store. A resolver reads it through DefinitionLookup.pythonClasses.
+   * `variables` (BMO-265). Absent otherwise, and for every other grammar. A non-graph channel: it never reaches toWriteOp,
+   * elementDigest or a store. A resolver reads it through DefinitionLookup.pythonClasses.
    */
   readonly pythonClasses?: PythonClasses;
 }

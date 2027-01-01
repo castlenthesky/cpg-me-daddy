@@ -793,6 +793,6 @@ describe('when the channel is there', () => {
     const file = await extracted('pkg/shapes.py', SHAPES);
     expect(classesOf(file).map((c) => c.name)).toEqual(['A', 'N', 'L', 'N', 'E']);
     const { nodes, symbols, edges, refSites } = file;
-    expect(file.elementDigest).toBe(elementDigest({ nodes, symbols, edges, refSites }));
+    expect(elementDigest(file)).toBe(elementDigest({ nodes, symbols, edges, refSites }));
   });
 });
