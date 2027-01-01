@@ -733,8 +733,7 @@ function summaryOf(
  *    batch is `{ ...batch, loads }`: each question's `nodeId` maps to the union, in question order
  *    without repeats, of `answer.get(q.id) ?? []` over that node's questions, a node whose union is
  *    empty having no key; with none, the batch has no `loads` key and `chain.loads` is not asked.
- *    Then, for each answer of the batch in order but those of the sites in `again`, the queries
- *    applyResolutions makes of it (step 5)
+ *    Then, for each answer of the batch in order, the queries applyResolutions makes of it (step 5)
  *    are noted: `hasSymbol` of `target.fqn` when it has a target, else `symbolAt(definition.filePath,
  *    row, column)` when it has a definition; then `hasSymbol` of the fqn of each of its `candidates`, in
  *    order (BMO-266); then `isIndexed(module)` when it has a `module`; then

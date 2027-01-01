@@ -200,8 +200,8 @@ export class TyResolver extends LspCheckerLink {
   private isAsking = false;
   /** The sites of a member that ty has nothing for, of the file being resolved, by `refId`. */
   private readonly unnamed = new Set<string>();
-  /** The sites that the second look has yet to answer, by file. */
-  private readonly owed = new Map<WorkspacePath, ReadonlySet<string>>();
+  /** How many sites of each file the second look has yet to answer. */
+  private readonly owed = new Map<WorkspacePath, number>();
   /** Where each `super().m()` of a file ty was given is asked again, by the site's id. */
   private readonly supers = new Map<WorkspacePath, ReadonlyMap<string, SuperAsk>>();
   /** The sites that the second look owed an answer. */
@@ -276,12 +276,9 @@ export class TyResolver extends LspCheckerLink {
     let missed = 0;
     let again: readonly string[] = [];
     if (this.isSecond) {
-      const owed = this.owed.get(filePath);
       this.owed.delete(filePath);
       missed = open.filter(
-        (answer) =>
-          owed?.has(answer.refId) === true &&
-          (this.isPartial || answer.reason === 'cancelled' || isLost(answer)),
+        (answer) => this.isPartial || answer.reason === 'cancelled' || isLost(answer),
       ).length;
     } else {
       this.cancelled += cancelled;
@@ -290,7 +287,7 @@ export class TyResolver extends LspCheckerLink {
       );
       if (this.cuts !== undefined) again = unnamed.map(({ refId }) => refId);
       else if (this.isPartial) missed = unnamed.length;
-      if (again.length > 0) this.owed.set(filePath, new Set(again));
+      if (again.length > 0) this.owed.set(filePath, again.length);
     }
     this.missed += missed;
     const degraded = batch.diagnostics.degraded || missed + cancelled > 0;
@@ -316,6 +313,9 @@ export class TyResolver extends LspCheckerLink {
     this.isOpen = true;
     this.isSecond = false;
     this.owed.clear();
+    this.skipped = 0;
+    this.cancelled = 0;
+    this.missed = 0;
     if (surroundings === undefined) return this.start(workspace);
     for (let left = MAX_STARTS; left > 0; left -= 1) {
       this.changed = await this.changedSince(surroundings);
@@ -370,16 +370,13 @@ export class TyResolver extends LspCheckerLink {
     for (const [filePath, { shown, written }] of this.given)
       if (this.isOpen && this.textFor(filePath, written) !== shown)
         await this.fileChanged(filePath, written);
-    if (!this.isOpen) throw new Error('workspace-not-open');
   }
 
   /** Ends the server, and forgets what it said. */
   private async end(): Promise<void> {
     await super.close();
     this.texts = undefined;
-    this.cuts = undefined;
     this.given.clear();
-    this.supers.clear();
     this.isPartial = false;
     this.unread.clear();
   }
@@ -447,7 +444,7 @@ export class TyResolver extends LspCheckerLink {
     });
     for (const { filePath, first, text } of shown)
       if (first !== text) await this.fileChanged(filePath, text);
-    if (cuts.size > 0 || shown.some(({ isOther }) => isOther)) this.cuts = cuts;
+    this.cuts = cuts.size > 0 || shown.some(({ isOther }) => isOther) ? cuts : undefined;
   }
 
   /** The text of each file that can be read. */
@@ -620,17 +617,13 @@ export class TyResolver extends LspCheckerLink {
       );
     this.sayLost('ty', 'python-path');
     // What the second look was never asked is missing from it too.
-    for (const sites of this.owed.values()) this.missed += sites.size;
-    if (this.missed > 0) {
+    const missed = [...this.owed.values()].reduce((all, sites) => all + sites, this.missed);
+    if (missed > 0) {
       const why = this.changed === undefined ? this.because() : ` (${changed})`;
       this.warn(
-        `ty's second look, at classes with a base it does not know, is short of ${String(this.missed)} site(s)${why}; links to what such a class declares or inherits may be missing`,
+        `ty's second look, at classes with a base it does not know, is short of ${String(missed)} site(s)${why}; links to what such a class declares or inherits may be missing`,
       );
     }
-    this.owed.clear();
-    this.skipped = 0;
-    this.cancelled = 0;
-    this.missed = 0;
     // ty unpacks its standard library into its cache, and says nothing when it cannot. A question that is open
     // ends with the server at once, without this one first.
     const known = this.isAsking ? undefined : await this.definitionIn('len\n');

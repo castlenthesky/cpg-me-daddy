@@ -80,11 +80,9 @@ function loadsOf(
   return loads;
 }
 
-/** Notes the queries applyResolutions makes of the answers of `batch`, but of those a later round may replace. */
+/** Notes the queries applyResolutions makes of the answers of `batch`. */
 function noteAnswers(recorder: ReadRecorder, batch: ResolveBatch): void {
-  const again = new Set(batch.again);
   for (const answer of batch.resolutions) {
-    if (again.has(answer.refId)) continue;
     if (answer.target !== undefined) {
       recorder.note({ method: 'hasSymbol', fqn: answer.target.fqn });
     } else if (answer.definition !== undefined) {
