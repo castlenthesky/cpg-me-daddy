@@ -97,6 +97,7 @@ async function raced(which: 'python' | 'typescript', { at, isBusy, isLate, tree 
       },
       fileChanged: (path, text) => link.fileChanged(path, text),
       resolve: (path, refs, ctx) => link.resolve(path, refs, ctx),
+      nextRound: async () => link.nextRound?.(),
       status: () => link.status(),
       close: () => {
         meet('closing');
@@ -191,7 +192,22 @@ const VERSIONED: Files = {
   'pyproject.toml': '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.12"\n',
 };
 const OLDER = '[project]\nname = "p"\nversion = "0"\nrequires-python = ">=3.9"\n';
-/** `self.part.go()` under a base ty does not know: the second look's. */
+/** `self.part.go()` under a base ty does not know, which only the second look links: `__init__` assigns it. */
+const later = (part: 'X' | 'Y'): string =>
+  [
+    'from nowhere import Base',
+    'class X:',
+    '    def go(self): return 1',
+    'class Y:',
+    '    def go(self): return 2',
+    'class K(Base):',
+    '    def __init__(self):',
+    `        self.part = ${part}()`,
+    '    def run(self):',
+    '        self.part.go()',
+    '',
+  ].join('\n');
+/** `self.part.go()` under a base ty does not know. */
 const hard = (part: 'X' | 'Y'): string =>
   [
     'from nowhere import Base',
@@ -254,6 +270,14 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
         'under a base ty does not know, the asked file has another type',
         { tree: { 'hard.py': hard('X') }, at: { walked: { 'hard.py': hard('Y') } } },
         ['hard.py:8 `hard.py`/X#go().'],
+      ],
+      [
+        'the same, of a field that only the second look knows',
+        {
+          tree: { 'later.py': later('X') },
+          at: { walked: { 'later.py': later('Y') }, opened: { 'later.py': later('Y') } },
+        },
+        ['later.py:9 `later.py`/X#go().'],
       ],
       [
         'a file that no import names is created',

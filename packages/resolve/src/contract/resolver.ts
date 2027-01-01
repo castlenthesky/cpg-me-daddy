@@ -73,6 +73,16 @@ export interface ResolveBatch {
    * asked); `applyResolutions` writes the LOADS edges from it. An IMPORT that loads nothing has no key.
    */
   readonly loads?: Readonly<Record<string, readonly WorkspacePath[]>>;
+  /**
+   * Loop 15 decision 809: the `refId`s of sites of this call that the link may still answer in a later round
+   * (`Resolver.nextRound`). Absent: none. The diagnostics count none of them: they are still to be asked.
+   *
+   * A batch that the resolve pass gives has no `again`. It holds the answers of the last round, and its
+   * diagnostics say how the file stands after it: `elapsedMs` is the sum over the rounds, `timedOutSites` the
+   * sites still open for want of time, and `degraded` is true when a site is still without an answer that a link
+   * owed it (time, a server given up, a cancel), or a round that the file asked for was not held.
+   */
+  readonly again?: readonly string[];
 }
 
 /**
@@ -152,6 +162,15 @@ export interface Resolver {
     questions: readonly ModuleQuestion[],
     ctx?: ResolveContext,
   ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>>;
+  /**
+   * Optional (loop 15 decision 809). Every file of the pass has been asked in this round: the link gets ready for
+   * the next, in which `resolve` is called again for each file it gave `again` for, with those sites alone. It may
+   * give `again` once more; a link does so a fixed number of times. Called once per round, and only of a link that
+   * is owed a question. It reads nothing of the DefinitionLookup. Before `open` and after `close` it rejects
+   * `workspace-not-open`, as `resolve` does; a `close` that comes meanwhile ends it at once. Neither starts
+   * anything again.
+   */
+  nextRound?(): Promise<void>;
   status(): ResolverStatus;
   close(): Promise<void>;
 }

@@ -21,6 +21,14 @@ const worse = (a: BackendState, b: BackendState) => (STATE_RANK[b] > STATE_RANK[
 const isNoResolver = (answer: Resolution): boolean =>
   statusRank(answer.status) === 0 && answer.reason === 'no-resolver';
 
+/** A site that a link may still answer: its best answer so far, and the links that are to be asked again. */
+interface Owed {
+  readonly kept: Resolution | undefined;
+  readonly links: ReadonlySet<Resolver>;
+}
+/** The sites still owed an answer, by file and by `refId`. */
+type OwedSites = Map<WorkspacePath, ReadonlyMap<string, Owed>>;
+
 /**
  * Tries each link in order, so a precise link can sit in front of a cheap one without the cheap one
  * ever overruling it. Ranks are C-RESOLVE's status_rank (unresolved 0, dynamic 1, external 2,
@@ -61,6 +69,17 @@ const isNoResolver = (answer: Resolution): boolean =>
  *   siteCount refs.length, degraded if any was, elapsedMs and timedOutSites summed, and backend the
  *   worst under ready < warming < starting < stopped < degraded (`ready` when no link was asked).
  *
+ * Rounds (loop 15 decision 809):
+ * - `again` names, in ref order, the sites still open at the end that a link with `nextRound` named in its own
+ *   `again`; no such key when there is none. A site that another link has answered is not among them, nor is one
+ *   the link was not sent. A link without `nextRound` that named a site still open is not asked again: the batch
+ *   is `degraded`.
+ * - `nextRound()` tells each link that is owed a question, in chain order, once. Before `open`, or after
+ *   `close`: rejects `workspace-not-open`.
+ * - After it, `resolve` of a file that gave `again` goes on from the answer kept of each site, by the rules
+ *   above, and asks of a site only the links that named it. The diagnostics are those of the links asked in it,
+ *   and `degraded` too when a cancel kept one from being asked.
+ *
  * `open`, `fileChanged` and `close` call every link in order, each awaited before the next.
  * `status()`: this chain's id; state the worst of the links' states under the same order (`ready`
  * with no links); restarts summed; lastError the first link's that has one.
@@ -71,6 +90,9 @@ export class ChainResolver implements Resolver {
   readonly capabilities: ResolverCapabilities;
   private readonly links: readonly Resolver[];
   private definitions: DefinitionLookup | undefined;
+  /** What the links asked for in this round, and what this round is to answer. */
+  private owed: OwedSites = new Map();
+  private due: OwedSites = new Map();
 
   constructor(links: readonly Resolver[]) {
     this.links = [...links];
@@ -109,7 +131,12 @@ export class ChainResolver implements Resolver {
   ): Promise<ResolveBatch> {
     const { definitions } = this;
     if (definitions === undefined) throw new Error('workspace-not-open');
+    const due = this.due.get(filePath);
+    this.due.delete(filePath);
+    this.owed.delete(filePath);
     const kept = new Map<string, Resolution>();
+    for (const [id, site] of due ?? []) if (site.kept !== undefined) kept.set(id, site.kept);
+    const asking = new Map<string, Set<Resolver>>();
     const diagnostics = {
       resolverId: this.id,
       filePath,
@@ -124,18 +151,25 @@ export class ChainResolver implements Resolver {
 
     for (const link of this.links) {
       if (pending.length === 0) break;
+      const sent =
+        due === undefined ? pending : pending.filter(({ id }) => due.get(id)?.links.has(link));
+      if (sent.length === 0) continue;
       if (ctx?.token?.isCancellationRequested) {
         cancelled = true;
+        diagnostics.degraded ||= due !== undefined;
         break;
       }
-      const { resolutions, diagnostics: d } = await link.resolve(filePath, pending, ctx);
+      const { again, resolutions, diagnostics: d } = await link.resolve(filePath, sent, ctx);
       diagnostics.backend = worse(diagnostics.backend, d.backend);
       diagnostics.degraded ||= d.degraded;
       diagnostics.elapsedMs += d.elapsedMs;
       diagnostics.timedOutSites += d.timedOutSites;
+      const sentIds = new Set(sent.map(({ id }) => id));
+      for (const id of again ?? [])
+        if (sentIds.has(id)) asking.set(id, (asking.get(id) ?? new Set()).add(link));
       const byId = new Map(resolutions.map((r) => [r.refId, r]));
       pending = pending.filter((site) => {
-        const answer = byId.get(site.id);
+        const answer = sentIds.has(site.id) ? byId.get(site.id) : undefined;
         let best = kept.get(site.id);
         if (
           answer &&
@@ -148,6 +182,15 @@ export class ChainResolver implements Resolver {
       });
     }
 
+    const owed = new Map<string, Owed>();
+    for (const { id } of pending) {
+      const askers = [...(asking.get(id) ?? [])];
+      const links = new Set(askers.filter((link) => link.nextRound !== undefined));
+      diagnostics.degraded ||= links.size < askers.length;
+      if (links.size > 0) owed.set(id, { kept: kept.get(id), links });
+    }
+    if (owed.size > 0) this.owed.set(filePath, owed);
+
     const reason = cancelled ? 'cancelled' : 'no-resolver';
     return {
       resolutions: refs.map((ref) => {
@@ -157,6 +200,7 @@ export class ChainResolver implements Resolver {
           : weighFallback(ref, answer, definitions);
       }),
       diagnostics,
+      ...(owed.size > 0 ? { again: [...owed.keys()] } : {}),
     };
   }
 
@@ -186,6 +230,16 @@ export class ChainResolver implements Resolver {
     return new Map();
   }
 
+  async nextRound(): Promise<void> {
+    if (this.definitions === undefined) throw new Error('workspace-not-open');
+    this.due = this.owed;
+    this.owed = new Map();
+    const told = new Set(
+      [...this.due.values()].flatMap((sites) => [...sites.values()].flatMap((s) => [...s.links])),
+    );
+    for (const link of this.links) if (told.has(link)) await link.nextRound?.();
+  }
+
   status(): ResolverStatus {
     const states = this.links.map((l) => l.status());
     const lastError = states.find((s) => s.lastError !== undefined)?.lastError;
@@ -199,6 +253,8 @@ export class ChainResolver implements Resolver {
 
   async close(): Promise<void> {
     this.definitions = undefined;
+    this.owed.clear();
+    this.due.clear();
     for (const link of this.links) await link.close();
   }
 }

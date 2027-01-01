@@ -8,7 +8,6 @@ import type {
   Resolution,
   ResolutionReason,
   ResolverCapabilities,
-  ResolverStatus,
   ResolverWorkspace,
 } from './contract';
 import { fileURLToPath } from 'node:url';
@@ -128,12 +127,6 @@ const isUnknown = (types: readonly string[]): boolean =>
     ),
   );
 
-/** What the second look is shown: the files, without the bases of `cuts`; a file with none may be there too. */
-interface Look {
-  readonly texts: Texts;
-  readonly cuts: ReadonlyMap<WorkspacePath, readonly Cut[]>;
-}
-
 /**
  * id `ty`, precision `checker`; extensions `['.py', '.pyi']`, kinds `['call', 'import', 'base',
  * 'reference', 'type']`, host `headless`, maxConcurrentFiles 1. Which definers an answer reaches is
@@ -144,16 +137,20 @@ interface Look {
  * its `[[overrides]]` can turn the inference off for some files, and `replace-imports-with-any` makes the
  * modules it lists unknown. Either leaves sites open, with nothing said.
  *
- * THE SECOND LOOK (loop 15 decision 715). ty names no member of a class with a base it knows nothing of. When
- * the workspace has such a class, a second server is shown the same files without those bases (ty-bases.ts),
- * and fills the sites of a member that the first has no location for. It is strict: a member counts only
- * when it is certain which one it is (`placeKnown`), as the class itself or a base before the unknown one
- * declares it. The first server is not: it goes past a base it does not know to the declaring one after it.
- * In the seven projects of the benchmark it links 188 calls so, which stay as they were, and the second look
- * refuses 16 of the same kind.
+ * THE SECOND LOOK (loop 15 decisions 715 and 809). ty names no member of a class with a base it knows nothing of.
+ * When the workspace has such a class, and every file has been asked, ty is shown the same files without those
+ * bases (ty-bases.ts), and is asked again (`ResolveBatch.again`) about the sites of a member that it had no
+ * location for. It is strict: a member counts only when it is certain which one it is (`placeKnown`), as the class
+ * itself or a base before the unknown one declares it. The first look is not: it goes past a base ty does not know
+ * to the declaring one after it. In the seven projects of the benchmark it links 188 calls so, which stay as they
+ * were, and the second look refuses 16 of the same kind.
  *
  * CODE THAT ty MISJUDGES though the source settles it is shown to it another way (ty-text.ts), in one look or in
- * both. The second look also starts when it is shown a file otherwise than ty is.
+ * both. There is a second look too when it is shown a file otherwise than the first.
+ *
+ * WHAT A LOOK LEAVES is counted in that look and said once, at close (owner rule 346): what ty did not answer, and
+ * what it was not asked since the pass was cut, ty was given up, or the disk changed. A site that the second look
+ * is to answer is owed from the moment the first leaves it.
  *
  * Known limits. Each is a site left open, but 1, 2, 3, 8 and 9, which can give a WRONG link that says it is
  * certain:
@@ -195,47 +192,56 @@ export class TyResolver extends LspCheckerLink {
   });
   /** What ty is shown in place of what it misjudges; absent until it has said what the bases are. */
   private texts: Texts | undefined;
-  /** The second look: another server, shown the same files without what `cuts` names. */
-  private second: TyResolver | undefined;
+  /** The bases that the second look is shown each file without; absent when there is no second look. */
+  private cuts: ReadonlyMap<WorkspacePath, readonly Cut[]> | undefined;
+  /** Each file ty has: its text as cpg has it, and as ty was given it last. */
+  private readonly given = new Map<
+    WorkspacePath,
+    { readonly written: string; readonly shown: string }
+  >();
+  /** Whether the link is open; its server may have been given up all the same. */
+  private isOpen = false;
+  /** Whether ty is shown the files of the second look. */
+  private isSecond = false;
+  /** Whether it is being asked about a file. */
+  private isAsking = false;
   /** The sites of a member that ty has nothing for, of the file being resolved, by `refId`. */
   private readonly unnamed = new Set<string>();
+  /** How many sites of each file the second look has yet to answer. */
+  private readonly owed = new Map<WorkspacePath, number>();
   /** Where each `super().m()` of a file ty was given is asked again, by the site's id. */
   private readonly supers = new Map<WorkspacePath, ReadonlyMap<string, SuperAsk>>();
   /** The sites that the second look owed an answer. */
   private missed = 0;
   /** What ty read and the walk did not: it is not asked (loop 15 decision 770). */
   private changed: string | undefined;
-  /** The sites it was not asked for that. */
+  /** The sites of the first look that it was not asked for that, and those a cancel kept from it. */
   private skipped = 0;
+  private cancelled = 0;
   /** Whether ty left a base unsaid, so that the second look may lack a class. */
   private isPartial = false;
 
-  /** `look`: this is the second look; it says nothing of its own. */
-  constructor(
-    private readonly ty: TyOptions,
-    private readonly look?: Look,
-  ) {
+  constructor(private readonly ty: TyOptions) {
     super(ty);
   }
 
-  /**
-   * The second look is asked about the members at the same time; it answers those that ty, shown the whole
-   * file, names nothing for.
-   */
+  /** In the second look, `refs` are the sites that the first gave in `again`. */
   override async resolve(
     filePath: WorkspacePath,
     refs: readonly RefSite[],
     ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
+    if (!this.isOpen) throw new Error('workspace-not-open');
     if (this.changed === undefined) {
       const batch = await this.answers(filePath, refs, ctx);
-      if (!(await this.hasReadOtherwise())) return batch;
+      if (!(await this.hasReadOtherwise())) return this.settled(batch, refs);
       this.changed = UNKNOWN_CHANGE;
       await this.end();
     }
-    return this.notAsked(filePath, refs, ctx);
+    return this.settled(this.notAsked(filePath, refs, ctx), refs);
   }
 
+  /** What ty says of the sites, as the look it is in takes it. */
   private async answers(
     filePath: WorkspacePath,
     refs: readonly RefSite[],
@@ -247,24 +253,61 @@ export class TyResolver extends LspCheckerLink {
       await this.fileChanged(filePath, null);
     }
     this.unnamed.clear();
-    const members = this.second === undefined ? [] : refs.filter(isMember);
-    const [batch, look] = await Promise.all([
-      super.resolve(filePath, refs, ctx),
-      members.length === 0 ? undefined : this.second?.resolve(filePath, members, ctx),
-    ]);
-    const seen = new Map(look?.resolutions.map((answer) => [answer.refId, answer]));
-    let missed = 0;
+    this.isAsking = true;
+    const batch = await super.resolve(filePath, refs, ctx).finally(() => {
+      this.isAsking = false;
+    });
+    if (!this.isSecond) return batch;
     const resolutions = batch.resolutions.map((answer, i) => {
       const ref = refs[i];
-      if (ref === undefined || !this.unnamed.has(ref.id)) return answer;
-      const again = seen.get(ref.id);
-      if (again !== undefined && isKnownMember(again, ref)) return again;
-      if (this.isPartial || (again !== undefined && isLost(again))) missed += 1;
-      return answer;
+      return ref === undefined || answer.status === 'unresolved' || isKnownMember(answer, ref)
+        ? answer
+        : unresolved(ref, this.id, 'no-definition');
     });
+    return { ...batch, resolutions };
+  }
+
+  /**
+   * The one place where a site's answer is final, or is left for the second look: each site that has none is
+   * counted here, in the look that leaves it, but for those the server did not answer in the first (`sayLost`).
+   */
+  private settled(batch: ResolveBatch, refs: readonly RefSite[]): ResolveBatch {
+    const { filePath } = batch.diagnostics;
+    const open = batch.resolutions.filter(
+      (answer, i) =>
+        answer.status === 'unresolved' &&
+        refs[i] !== undefined &&
+        this.before(refs[i]) === undefined,
+    );
+    const cancelled = open.filter(({ reason }) => reason === 'cancelled').length;
+    let missed = 0;
+    let again: readonly string[] = [];
+    if (this.isSecond) {
+      this.owed.delete(filePath);
+      missed = open.filter(
+        (answer) => this.isPartial || answer.reason === 'cancelled' || isLost(answer),
+      ).length;
+    } else {
+      this.cancelled += cancelled;
+      const unnamed = open.filter(
+        (answer) => this.unnamed.has(answer.refId) && answer.reason === 'no-definition',
+      );
+      if (this.cuts !== undefined) again = unnamed.map(({ refId }) => refId);
+      else if (this.isPartial) missed = unnamed.length;
+      if (again.length > 0) this.owed.set(filePath, again.length);
+    }
     this.missed += missed;
-    const isDegraded = batch.diagnostics.degraded || missed > 0;
-    return { resolutions, diagnostics: { ...batch.diagnostics, degraded: isDegraded } };
+    const degraded = batch.diagnostics.degraded || missed + cancelled > 0;
+    return {
+      ...batch,
+      diagnostics: { ...batch.diagnostics, degraded },
+      ...(again.length > 0 ? { again } : {}),
+    };
+  }
+
+  /** What the server leaves unanswered in the second look is `missed`. */
+  protected override unanswered(sites: number): void {
+    if (!this.isSecond) super.unanswered(sites);
   }
 
   /**
@@ -274,7 +317,13 @@ export class TyResolver extends LspCheckerLink {
    */
   override async open(workspace: ResolverWorkspace): Promise<void> {
     const { surroundings } = this.ty;
-    if (surroundings === undefined || this.look !== undefined) return this.start(workspace);
+    this.isOpen = true;
+    this.isSecond = false;
+    this.owed.clear();
+    this.skipped = 0;
+    this.cancelled = 0;
+    this.missed = 0;
+    if (surroundings === undefined) return this.start(workspace);
     for (let left = MAX_STARTS; left > 0; left -= 1) {
       this.changed = await this.changedSince(surroundings);
       if (this.changed !== undefined) return;
@@ -286,7 +335,9 @@ export class TyResolver extends LspCheckerLink {
             : [],
         ),
       );
-      await Promise.all([this.askAll(imports), this.second?.askAll(imports)]);
+      await this.askAll(imports);
+      // The second look may write a file's first import that leads to the root folder (ty-text.ts, `parameters`).
+      if (this.cuts !== undefined) await this.definitionIn('from typing import TypeVar\n', 5);
       if (!(await surroundings.moved())) return;
       await this.end();
     }
@@ -310,15 +361,29 @@ export class TyResolver extends LspCheckerLink {
    * did, so once one has, each of its answers is looked at.
    */
   private async hasReadOtherwise(): Promise<boolean> {
-    if (this.ty.surroundings === undefined || this.look !== undefined) return false;
+    if (this.ty.surroundings === undefined) return false;
     return this.status().restarts > 0 && this.ty.surroundings.moved();
   }
 
-  /** Ends both servers, and forgets what they said. */
+  /**
+   * Begins the second look: ty is given its text of every file that it has otherwise, before the first question
+   * (loop 15 decision 772). That is the whole document, without the copies for `super()` of the first look. A
+   * server that starts again is given the same texts.
+   */
+  async nextRound(): Promise<void> {
+    if (!this.isOpen) throw new Error('workspace-not-open');
+    this.isSecond = true;
+    this.supers.clear();
+    for (const [filePath, { shown, written }] of this.given)
+      if (this.isOpen && this.textFor(filePath, written) !== shown)
+        await this.fileChanged(filePath, written);
+  }
+
+  /** Ends the server, and forgets what it said. */
   private async end(): Promise<void> {
-    await Promise.all([super.close(), this.second?.close()]);
-    this.second = undefined;
+    await super.close();
     this.texts = undefined;
+    this.given.clear();
     this.isPartial = false;
     this.unread.clear();
   }
@@ -330,7 +395,7 @@ export class TyResolver extends LspCheckerLink {
   ): ResolveBatch {
     const isCancelled = ctx?.token?.isCancellationRequested === true;
     const open = refs.filter((ref) => this.before(ref) === undefined).length;
-    if (!isCancelled) this.skipped += open;
+    if (!isCancelled && !this.isSecond) this.skipped += open;
     const reason = isCancelled ? 'cancelled' : 'backend-unavailable';
     return {
       resolutions: refs.map((ref) => unresolved(ref, this.id, reason)),
@@ -349,15 +414,12 @@ export class TyResolver extends LspCheckerLink {
   /**
    * Opens every file before the first question (`giveAll`), first of all those ty would misread an import of,
    * so no other file's answer rests on it either (loop 15 decision 686). Then asks
-   * ty about the bases of the classes, gives it each file that it misjudges written another way, and starts
-   * the second look when ty knows nothing of a base, or when that look is shown a file otherwise.
+   * ty about the bases of the classes, and gives it each file that it misjudges written another way. There is a
+   * second look when ty knows nothing of a base, or when that look is shown a file otherwise.
    */
   private async start(workspace: ResolverWorkspace): Promise<void> {
     await super.open(workspace);
-    for (const filePath of new Set([
-      ...this.ty.search.misread.keys(),
-      ...(this.look?.cuts.keys() ?? []),
-    ])) {
+    for (const filePath of this.ty.search.misread.keys()) {
       const path = absPath(workspace.rootPath, filePath);
       const text = await this.textOf(path);
       await this.fileChanged(filePath, text ?? '');
@@ -367,7 +429,7 @@ export class TyResolver extends LspCheckerLink {
       this.warn(`${filePath} could not be read; what other files use of it stays unresolved by ty`);
     }
     const { files } = this.ty;
-    if (files === undefined || this.look !== undefined) return;
+    if (files === undefined) return;
     const written = await this.readAll(workspace.rootPath, [...files.keys()]);
     // Not extracted, and still where an import may lead.
     const others = await this.readAll(
@@ -381,28 +443,15 @@ export class TyResolver extends LspCheckerLink {
     const facts = await this.factsOf(files, written);
     const texts = safely(textsOf(files, facts), this.perFile);
     this.texts = texts;
-    const cuts = new Map(basesToCut(files, facts.answerOf));
-    let isOther = cuts.size > 0;
+    const cuts = basesToCut(files, facts.answerOf);
     // Every file first: a rule may read another one and throw on it, and ty is to have that one as written.
-    const shown = [...written].map(([filePath, text]) => ({
-      filePath,
-      text,
-      looks: [texts.first(filePath, text), texts.second(filePath, text)] as const,
-    }));
-    for (const { filePath, looks, text } of shown) {
-      const [first, again] = looks;
+    const shown = [...written].map(([filePath, text]) => {
+      const first = texts.first(filePath, text);
+      return { filePath, text, first, isOther: texts.second(filePath, text) !== first };
+    });
+    for (const { filePath, first, text } of shown)
       if (first !== text) await this.fileChanged(filePath, text);
-      if (again === first && again === text) continue;
-      if (!cuts.has(filePath)) cuts.set(filePath, []);
-      isOther ||= again !== first;
-    }
-    if (!isOther) return;
-    const onWarning = (message: string): void => this.warn(message);
-    const second = new TyResolver({ ...this.ty, onWarning }, { cuts, texts });
-    await second.open(workspace);
-    await second.giveAll(written);
-    await second.giveAll(others);
-    this.second = second;
+    this.cuts = cuts.size > 0 || shown.some(({ isOther }) => isOther) ? cuts : undefined;
   }
 
   /** The text of each file that can be read. */
@@ -422,8 +471,7 @@ export class TyResolver extends LspCheckerLink {
    */
   private async giveAll(written: ReadonlyMap<WorkspacePath, string>): Promise<void> {
     for (const [filePath, text] of written)
-      if (!this.ty.search.misread.has(filePath) && this.look?.cuts.has(filePath) !== true)
-        await this.fileChanged(filePath, text);
+      if (!this.ty.search.misread.has(filePath)) await this.fileChanged(filePath, text);
   }
 
   /** What ty says of each base of the workspace and of each import that gives a class a parameter. */
@@ -539,55 +587,58 @@ export class TyResolver extends LspCheckerLink {
     }
   }
 
-  /** Every text ty is given, at any time, is without the modules it would misread. */
-  protected override shown(filePath: WorkspacePath, text: string): string {
+  /** What ty is given at any time; where each `super().m()` of the file is asked again goes with it. */
+  protected override shown(filePath: WorkspacePath, written: string): string {
+    const shown = this.textFor(filePath, written);
+    this.given.set(filePath, { written, shown });
+    return shown;
+  }
+
+  /** What the look is to be shown of `written`, always without the modules that ty would misread. */
+  private textFor(filePath: WorkspacePath, written: string): string {
     const misread = this.ty.search.misread.get(filePath);
-    const written =
-      this.look?.texts.second(filePath, text, this.look.cuts.get(filePath)) ??
-      this.texts?.first(filePath, text) ??
-      text;
-    const shown = misread === undefined ? written : withoutModules(written, misread.modules);
+    const without = (text: string): string =>
+      misread === undefined ? text : withoutModules(text, misread.modules);
+    if (this.isSecond)
+      return without(this.texts?.second(filePath, written, this.cuts?.get(filePath)) ?? written);
+    const first = without(this.texts?.first(filePath, written) ?? written);
     const file = this.ty.files?.get(filePath);
-    if (this.look !== undefined) return shown;
-    if (file === undefined) return shown;
-    const asWritten = misread === undefined ? text : withoutModules(text, misread.modules);
-    const copies = this.perFile(filePath, () => withSupers(shown, file), {
+    if (file === undefined) return first;
+    const copies = this.perFile(filePath, () => withSupers(first, file), {
       asks: new Map<string, SuperAsk>(),
-      text: asWritten,
+      text: without(written),
     });
     this.supers.set(filePath, copies.asks);
     return copies.text;
   }
 
-  /** The state of the server that is worse off, and both servers' restarts. */
-  override status(): ResolverStatus {
-    const own = super.status();
-    const other = this.second?.status();
-    if (other === undefined) return own;
-    const worse = own.state !== 'degraded' && other.state === 'degraded' ? other : own;
-    return { ...worse, restarts: own.restarts + other.restarts };
-  }
-
-  /** Says once what the pass did not get from ty, and why, before its servers end. */
+  /** Says once what the pass did not get from ty, and why, before its server ends. */
   override async close(): Promise<void> {
-    if (this.look !== undefined) return super.close();
+    this.isOpen = false;
+    const changed = `${this.changed ?? UNKNOWN_CHANGE} changed while the workspace was indexed`;
     if (this.skipped > 0)
+      this.warn(`ty was not asked ${String(this.skipped)} site(s): ${changed}; index again`);
+    if (this.cancelled > 0)
       this.warn(
-        `ty was not asked ${String(this.skipped)} site(s): ${this.changed ?? UNKNOWN_CHANGE} changed while the workspace was indexed; index again`,
+        `ty was not asked ${String(this.cancelled)} site(s): the run was cancelled; they keep python-path's answers`,
       );
     this.sayLost('ty', 'python-path');
-    if (this.missed > 0) {
+    // What the second look was never asked is missing from it too.
+    const missed = [...this.owed.values()].reduce((all, sites) => all + sites, this.missed);
+    if (missed > 0) {
+      const why = this.changed === undefined ? this.because() : ` (${changed})`;
       this.warn(
-        `ty's second look, at classes with a base it does not know, is short of ${String(this.missed)} site(s)${(this.isPartial ? this : this.second)?.because() ?? ''}; links to what such a class declares or inherits may be missing`,
+        `ty's second look, at classes with a base it does not know, is short of ${String(missed)} site(s)${why}; links to what such a class declares or inherits may be missing`,
       );
     }
-    // ty unpacks its standard library into its cache, and says nothing when it cannot.
-    const known = await this.definitionIn('len\n');
+    // ty unpacks its standard library into its cache, and says nothing when it cannot. A question that is open
+    // ends with the server at once, without this one first.
+    const known = this.isAsking ? undefined : await this.definitionIn('len\n');
     if (Array.isArray(known) && known.length === 0)
       this.warn(
         'ty finds no definition in the standard library, as when it cannot write its cache; calls into it stay unresolved',
       );
-    await Promise.all([super.close(), this.second?.close()]);
+    await this.end();
   }
 
   protected reads(filePath: WorkspacePath): boolean {
@@ -658,12 +709,15 @@ export class TyResolver extends LspCheckerLink {
       const answer = ask === undefined ? undefined : await placeSuper(ref, ask, ctx, sources);
       if (answer !== undefined && (answer.status !== 'unresolved' || isLost(answer))) return answer;
       this.unnamed.add(ref.id);
+      // Left for the second look, also while the server is warming.
+      if (!this.isSecond && this.cuts !== undefined)
+        return unresolved(ref, this.id, 'no-definition');
     }
     const misread = this.ty.search.misread.get(ref.filePath);
     const reached = await withinReach(ref, result, ctx, sources);
     const answer = await (misread === undefined
       ? placeTy(ref, reached, ctx, sources)
       : placeBlanked(ref, reached, ctx, sources, misread));
-    return this.look === undefined ? answer : placeKnown(ref, answer, ctx, sources);
+    return this.isSecond ? placeKnown(ref, answer, ctx, sources) : answer;
   }
 }

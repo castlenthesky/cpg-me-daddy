@@ -321,9 +321,10 @@ export class ReadRecorder {
     return this.readOutside;
   }
 
-  begin(path: WorkspacePath, own: ReadonlySet<string>): void {
+  /** `reads`: what the file has read in an earlier round (loop 15 decision 809), from which its recording goes on. */
+  begin(path: WorkspacePath, own: ReadonlySet<string>, reads?: FileReads): void {
     // REAL
-    this.recording = { path, own, reads: new Map() };
+    this.recording = { path, own, reads: new Map(reads) };
   }
 
   note(query: LookupQuery): void {

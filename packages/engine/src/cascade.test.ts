@@ -226,6 +226,22 @@ describe('ReadRecorder: what the links read while one file resolves', () => {
     expect([...recorder.end().keys()]).toEqual(['["dunderAll","c.py"]']);
   });
 
+  // Loop 15 decision 809: a file that is asked in a later round goes on from what it has read.
+  it('a begin with the reads of before goes on from them, and leaves those as they were', () => {
+    const recorder = new ReadRecorder(full);
+    recorder.begin(wp('b.py'), new Set());
+    recorder.lookup.isIndexed(wp('x.py'));
+    const first = recorder.end();
+    recorder.begin(wp('c.py'), new Set());
+    recorder.lookup.isIndexed(wp('z.py'));
+    recorder.end();
+    recorder.begin(wp('b.py'), new Set(['own']), first);
+    recorder.lookup.isIndexed(wp('y.py'));
+    recorder.lookup.hasSymbol('own');
+    expect([...recorder.end().keys()]).toEqual(['["isIndexed","x.py"]', '["isIndexed","y.py"]']);
+    expect([...first.keys()]).toEqual(['["isIndexed","x.py"]']);
+  });
+
   it('a read outside begin and end is untracked and recorded nowhere', () => {
     const before = new ReadRecorder(full);
     expect(before.untracked).toBe(false);

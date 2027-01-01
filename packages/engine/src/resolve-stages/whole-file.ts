@@ -13,7 +13,7 @@ export interface OpenedChain {
 }
 
 /** What came of one file: its batch, or the message of what threw; with every query it made by then. */
-type WholeFile =
+export type WholeFile =
   | { readonly kind: 'resolved'; readonly batch: ResolveBatch; readonly reads: FileReads }
   | { readonly kind: 'failed'; readonly message: string; readonly reads: FileReads };
 
@@ -113,8 +113,11 @@ function noteLoads(recorder: ReadRecorder, path: WorkspacePath, batch: ResolveBa
   }
 }
 
+const ownFqns = (file: ExtractedFile): ReadonlySet<string> =>
+  new Set(file.symbols.map((sym) => sym.fqn));
+
 /**
- * Resolves one file whole, recording what its links and its answers read. Never rejects: what throws
+ * Resolves one file whole, in the first round, recording what its links and its answers read. Never rejects: what throws
  * fails this file alone (loop 13 decision 562), and its recording ends with it.
  */
 export async function resolveWhole(
@@ -122,7 +125,7 @@ export async function resolveWhole(
   path: WorkspacePath,
   file: ExtractedFile,
 ): Promise<WholeFile> {
-  recorder.begin(path, new Set(file.symbols.map((sym) => sym.fqn)));
+  recorder.begin(path, ownFqns(file));
   try {
     let batch = await chain.resolve(path, file.refSites);
     const questions = [...siteQuestions(file), ...sitelessQuestions(file)];
@@ -133,6 +136,48 @@ export async function resolveWhole(
     noteAnswers(recorder, batch);
     noteLoads(recorder, path, batch);
     return { kind: 'resolved', batch, reads: recorder.end() };
+  } catch (error) {
+    return { kind: 'failed', message: errorMessage(error), reads: recorder.end() };
+  }
+}
+
+/** `first` with the answers of a later round: a link counts no site it asks for again, so the rest adds up. */
+function joined({ again: _again, ...first }: ResolveBatch, later: ResolveBatch): ResolveBatch {
+  const answers = new Map(later.resolutions.map((answer) => [answer.refId, answer]));
+  const [was, is] = [first.diagnostics, later.diagnostics];
+  return {
+    ...first,
+    resolutions: first.resolutions.map((answer) => answers.get(answer.refId) ?? answer),
+    diagnostics: {
+      ...was,
+      backend: is.backend,
+      degraded: was.degraded || is.degraded,
+      elapsedMs: was.elapsedMs + is.elapsedMs,
+      timedOutSites: was.timedOutSites + is.timedOutSites,
+    },
+    ...(later.again === undefined ? {} : { again: later.again }),
+  };
+}
+
+/**
+ * Asks the sites that `before` has in `again` once more (loop 15 decision 809). The recording goes on from what
+ * the file has read, so it has the reads of every round. Never rejects, as `resolveWhole`.
+ */
+export async function resolveAgain(
+  { chain, recorder }: OpenedChain,
+  path: WorkspacePath,
+  file: ExtractedFile,
+  before: Extract<WholeFile, { readonly kind: 'resolved' }>,
+): Promise<WholeFile> {
+  const again = new Set(before.batch.again);
+  recorder.begin(path, ownFqns(file), before.reads);
+  try {
+    const later = await chain.resolve(
+      path,
+      file.refSites.filter(({ id }) => again.has(id)),
+    );
+    noteAnswers(recorder, later);
+    return { kind: 'resolved', batch: joined(before.batch, later), reads: recorder.end() };
   } catch (error) {
     return { kind: 'failed', message: errorMessage(error), reads: recorder.end() };
   }
