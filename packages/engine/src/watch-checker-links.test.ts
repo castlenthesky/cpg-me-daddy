@@ -601,12 +601,12 @@ const TYPESCRIPT: readonly Case[] = [
     names: ['app.ts', 'low.ts'],
   },
   {
-    // A Python import asks about the folder too; this one asks about the file alone.
+    // app.ts asks about lib.ts alone, and lib.ts about the file in the folder, not about the folder.
     what: '13j: the folder of a module between them is deleted',
     files: {
       ...TS,
-      'pkg/mid.ts': makesTs('X').replace('./t', '../t'),
-      'lib.ts': "export { make } from './pkg/mid';\n",
+      'pkg/mid.ts': makesTs('X').replace('./t', '../t').replace('make', 'build'),
+      'lib.ts': "import { build } from './pkg/mid';\nexport const make = () => build();\n",
     },
     save: { 'pkg/': null },
     names: ['app.ts', 'lib.ts'],
