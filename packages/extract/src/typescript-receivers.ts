@@ -2755,6 +2755,8 @@ export function returnTypesOf(
     imported.has(name) || moduleScope.values.has(name) || moduleScope.types.has(name);
   // The nodes that wrap a declaration or a declarator's value, whose range the METHOD node may carry.
   const wrappers = new Map<string, readonly SyntaxNode[]>();
+  // The functions under a cast, which says what a call of them answers.
+  const recast = new Set<string>();
   const scopes: LexicalScope[] = [];
   // The start index of each member of a class body: a `constructor` there is the class's constructor.
   const classMembers = new Set<number>();
@@ -2765,7 +2767,9 @@ export function returnTypesOf(
     for (const candidate of [fn, ...(wrappers.get(syntaxRangeKey(fn)) ?? [])]) {
       const method = methodByRange.get(syntaxRangeKey(candidate));
       if (method === undefined) continue;
-      if (!facts.has(method.id)) facts.set(method.id, returnFactOf(fn, scopes, moduleBinds));
+      const isRecast = recast.has(syntaxRangeKey(fn));
+      if (!facts.has(method.id))
+        facts.set(method.id, isRecast ? {} : returnFactOf(fn, scopes, moduleBinds));
       return;
     }
   };
@@ -2796,6 +2800,7 @@ export function returnTypesOf(
           const value = declarator.childForFieldName('value');
           if (value !== null && RETURN_EXPRESSION_TYPES.has(value.type)) {
             wrappers.set(syntaxRangeKey(value), [declarator, node, ...outer]);
+            if (isCast(declarator)) recast.add(syntaxRangeKey(value));
           }
         }
         visitAll(node.namedChildren);

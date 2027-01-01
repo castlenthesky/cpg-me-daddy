@@ -269,9 +269,11 @@ export interface LanguageAdapter {
    * (decision 345), plain objects of SyntaxNode's shape that present the tree as the language's own AST
    * reads it, here of the whole tree. Absent: the request's root. Python's is
    * `repairSplats` (python-splat.ts). TypeScript's, TSX's and JavaScript's reads a parenthesized callee as the
-   * name in it and each declarator of a statement as a statement (typescript-views.ts; loop 13 decision 628), and
+   * name in it, a function in parentheses or under a cast that a declarator or `export default` binds as that function,
+   * and each declarator of a statement as a statement (typescript-views.ts; loop 13 decision 628, sprint 15N), and
    * is then `liftClasses` (class-expressions.ts; loop 13 decision 617): a class expression outside every function
-   * stands as a class declaration of the module, named by the file's `path`. JavaScript's begins with
+   * stands as a class declaration of the module, named by the file's `path`. TypeScript's and TSX's begins with
+   * `rebindOperators` (typescript-bang.ts; sprint 15N): `!`, `as` and `satisfies` on what they bind to. JavaScript's with
    * `repairAwaits` (javascript-await.ts; BMO-255, loop 13 decision 591), to which `path` says by `.mjs` that the
    * file is a module.
    */

@@ -35,7 +35,7 @@ import {
   typeScriptAdapter,
 } from './typescript';
 import { unreadNamesOf } from './typescript-uses';
-import { splitStatements, unwrapCallees } from './typescript-views';
+import { splitStatements, unwrapValues } from './typescript-views';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const JS_METHOD_TYPES = [
@@ -152,7 +152,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'anonymous default export',
     ['export_statement'],
-    'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
+    'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248, sprint 15N), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
     'destructuring variable declarator',
@@ -648,7 +648,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     parametersOf,
     treeFor: (root, path) =>
       liftClasses(
-        splitStatements(unwrapCallees(repairAwaits(root, path))),
+        splitStatements(unwrapValues(repairAwaits(root, path))),
         path,
         JAVASCRIPT_CLASSES,
       ),

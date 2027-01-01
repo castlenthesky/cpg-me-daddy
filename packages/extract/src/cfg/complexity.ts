@@ -106,12 +106,8 @@ export function complexityOf(cfg: MethodCfg, code: MethodCode): Complexity {
     for (let node = parts.pop(); node !== undefined; node = parts.pop()) {
       const operator = logicalOperator(node);
       if (operator !== undefined) operators.push({ at: operator.startIndex, text: operator.type });
-      const [left, ...rest] = node.namedChildren;
       if (operator !== undefined || TRANSPARENT.has(node.type)) {
         parts.push(...node.namedChildren);
-      } else if (left !== undefined && startsInMisreading(node)) {
-        parts.push(left);
-        stack.push(...rest.map((part) => ({ ...first, node: part })));
       } else {
         stack.push({ ...first, node });
       }
@@ -257,30 +253,6 @@ const TRANSPARENT: ReadonlySet<string> = new Set([
   'type_assertion',
   'non_null_expression',
 ]);
-
-/** The TypeScript expressions whose first part is an operand with nothing before it. */
-const OPERAND_FIRST: ReadonlySet<string> = new Set([
-  'binary_expression',
-  'member_expression',
-  'subscript_expression',
-  'call_expression',
-  'non_null_expression',
-]);
-
-/**
- * Whether the node's first operand is a misreading: tree-sitter-typescript binds a `!` after an operand
- * looser than a binary operator, so in `a && b! > c` the left of `>` is `(a && b)!`, and in `a && b!.c()` the
- * object of `.c` is. A `!` after a binary expression with no brackets is always one.
- */
-function startsInMisreading(node: SyntaxNode): boolean {
-  let first: SyntaxNode | undefined = node;
-  while (first !== undefined && OPERAND_FIRST.has(first.type)) {
-    const inner: SyntaxNode | undefined = first.namedChildren[0];
-    if (first.type === 'non_null_expression' && inner?.type === 'binary_expression') return true;
-    first = inner;
-  }
-  return false;
-}
 
 const LOGICAL: ReadonlySet<string> = new Set(['&&', '||', 'and', 'or']);
 

@@ -11,6 +11,11 @@
 // A callee under a type other than `any` answers what that type says, not what f declares: such a call has a field
 // `cast`, and a step that reads the type of what a call gives asks `isCast` first.
 //
+// FUNCTIONS (sprint 15N). `const f = ((a) => g(a)) as T` binds the function that `const f = (a) => g(a)` binds, and so do
+// `satisfies T`, `<T>`, `!` and parentheses alone; `export default` gives one the same way (16.2.3.7). So the value of
+// such a declarator or export reads as the function in it. Under a type other than `any` what it answers is what that
+// type says: the declarator has the field `cast` too.
+//
 // DECLARATORS. `const a = 1, b = 2;` is `const a = 1; const b = 2;` (14.3.1.2, 14.3.2.1). At the top level each
 // declarator is a statement of its own (`splitStatements`), exported when the statement is; its range is the
 // declarator's. In a function Pass A asks for the same of a `const` that declares a function (`declarationsOf`).
@@ -25,6 +30,13 @@ const GAP = String.raw`(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//.*(?!.))*`;
 const CLOSED = new RegExp(String.raw`\)(?=${GAP}(?:!${GAP})*(?:\?\.${GAP})?[(\x60<])`, 'g');
 /** `new (`. */
 const NEWED = new RegExp(String.raw`\bnew${GAP}\(`, 'g');
+
+/** What a value may start with that is a function in something else. */
+const VALUED = new RegExp(
+  String.raw`(?:=|\bdefault\b)${GAP}(?=[(<]|(?:async\b${GAP})?function\b)`,
+  'g',
+);
+const FUNCTION_VALUE = /^(?:arrow_function|function_expression|generator_function)$/;
 
 const CALLEE_FIELD: ReadonlyMap<string, string> = new Map([
   ['call_expression', 'function'],
@@ -59,9 +71,17 @@ const VALUE_AT: ReadonlyMap<string, number> = new Map([
   ['type_assertion', 1],
   ['sequence_expression', -1],
 ]);
+/** Those that a function may stand in and be what is bound. */
+const WRAPPERS: ReadonlySet<string> = new Set(
+  [...VALUE_AT.keys()].filter((type) => !/^(?:instantiation|sequence)_/.test(type)),
+);
 /** The wrappers that give their value another type. */
 const RETYPES = /^(?:as_expression|instantiation_expression|type_assertion)$/;
 const ANY = /^<?\s*any\s*>?$/;
+
+/** The type other than `any` that a wrapper of `parts` gives the `value` among them. */
+const typeIn = (parts: readonly SyntaxNode[], value: SyntaxNode | undefined) =>
+  parts.find((part) => part !== value && !ANY.test(part.text));
 
 /** The name or member access that a call of `raw` calls, when `raw` holds it in parentheses. */
 function calleeIn(raw: SyntaxNode): Callee | undefined {
@@ -75,14 +95,29 @@ function calleeIn(raw: SyntaxNode): Callee | undefined {
     const value = at === undefined ? undefined : parts.at(at);
     if (value === undefined || node.namedChildren.some(isDamage)) return undefined;
     kinds.add(node.type);
-    const others = parts.filter((part) => part !== value);
-    if (node.type === 'sequence_expression') before.push(...others);
-    else if (RETYPES.test(node.type)) cast ??= others.find(({ text }) => !ANY.test(text));
+    if (node.type === 'sequence_expression') before.push(...parts.filter((part) => part !== value));
+    else if (RETYPES.test(node.type)) cast ??= typeIn(parts, value);
     node = value;
   }
   const isIndirect = kinds.has('sequence_expression') && node.text === 'eval';
   if (!kinds.has('parenthesized_expression') || isDamage(node) || isIndirect) return undefined;
   return { node, before, ...(cast === undefined ? {} : { cast }) };
+}
+
+/** The function in the value of the declarator or default export `node`, when something is around it, and its `cast`. */
+function functionIn(node: SyntaxNode): Omit<Callee, 'before'> | undefined {
+  if (node.type !== 'variable_declarator' && node.type !== 'export_statement') return undefined;
+  const value = node.childForFieldName('value');
+  let inner = value ?? undefined;
+  let cast: SyntaxNode | undefined;
+  while (inner !== undefined && WRAPPERS.has(inner.type) && !inner.namedChildren.some(isDamage)) {
+    const parts = codeOf(inner);
+    const held = parts.at(VALUE_AT.get(inner.type) ?? 0);
+    if (RETYPES.test(inner.type)) cast ??= typeIn(parts, held);
+    inner = held;
+  }
+  if (inner === undefined || inner === value || !FUNCTION_VALUE.test(inner.type)) return undefined;
+  return { node: inner, ...(cast === undefined ? {} : { cast }) };
 }
 
 /** The class a value is, through parentheses and `satisfies`. */
@@ -134,20 +169,44 @@ function outOfParentheses(
   );
 }
 
+/** The declarator or export `node` with its function out of what is around it; undefined for none. */
+function outOfCasts(
+  node: SyntaxNode,
+  view: (part: SyntaxNode) => SyntaxNode,
+): SyntaxNode | undefined {
+  const found = functionIn(node);
+  const value = node.childForFieldName('value');
+  if (found === undefined || value === null) return undefined;
+  const read = (child: SyntaxNode): SyntaxNode => view(isSame(child, value) ? found.node : child);
+  return made(
+    node.type,
+    node,
+    [node.startIndex, node.endIndex],
+    () => node.namedChildren.map(read),
+    (field) => {
+      if (field === 'cast') return found.cast ?? null;
+      const child = node.childForFieldName(field);
+      return child === null ? null : read(child);
+    },
+  );
+}
+
 /** REAL: `node` with its callee out of its parentheses: a call that is in no tree (`await (f)<T>(x)`, as tsc reads it). */
 export const unwrapCallee = (node: SyntaxNode): SyntaxNode =>
   outOfParentheses(node, (part) => part) ?? node;
 
-/** REAL: whether the callee of the call or `new` `node` is under a type that says what it answers. */
+/** REAL: whether the callee of the call or `new` `node`, or the function of the declarator `node`, is under a type that says what it answers. */
 export const isCast = (node: SyntaxNode): boolean => node.childForFieldName('cast') !== null;
 
-/** REAL: the tree under `root` with each callee out of its parentheses (CALLEES, above); `root` itself when none is in any. */
-export function unwrapCallees(root: SyntaxNode): SyntaxNode {
+/** REAL: the tree under `root` with each callee and each bound function out of what is around it (CALLEES and FUNCTIONS, above); `root` itself when none is in any. */
+export function unwrapValues(root: SyntaxNode): SyntaxNode {
   const { text, startIndex: base } = root;
   // Where each match has its parenthesis.
   const candidates = [
     ...Array.from(text.matchAll(CLOSED), ({ index }) => base + index),
-    ...Array.from(text.matchAll(NEWED), ({ index, 0: found }) => base + index + found.length - 1),
+    ...[NEWED, VALUED].flatMap((each) =>
+      Array.from(text.matchAll(each), ({ index, 0: found }) => base + index + found.length - 1),
+    ),
   ].toSorted((a, b) => a - b);
   if (candidates.length === 0) return root;
 
@@ -156,6 +215,7 @@ export function unwrapCallees(root: SyntaxNode): SyntaxNode {
     if (!isAnyIn(candidates, node.startIndex, node.endIndex)) return;
     const callee = calleeOf(node);
     if (callee !== null && calleeIn(callee) !== undefined) places.push(callee.startIndex);
+    if (functionIn(node) !== undefined) places.push(node.startIndex);
     for (const child of node.namedChildren) find(child);
   };
   find(root);
@@ -164,7 +224,9 @@ export function unwrapCallees(root: SyntaxNode): SyntaxNode {
 
   const view = (node: SyntaxNode): SyntaxNode =>
     isAnyIn(places, node.startIndex, node.endIndex)
-      ? (outOfParentheses(node, view) ?? copy(node, node.startIndex, view))
+      ? (outOfParentheses(node, view) ??
+        outOfCasts(node, view) ??
+        copy(node, node.startIndex, view))
       : node;
   return view(root);
 }

@@ -68,7 +68,8 @@ import {
   openScopes,
   typeNamespacesOf,
 } from './opened-scopes';
-import { declarationsOf, splitStatements, unwrapCallee, unwrapCallees } from './typescript-views';
+import { rebindOperators } from './typescript-bang';
+import { declarationsOf, splitStatements, unwrapCallee, unwrapValues } from './typescript-views';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 
 const CLASS_NODE_TYPES = ['class_declaration', 'abstract_class_declaration'] as const;
@@ -249,7 +250,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'anonymous default export',
     ['export_statement'],
-    'A default function in parentheses emits no declaration (no name to emit); an anonymous default function, generator or arrow is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
+    'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248, sprint 15N), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
     'destructuring variable declarator',
@@ -1166,8 +1167,8 @@ function isAsyncFunctionExpression(fnNode: SyntaxNode): boolean {
 
 /**
  * REAL (BMO-248): the anonymous function, generator or arrow function that `statement`
- * (`export default <value>`) exports, else undefined. A parenthesised function, a class and every
- * other value are not one. Both grammars give an `export_statement` a `value` field only after
+ * (`export default <value>`) exports, else undefined. One in parentheses or under a cast is one (`treeFor`'s
+ * view has it bare); a class and every other value are not. Both grammars give an `export_statement` a `value` field only after
  * `default` (`export = f` has none), so no prefix check is needed.
  */
 function defaultFunctionValue(statement: SyntaxNode): SyntaxNode | undefined {
@@ -1611,7 +1612,7 @@ function readModuleExportStatement(stmt: SyntaxNode): readonly ModuleExport[] | 
  *   `{ name: 'default', local: <identifier> }`; an anonymous function, generator or arrow function:
  *   `{ name: 'default', local: 'default' }`, the METHOD `default` Pass A declares (BMO-248), unless
  *   the table holds another entry named `default` (then no `local`); any other default value (an
- *   anonymous class, a parenthesised function, a member expression, a literal): `{ name: 'default' }`,
+ *   anonymous class, a function that an operator gives, a member expression, a literal): `{ name: 'default' }`,
  *   no `local`; a value the grammar left MISSING (`export default ;`) makes the statement unreadable.
  * - `export { a, b as c, d as default }` (`export type { ... }` and inline `type` alike):
  *   `{ name: alias ?? name, local: name }` per specifier, a string alias read as its content;
@@ -3522,7 +3523,7 @@ export function makeTypeScriptAdapter(grammarId: 'typescript' | 'tsx'): Language
     compoundChildren: declarationsWithFunction,
     treeFor: (root: SyntaxNode, path: WorkspacePath) =>
       liftClasses(
-        splitStatements(openScopes(unwrapCallees(root), () => exportedNames(root))),
+        splitStatements(openScopes(unwrapValues(rebindOperators(root)), () => exportedNames(root))),
         path,
         TYPESCRIPT_CLASSES,
       ),
