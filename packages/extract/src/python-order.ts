@@ -19,6 +19,7 @@ import {
   withoutImportFallbacks,
 } from './python';
 import { bindsAny, type Scope, scopeModel } from './python-dotted';
+import { pythonFlow } from './python-flow';
 import { directly, nodesAt } from './python-local-functions';
 
 /** One place in a module or class body that binds a name, or unbinds it (`del`). */
@@ -216,7 +217,9 @@ function flowOf(
     facts: memo((forTypes: boolean) => {
       const locals = new Set([...names].flatMap(localsOf));
       const expanded = { origin, edges: taken(forTypes) };
-      return reachingFacts(cfg, expanded, flowsOf(names), locals, [], () => undefined);
+      return reachingFacts(cfg, expanded, flowsOf(names), locals, [], (clause) =>
+        pythonFlow.handlerName(clause),
+      );
     }),
     factsFrom: (from: number, name: string, forTypes: boolean) => {
       // A copy of the node to start from, for this one time it runs, well: in a loop it may run again.
@@ -228,13 +231,8 @@ function flowOf(
       }
       const expanded = { origin: [...origin, from], edges };
       const locals = localsOf(name);
-      return reachingFacts(
-        cfg,
-        expanded,
-        flowsOf([name]),
-        new Set(locals),
-        locals,
-        () => undefined,
+      return reachingFacts(cfg, expanded, flowsOf([name]), new Set(locals), locals, (clause) =>
+        pythonFlow.handlerName(clause),
       );
     },
   };
