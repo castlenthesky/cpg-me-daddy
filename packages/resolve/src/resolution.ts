@@ -1,5 +1,6 @@
 // REAL (U6c.1a): the shared status rank and the one spelling of "couldn't answer".
 import type {
+  DefinitionLookup,
   RefSite,
   Resolution,
   ResolutionReason,
@@ -55,4 +56,26 @@ export function ambiguous(
     resolvedBy,
     confidence: 0.5,
   };
+}
+
+/**
+ * `answer`, `ambiguous` when it is certain of what may not be there (loop 15 decision 736): a target
+ * that is an import's fallback (DefinitionLookup.importFallbacks), or a member of one, runs only where the
+ * import fails, and that depends on the machine. What stands in the fallback itself runs only then too, so
+ * there the answer stays certain. A fallback variable is no such target.
+ */
+export function weighFallback(
+  ref: RefSite,
+  answer: Resolution,
+  definitions: DefinitionLookup,
+): Resolution {
+  const { fqn, filePath } = answer.target ?? {};
+  // Only Python has the mark: no other file is asked.
+  if (answer.status !== 'resolved' || filePath === undefined || !/\.pyi?$/.test(filePath))
+    return answer;
+  const reader = filePath === ref.filePath ? ref.position : undefined;
+  const fallbacks = definitions.importFallbacks?.(filePath, reader) ?? [];
+  return fallbacks.some((fallback) => fqn?.startsWith(fallback) === true)
+    ? { ...answer, status: 'ambiguous', confidence: 0.5 }
+    : answer;
 }

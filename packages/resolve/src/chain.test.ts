@@ -8,11 +8,13 @@ import {
   CHAIN_CASES,
   FILE,
   link,
+  NO_DEFINITIONS,
   WORKSPACE,
+  wsPath,
   type MakeChain,
 } from '../test/chain-contract';
 import { ChainResolver } from './chain';
-import type { BackendState, CancellationLike, ResolveContext } from './contract';
+import type { BackendState, CancellationLike, DefinitionLookup, ResolveContext } from './contract';
 import { NullResolver } from './null';
 
 const real: MakeChain = (links) => new ChainResolver(links);
@@ -365,6 +367,37 @@ describe('ChainResolver: resolve', () => {
 function backendLink(id: string, backend: BackendState): ReturnType<typeof link> {
   return link(id, [at(A, ans('unresolved', 'not-warm'))], { diagnostics: { backend } });
 }
+
+// Loop 15 decision 736: which one runs depends on the machine, except for the code of the fallback itself.
+describe('ChainResolver: a target that stands in for an import', () => {
+  const D = wsPath('d.py');
+  const OWN = '`m.py`/Own#';
+  // `Kit` of d.py is a fallback, and so is `Own` of m.py, whose first row is inside it.
+  const definitions: DefinitionLookup = {
+    ...NO_DEFINITIONS,
+    importFallbacks: (path, reader) => {
+      if (path === D) return reader === undefined ? ['`d.py`/Kit#'] : [];
+      return path === FILE && reader?.row !== A.position.row ? [OWN] : [];
+    },
+  };
+
+  it.each([
+    ['the fallback', B, '`d.py`/Kit#', D, 'ambiguous', 0.5],
+    ['a member of it', B, '`d.py`/Kit#go().', D, 'ambiguous', 0.5],
+    ['a class whose name starts like it', B, '`d.py`/Kitten#', D, 'resolved', 0.9],
+    ['the fallback of the same file', B, OWN, FILE, 'ambiguous', 0.5],
+    ['the same, read inside it', A, OWN, FILE, 'resolved', 0.9],
+  ] as const)('%s', async (_what, site, fqn, filePath, status, confidence) => {
+    const target = { fqn, filePath };
+    const l1 = link('l1', [at(site, { status: 'resolved', target, confidence: 0.9 })]);
+    const chain = new ChainResolver([l1]);
+    await chain.open({ ...WORKSPACE, definitions });
+    const { resolutions } = await chain.resolve(FILE, [site]);
+    expect(resolutions).toStrictEqual([
+      { status, target, confidence, refId: site.id, resolvedBy: 'l1' },
+    ]);
+  });
+});
 
 describe('ChainResolver: diagnostics and status', () => {
   it('sums elapsed and timed-out sites, ORs degraded, over the links asked', async () => {

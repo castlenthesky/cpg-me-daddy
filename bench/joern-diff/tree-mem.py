@@ -4,29 +4,40 @@
 Usage: python3 -I tree-mem.py <out.json> <command> [args...]
 Passes on the command's output and its exit status (128 + n when signal n ended it).
 
-GNU time's "Maximum resident set size" is that of the LARGEST SINGLE process. cpg runs ty beside itself and
-joern-parse starts its language frontend in a second JVM, so that figure leaves memory out for both tools.
+GNU time's "Maximum resident set size" is that of the LARGEST SINGLE process. cpg runs ty beside itself, one
+server or two, and joern-parse a second JVM or astgen on some projects, so that figure can leave memory out.
 This one is a sum over the command and every process under it, taken again and again; the peak is the
 largest sum. A process whose parent has ended stays in it.
 
-Per process it is PSS: the process's own pages, and of a page that n processes share the nth part, so nothing
-counts twice. Reading PSS (/proc/<pid>/smaps_rollup) walks all the pages, 15 to 30 ms for each GB, and holds
-up the process meanwhile: read at every sample it made Joern 11% slower on 7 GB. So a sample reads RSS, which
-costs nothing, and takes off what the process shared (RSS - PSS) when PSS was last read. PSS is read again
-when a process has come or gone, and otherwise as often as PSS_SHARE of the time allows. Where PSS may not be
-read the figure is RSS, and `countedByRss` names the process. Linux only.
+A page that the tool shares with programs outside it counts in full: it would be there for the tool alone. A page
+that several processes of the tool share counts once. (PSS, which divides a page among all processes of the
+machine, is the wrong measure here: with 87 other programs on the same node binary it gave 9 MB for an idle node
+that holds 40.) So the sum is, over the processes of the tool:
+  own memory     RSS without the pages of files, less what a fork still shares with its parent
+  pages of files the program itself, libraries, mapped data: of each piece of a file, the most that one
+                 process has of it
+RSS is read at every sample and costs nothing. What is shared is in /proc/<pid>/smaps, and reading that walks all
+the pages and holds the process up meanwhile (read at every sample, it made Joern 11% slower on 7 GB). So it is
+read when a process has come or gone, while a fork shares memory with its parent, and otherwise for at most
+READ_SHARE of the time. Where it may not be read the figure is RSS, and `countedByRss` names the process.
+Linux only.
+
+It is a lower bound of the true peak, as the kernel's figure for one process is (which the kernel keeps to within
+about 1 MB). Between two readings, the pages of files that a process has taken in since count only when no other
+process of the tool runs the same program. Of a library that two different programs load, such a page can count
+twice until the next reading (libc and its like, 2 MB).
 
 It is a sample: a peak shorter than the gap between two samples can be missed. `longestGapS` says what the
 longest gap was. GNU time's figure is kept by the kernel and misses nothing, so for a tool that is one
 process it can be a little higher than this one.
 
 Writes: peakMB; atPeakS, when that was; atPeak, each process then, the largest first, as {command, mb};
-samples; everyS; longestGapS; pssReadS, the seconds spent reading PSS; countedByRss.
+samples; everyS; longestGapS; sharedReadS, the seconds spent reading what is shared; countedByRss.
 """
 import ctypes, json, os, subprocess, sys, time
 
 EVERY_S = 0.2
-PSS_SHARE = 0.005
+READ_SHARE = 0.005
 PR_SET_CHILD_SUBREAPER = 36
 PAGE_KB = os.sysconf('SC_PAGE_SIZE') // 1024
 
@@ -55,15 +66,75 @@ def descendants(root):
     return out
 
 
-def rss_kb(pid):
+def resident_kb(pid):
+    """(own memory, pages of files) of a process, as they are now."""
     statm = read(pid, 'statm')
-    return int(statm.split()[1]) * PAGE_KB if statm else 0
+    if not statm:
+        return 0, 0
+    _, resident, files = statm.split()[:3]
+    return (int(resident) - int(files)) * PAGE_KB, int(files) * PAGE_KB
 
 
-def shared_kb(pid):
-    """What to take off the RSS of a process to get its PSS; None when PSS may not be read."""
-    field = {line.split()[0]: line.split()[1] for line in (read(pid, 'smaps_rollup') or b'').splitlines()[1:]}
-    return int(field[b'Rss:']) - int(field[b'Pss:']) if b'Pss:' in field else None
+def program_of(pid):
+    try:
+        return os.readlink(f'/proc/{pid}/exe')
+    except OSError:
+        return None
+
+
+def mappings(pid):
+    """What smaps says: (KB of own memory that other processes have too, {piece of a file: KB}); None, not ours."""
+    smaps = read(pid, 'smaps')
+    if not smaps:
+        return None
+    shared, files, piece, kb = 0, {}, None, {}
+    for line in smaps.splitlines():
+        words = line.split()
+        if not words[0].endswith(b':'):
+            # 7f00-7f10 r--p <offset> <device> <inode> <path>; inode 0 is no file.
+            piece = (words[3], words[4], words[2]) if words[4] != b'0' else None
+            continue
+        if words[0] in (b'Rss:', b'Pss:', b'Anonymous:'):
+            kb[words[0]] = int(words[1])
+        if words[0] == b'Anonymous:':
+            if piece is None:
+                shared += kb[b'Rss:'] - kb[b'Pss:']
+            else:
+                # The pages of a file that the process has written to are its own.
+                files[piece] = files.get(piece, 0) + kb[b'Rss:'] - kb[b'Anonymous:']
+    return shared, files
+
+
+class Shared:
+    """What the processes of the tool share with each other, as it was when it was last read."""
+
+    def __init__(self, tree):
+        read_now = {pid: mappings(pid) for pid in tree}
+        self.unread = {pid for pid, found in read_now.items() if found is None}
+        found = {pid: m for pid, m in read_now.items() if m}
+        self.own = {pid: shared for pid, (shared, _) in found.items()}
+        self.forked = any(kb > 1024 for kb in self.own.values())
+        most = {}
+        for pid, (_, files) in found.items():
+            for piece, kb in files.items():
+                if kb > most.get(piece, (0, None))[0]:
+                    most[piece] = (kb, pid)
+        self.files = {pid: sum(files.values()) for pid, (_, files) in found.items()}
+        self.elsewhere = {
+            pid: sum(kb for piece, kb in files.items() if most.get(piece, (0, pid))[1] != pid)
+            for pid, (_, files) in found.items()
+        }
+        programs = [program_of(pid) for pid in tree]
+        self.alone = {pid for pid, program in zip(tree, programs) if programs.count(program) == 1}
+
+    def counts_kb(self, pid):
+        """What the process adds to the sum now."""
+        own, files = resident_kb(pid)
+        if pid in self.unread:
+            return own + files
+        if pid not in self.alone:
+            files = min(files, self.files[pid])
+        return max(0, own - self.own[pid]) + max(0, files - self.elsewhere[pid])
 
 
 def command_of(pid):
@@ -88,23 +159,23 @@ def main(out, command):
         return 127
     start = last = time.monotonic()
     peak, at_peak, peak_s, samples, longest, by_rss = 0, [], 0.0, 0, 0.0, set()
-    shared, pss_due, pss_read_s = {}, start, 0.0
+    shared, known, due, read_s = None, None, start, 0.0
     while True:
         now = time.monotonic()
         longest, last = max(longest, now - last), now
         tree = descendants(os.getpid())
-        if now >= pss_due or shared.keys() != set(tree):
+        if now >= due or known != set(tree) or shared.forked:
             begun = time.monotonic()
-            shared = {pid: shared_kb(pid) for pid in tree}
+            shared, known = Shared(tree), set(tree)
             took = time.monotonic() - begun
-            pss_read_s += took
-            pss_due = begun + took / PSS_SHARE
+            read_s += took
+            due = begun + took / READ_SHARE
         held = []
         for pid in tree:
-            kb = rss_kb(pid)
+            kb = shared.counts_kb(pid)
             if kb:
-                held.append((max(0, kb - (shared[pid] or 0)), command_of(pid)))
-                if shared[pid] is None:
+                held.append((kb, command_of(pid)))
+                if pid in shared.unread:
                     by_rss.add(held[-1][1])
         total = sum(kb for kb, _ in held)
         samples += 1
@@ -123,7 +194,7 @@ def main(out, command):
             'samples': samples,
             'everyS': EVERY_S,
             'longestGapS': round(longest, 3),
-            'pssReadS': round(pss_read_s, 3),
+            'sharedReadS': round(read_s, 3),
             'countedByRss': sorted(by_rss),
         }, f, indent=1)
         f.write('\n')

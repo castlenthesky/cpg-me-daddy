@@ -16,9 +16,10 @@ Link categories per project, projected from graded samples onto bucket populatio
 Memory: `cpg_rss_mb` and `joern_rss_mb` (projects.csv), `cpg_peak_rss_mb` and `joern_peak_rss_mb` (runs.csv)
 are the figures the page shows. What each one counts is said beside it, in `*_memory_counts`:
   all processes     the most all the tool's processes held at once (tree-mem.py; every run since it). THE RULE:
-                    it is the larger of the sampled sum and the largest process. The sum is sampled every
-                    0.2 s and can miss a short peak; the largest process is the kernel's own figure and misses
-                    none. Both are lower bounds of the true peak, so the larger one is the better.
+                    it is the larger of the sampled sum and the largest process. The sum counts a page that
+                    several of the tool's processes share once, is sampled every 0.2 s and can miss a short
+                    peak; the largest process is the kernel's own figure and misses none. Both are lower
+                    bounds of the true peak, so the larger one is the better.
   largest process   GNU time's figure, all that an older run measured; also for Joern files reused from one
   mixed             (runs.csv) some projects have the one, some the other
 Two figures compare only when they count the same. projects.csv keeps both parts: `*_all_processes_mb`, the

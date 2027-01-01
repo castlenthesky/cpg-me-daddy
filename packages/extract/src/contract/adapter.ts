@@ -99,7 +99,8 @@ export interface LanguageAdapter {
    * source order: Pass A sets `import_fallback: true` on a TYPE_DECL, METHOD or MEMBER whose
    * container child is an entry's `statement` and whose name is in its `names`, and Pass B marks the
    * import sites (and their IMPORT) of an import statement's names that are. `undefined` when the
-   * language has none.
+   * language has none. A name that the arms of an `if`/`else` bind differently is not marked: no mark
+   * does not say that the binding is certain.
    */
   importFallbacks?(root: SyntaxNode): readonly ImportFallback[] | undefined;
   /**

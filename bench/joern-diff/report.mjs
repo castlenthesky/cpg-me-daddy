@@ -64,7 +64,7 @@ const ci = (p, lo, hi) => (p === null ? '–' : `${pct(p)} (${pct(lo)}–${pct(h
 const treeMB = (step) => (step.mem ? `${fmt(step.mem.peakMB)} MB` : 'not measured');
 /** Why the one figure of a row is the larger of the two; dashboard-data.py has the same rule. */
 const MEMORY_RULE =
-  'The sum over all processes is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
+  'The sum over all processes counts a page that several of them share once. It is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
 /** The one figure of a corpus row, by that rule; the largest process alone is said to be that. */
 const memoryMB = (step) =>
   step.mem

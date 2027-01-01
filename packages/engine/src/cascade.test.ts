@@ -544,6 +544,33 @@ describe('fallbackNamed: keyed, answered and recorded like symbolsNamed (decisio
   });
 });
 
+// Loop 15 decision 736: importFallbacks is a read of another file like dunderAll, by path alone. A `reader` is
+// a place of the file being resolved, so it only comes with that file's own read, which is not recorded.
+describe('importFallbacks: answered and recorded by path (decision 736)', () => {
+  const ofB: LookupQuery = { method: 'importFallbacks', path: wp('b.py') };
+  const withFallbacks: DefinitionLookup = {
+    ...full,
+    importFallbacks: (path, reader) =>
+      reader === undefined ? [`${path}!K#`] : [`${path}!${String(reader.row)}`],
+  };
+
+  it('askLookup: the JSON of the answer with no reader, undefined for a lookup without the member', () => {
+    expect(askLookup(withFallbacks, ofB)).toBe('["b.py!K#"]');
+    expect(askLookup(full, ofB)).toBe('undefined');
+  });
+
+  it('the recorder answers as the lookup does, reader and all, and notes the other file once', () => {
+    const recorder = new ReadRecorder(withFallbacks);
+    const { lookup } = recorder;
+    recorder.begin(wp('a.py'), new Set());
+    expect(lookup.importFallbacks?.(wp('a.py'), { row: 7, column: 0 })).toEqual(['a.py!7']);
+    expect(lookup.importFallbacks?.(wp('b.py'))).toEqual(['b.py!K#']);
+    lookup.importFallbacks?.(wp('b.py'));
+    expect([...recorder.end().values()]).toEqual([ofB]);
+    expect('importFallbacks' in new ReadRecorder(full).lookup).toBe(false);
+  });
+});
+
 // BMO-187 (controller decision 347f Q3 B): exactDunderAll is a lookup read like dunderAll (path
 // only), so the watch's cascade (INV-27) records it, and a save that changes it, or changes which
 // definer symbolNamed passes over (347f Q2), names its readers. Expected values from cascade.ts's

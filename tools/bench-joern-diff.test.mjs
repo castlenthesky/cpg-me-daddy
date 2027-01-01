@@ -3,7 +3,8 @@
 // so. Vitest collects no test under bench/, so this file stands here. The planted programs hold amounts that
 // the test chooses; an interpreter of Python adds about 10 MB each.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once as next } from 'node:events';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -69,19 +70,22 @@ const must = (command, args) => {
   if (status !== 0 || stderr !== '') throw new Error(`${args[0]}: exit ${status}: ${stderr}`);
 };
 
-/** Runs `program` (Python) under tree-mem.py; its record and what the command gave. */
-const sample = (program) => {
+/** Runs a command under tree-mem.py; its record and what the command gave. */
+const sampleOf = (...command) => {
   const out = join(dir, 'mem.json');
-  const given = run('python3', [
-    '-I',
-    join(BENCH, 'tree-mem.py'),
-    out,
-    'python3',
-    '-I',
-    '-c',
-    program,
-  ]);
+  const given = run('python3', ['-I', join(BENCH, 'tree-mem.py'), out, ...command]);
   return { ...given, mem: JSON.parse(readFileSync(out, 'utf8')) };
+};
+/** The same for a program in Python. */
+const sample = (program) => sampleOf('python3', '-I', '-c', program);
+/** Python that takes all of `file` into memory, as the pages of the file itself. */
+const mapped = (file) =>
+  `import mmap, os, sys, time; f = open(${JSON.stringify(file)}, 'rb'); m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ); sum(m[i] for i in range(0, len(m), 4096))`;
+/** Starts programs beside the tool, and waits until each has said that it is ready. */
+const beside = async (count, ...command) => {
+  const children = Array.from({ length: count }, () => spawn(command[0], command.slice(1)));
+  await Promise.all(children.map((child) => next(child.stdout, 'data')));
+  return children;
 };
 /** Python that holds `mb` MB for a second. */
 const hold = (mb) => `import time; held = b'x' * (${mb} << 20); time.sleep(1)`;
@@ -127,6 +131,56 @@ describe.skipIf(process.platform !== 'linux')(
       );
       expect(mem.peakMB).toBeGreaterThanOrEqual(192);
       expect(mem.peakMB).toBeLessThan(192 + INTERPRETERS_MB);
+    });
+
+    describe('a file of 128 MB that a program outside the tool has in memory too', () => {
+      let file;
+      let outsiders;
+      beforeAll(async () => {
+        file = join(dir, 'mapped');
+        writeFileSync(file, Buffer.alloc(128 << 20, 1));
+        const ready = `${mapped(file)}; print('ready', flush=True); time.sleep(60)`;
+        outsiders = await beside(3, 'python3', '-I', '-c', ready);
+      });
+      afterAll(() => {
+        for (const child of outsiders) child.kill();
+      });
+
+      it('counts in full for the tool', () => {
+        const { mem } = sample(`${mapped(file)}; time.sleep(1)`);
+        expect(mem.peakMB).toBeGreaterThanOrEqual(128);
+        expect(mem.peakMB).toBeLessThan(128 + INTERPRETERS_MB);
+      });
+
+      it('counts once for two processes of the tool', () => {
+        const { mem } = sample(
+          `import subprocess, sys; a = [subprocess.Popen([sys.executable, '-I', '-c', ${JSON.stringify(`${mapped(file)}; time.sleep(1)`)}]) for _ in range(2)]; [p.wait() for p in a]`,
+        );
+        expect(mem.peakMB).toBeGreaterThanOrEqual(128);
+        expect(mem.peakMB).toBeLessThan(128 + INTERPRETERS_MB);
+      });
+    });
+
+    it('gives an idle node what the kernel says it holds, with other nodes beside it', async () => {
+      const others = await beside(
+        4,
+        process.execPath,
+        '-e',
+        `console.log('ready'); setTimeout(() => {}, 60_000)`,
+      );
+      // ru_maxrss: the kernel's own count for this one process, in KB.
+      const { mem, stdout } = sampleOf(
+        process.execPath,
+        '-e',
+        'setTimeout(() => console.log(process.resourceUsage().maxRSS), 1500)',
+      );
+      for (const child of others) child.kill();
+      const kernelMB = Number(stdout) / 1024;
+      expect(kernelMB).toBeGreaterThan(20);
+      expect(mem.peakMB).toBeGreaterThan(kernelMB * 0.95);
+      // Nor above it. The kernel keeps this count roughly, per processor: for an idle node of 41,564 KB by its
+      // pages (smaps) it said 41,220.
+      expect(mem.peakMB).toBeLessThan(kernelMB * 1.05);
     });
 
     it('counts a shared page again once a process has its own copy: a fork that overwrites 128 MB', () => {
@@ -350,7 +404,7 @@ describe('the memory figure, from a run to the page', () => {
     ]);
     expect([row.cpg_all_processes_mb, row.joern_all_processes_mb]).toEqual(['90.0', '700.0']);
     const rule =
-      'The sum over all processes is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
+      'The sum over all processes counts a page that several of them share once. It is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
     const tables = readFileSync(join(docs, 'corpus/2027-01-02/tables.md'), 'utf8');
     expect(tables).toContain('| new | pythonsrc | 1 | 2.0 s | 100 MB | 2.0 s | 4.0 s | 700 MB |');
     expect(tables).toContain(rule);
