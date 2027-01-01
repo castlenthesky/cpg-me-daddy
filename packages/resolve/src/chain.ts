@@ -186,6 +186,9 @@ export class ChainResolver implements Resolver {
     return new Map();
   }
 
+  /** SEAT (sprint 15R RED): no link is told of a later round, and no batch has `again`. */
+  async nextRound(): Promise<void> {}
+
   status(): ResolverStatus {
     const states = this.links.map((l) => l.status());
     const lastError = states.find((s) => s.lastError !== undefined)?.lastError;

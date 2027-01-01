@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import { fakeLsp, loc, settle, type Handler, type Handling } from '../test/fake-lsp';
 import { SUITE_DEFINITIONS, verifyResolverContract } from '../test/resolver-contract';
-import type { LookupPythonClass, RefSite } from './contract';
+import type { LookupPythonClass, RefSite, ResolveBatch, ResolveContext } from './contract';
 import type { PythonFile } from './python-scripts';
 import { tyOutside, TyResolver, type TyOptions } from './ty';
 
@@ -449,12 +449,81 @@ const placeOf = (params: unknown): string => {
 };
 const typed = (value: string): Handling => ({ result: { contents: { value } } });
 
+type Asked = readonly [file: typeof USE, refs: readonly RefSite[], ctx?: ResolveContext];
+/**
+ * Asks as a resolve pass does (C-RESOLVE, `again`): every file, then, once the link has been told of the next
+ * round, what it asked for again. Each file's batch as the pass gives it.
+ */
+async function passOver(link: TyResolver, files: readonly Asked[]): Promise<ResolveBatch[]> {
+  const batches: ResolveBatch[] = [];
+  for (const [file, refs, ctx] of files) batches.push(await link.resolve(file, refs, ctx));
+  if (batches.some(({ again }) => again !== undefined)) await link.nextRound();
+  for (const [i, [file, refs, ctx]] of files.entries()) {
+    const { again, ...batch } = batches[i] ?? (await link.resolve(file, refs, ctx));
+    if (again === undefined) continue;
+    const open = refs.filter(({ id }) => again.includes(id));
+    const { diagnostics: later, resolutions } = await link.resolve(file, open, ctx);
+    const answers = new Map(resolutions.map((answer) => [answer.refId, answer]));
+    batches[i] = {
+      resolutions: batch.resolutions.map((answer) => answers.get(answer.refId) ?? answer),
+      diagnostics: {
+        ...batch.diagnostics,
+        degraded: batch.diagnostics.degraded || later.degraded,
+        timedOutSites: batch.diagnostics.timedOutSites + later.timedOutSites,
+      },
+    };
+  }
+  return batches;
+}
+async function askBoth(link: TyResolver, ...site: Asked): Promise<ResolveBatch> {
+  const [batch] = await passOver(link, [site]);
+  if (batch === undefined) throw new Error('no batch');
+  return batch;
+}
+
+/** A link whose `handler` is told the look it is asked in, and what was sent in each. */
+function inLooks(over: Partial<TyOptions>, handler: Handler) {
+  const began = [{ notifications: 0, requests: 0 }];
+  const made = linkOf(over, (method, params) => handler(method, params, began.length - 1));
+  const { fake, link } = made;
+  const next = link.nextRound.bind(link);
+  link.nextRound = async () => {
+    began.push({ notifications: fake.notifications.length, requests: fake.requests.length });
+    await next();
+  };
+  const during = <T>(sent: readonly T[], what: 'notifications' | 'requests', look: number): T[] =>
+    began[look] === undefined ? [] : sent.slice(began[look][what], began[look + 1]?.[what]);
+  return {
+    ...made,
+    /** Every text of `b/use.py` that was given in the look. */
+    given: (look: number): unknown[] =>
+      textsOf({ ...fake, notifications: during(fake.notifications, 'notifications', look) }, 0),
+    /** What was given in the look, by file, in order. */
+    files: (look: number): string[] =>
+      during(fake.notifications, 'notifications', look).flatMap(({ method, params }) => {
+        const document = isRecord(params) ? params['textDocument'] : undefined;
+        return /did(?:Open|Change)$/.test(method) && isRecord(document)
+          ? [String(document['uri']).replace('file:///ws/', '')]
+          : [];
+      }),
+    /** The places asked for a definition in the look, but for a base's own and the probe at close. */
+    askedIn: (look: number): string[] =>
+      during(fake.requests, 'requests', look)
+        .filter(({ method }) => method === 'textDocument/definition')
+        .map(({ params }) => placeOf(params))
+        .filter((place) => place !== '0:8' && place !== '0:0'),
+  };
+}
+
 /** What was said of the sites, by either look. */
 const bothLooks = (warnings: readonly string[]): readonly string[] =>
   warnings.filter((warning) => !warning.includes('standard library'));
 
-// Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5. Server 0 is ty as before; server 1, the
-// second look, is given the classes without the bases ty does not know.
+const secondShortOf = (sites: number): unknown =>
+  expect.stringMatching(new RegExp(`second look.* ${String(sites)} site\\(s\\)`));
+
+// Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5, as amended by decision 809: the second look is
+// the same server's. Once every file has been asked, it is given the classes without the bases it does not know.
 describe('the second look, at classes with a base ty does not know', () => {
   const OPEN = 'class A(Unres):\n    def f(self): self.x.go()\n';
   const MORE = wsPath('b/more.py');
@@ -485,7 +554,7 @@ describe('the second look, at classes with a base ty does not know', () => {
   };
 
   const BASE_AT = '0:8';
-  type Said = (place: string, server: number) => Handling | undefined;
+  type Said = (place: string, look: number) => Handling | undefined;
   /**
    * ty: the base is `type`; every other definition is what `defined` says, else nothing; the type of any
    * other name is what `hovered` says.
@@ -516,7 +585,7 @@ describe('the second look, at classes with a base ty does not know', () => {
     symbolAt: (_file: string, row: number) => NAMED.get(row),
   };
   async function looked(handler: Handler, over: Partial<TyOptions> = {}) {
-    const made = linkOf(
+    const made = inLooks(
       {
         files: ONE,
         readText: async () => OPEN,
@@ -528,12 +597,6 @@ describe('the second look, at classes with a base ty does not know', () => {
     await made.link.open({ rootPath: '/ws', definitions });
     return made;
   }
-  /** The places the server `n` was asked the definition of, but for the base's own. */
-  const askedOf = (fake: ReturnType<typeof fakeLsp>, n: number): string[] =>
-    fake.requests
-      .filter(({ method, server: s }) => method === 'textDocument/definition' && s === n)
-      .map(({ params }) => placeOf(params))
-      .filter((place) => place !== BASE_AT && place !== '0:0');
   const second: Said = (_, n) => (n === 1 ? PART : undefined);
 
   it.each([
@@ -541,10 +604,11 @@ describe('the second look, at classes with a base ty does not know', () => {
     // `Al = Box[Unres]`, `class A(Al)`: an argument is no class above A.
     "<class 'Box[Unknown]'>",
     "<class 'Box[int | None]'>",
-  ])('ty knows every base, %s: no other server starts (condition 1)', async (type) => {
-    const { fake, link } = await looked(server(type, second));
-    const { resolutions } = await link.resolve(USE, [go]);
-    expect(fake.servers).toHaveLength(1);
+  ])('ty knows every base, %s: there is no second look (condition 1)', async (type) => {
+    const { link } = await looked(server(type, second));
+    const batch = await link.resolve(USE, [go]);
+    const { resolutions } = batch;
+    expect(batch).not.toHaveProperty('again');
     expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
     await link.close();
   });
@@ -568,21 +632,24 @@ describe('the second look, at classes with a base ty does not know', () => {
     "<class 'A'> | <class 'B'>",
     "<class 'A'> & Unknown",
   ])(
-    'a base of type %s: another server, with the same settings, is shown the class without it',
+    'a base of type %s: the same server is shown the class without it, and asked what it left open',
     async (type) => {
-      const { fake, link } = await looked(server(type, second));
-      const { resolutions, diagnostics } = await link.resolve(USE, [go]);
-      expect(fake.servers).toHaveLength(2);
-      const settings = fake.requests.filter(({ method }) => method === 'initialize');
-      expect(settings[1]?.params).toEqual(settings[0]?.params);
-      expect(textsOf(fake, 0)).toEqual([OPEN]);
-      expect(textsOf(fake, 1)).toEqual([OPEN.replace('Unres', '     ')]);
+      const { fake, given, link } = await looked(server(type, second));
+      const first = await link.resolve(USE, [go]);
+      expect(first.again).toEqual(['go']);
+      // Still to be asked: nothing is missing yet.
+      expect(first.diagnostics).toMatchObject({ degraded: false, timedOutSites: 0 });
+      await link.nextRound();
+      const { again, diagnostics, resolutions } = await link.resolve(USE, [go]);
+      expect(again).toBeUndefined();
+      expect(fake.servers).toHaveLength(1);
+      expect([given(0), given(1)]).toEqual([[OPEN], [OPEN.replace('Unres', '     ')]]);
       expect(resolutions).toMatchObject([
         { refId: 'go', status: 'resolved', target: { fqn: '`m.py`/Part#go().' }, resolvedBy: 'ty' },
       ]);
       expect(diagnostics.degraded).toBe(false);
       await link.close();
-      expect(fake.servers.map(({ alive }) => alive())).toEqual([false, false]);
+      expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
     },
   );
 
@@ -613,7 +680,7 @@ describe('the second look, at classes with a base ty does not know', () => {
     const SHOWN = 'class A(Mixin,';
     const HIDDEN = 'class A(      ';
     const HERE = 'file:///ws/b/use.py';
-    /** The text of A that the second server has; `defined`: where ty places what is asked, by its place. */
+    /** The text of A in the second look; `defined`: where ty places what is asked, by its place. */
     async function shownWith(
       line: string,
       written: string,
@@ -633,7 +700,7 @@ describe('the second look, at classes with a base ty does not know', () => {
         '3:8': { result: [loc(HERE, 2, 6)] },
         ...defined,
       };
-      const { fake, link, warnings } = await looked(
+      const { given, link, warnings } = await looked(
         (method, params, n) => {
           const place = placeOf(params);
           if (method === 'textDocument/hover')
@@ -659,10 +726,9 @@ describe('the second look, at classes with a base ty does not know', () => {
           },
         },
       );
-      const [given] = textsOf(fake, 1);
-      await link.resolve(USE, [go]);
+      await askBoth(link, USE, [go]);
       await link.close();
-      return { row: String(given).split('\n')[3] ?? '', warnings: bothLooks(warnings) };
+      return { row: String(given(1)[0]).split('\n')[3] ?? '', warnings: bothLooks(warnings) };
     }
     const IMPORT = { result: [loc(HERE, 0, 16)] };
 
@@ -723,30 +789,17 @@ describe('the second look, at classes with a base ty does not know', () => {
     });
   });
 
-  it('what its server says of a setting is a warning of the link', async () => {
-    const { fake, link, warnings } = await looked(server('Unknown', second));
-    fake.servers[1]?.send({
-      jsonrpc: '2.0',
-      method: 'window/showMessage',
-      params: { type: 1, message: 'unknown rule' },
-    });
-    await settle();
-    await link.close();
-    expect(warnings.filter((warning) => warning.includes('unknown rule'))).toEqual([
-      expect.stringContaining('ty: unknown rule'),
-    ]);
-  });
-
-  it('what ty would misread is hidden from it too, before its first question (decision 686)', async () => {
+  it('what ty would misread is hidden in it too (decision 686)', async () => {
     const text = `${OPEN}from tests.fake import Fake\n`;
-    const { fake, link } = await looked(server('Unknown', second), {
+    const { given: givenIn, link } = await looked(server('Unknown', second), {
       readText: async () => text,
       search: {
         extraPaths: [],
         misread: new Map([[USE, { modules: new Set(['tests.fake']), wildcards: [] }]]),
       },
     });
-    const given = textsOf(fake, 1);
+    await askBoth(link, USE, [go]);
+    const given = givenIn(1);
     expect(given).toHaveLength(1);
     expect(given[0]).toHaveLength(text.length);
     expect(given[0]).toMatch(/^class A\( {5}\):\n.*\nfrom .{10} import Fake\n$/u);
@@ -784,75 +837,142 @@ describe('the second look, at classes with a base ty does not know', () => {
   });
 
   // Decision 772: ty works out again what it knew each time it is given another file.
-  it.each([
-    ['ty', 0],
-    ['the second look', 1],
-  ])(
-    '%s has every file, also one with nothing to ask of, before its first question',
-    async (_, n) => {
-      const REST = wsPath('b/rest.py');
-      // Read by the walk, and not extracted: ty reads it all the same when an import leads there.
-      const paths = [USE, MORE, REST, wsPath('b/broken.py'), wsPath('b/s.pyi'), wsPath('b/x.ts')];
-      const atQuestion: string[][] = [];
-      const made: { fake?: ReturnType<typeof fakeLsp> } = {};
-      const base = server('Unknown', second);
-      const { fake, link } = linkOf(
-        {
-          files: new Map([
-            [USE, fileWith([baseSite], [A])],
-            [MORE, fileWith([], [{ ...A, bases: [] }])],
-            [REST, fileWith([], [])],
-          ]),
-          indexed: () => ({ directories: {}, paths }),
-          readText: async () => OPEN,
-          search: { extraPaths: [], misread: new Map() },
-        },
-        (method, params, at) => {
-          if (method.startsWith('textDocument/') && at === n) {
-            const given: string[] = [];
-            for (const sent of made.fake?.notifications ?? []) {
-              if (sent.server !== n || sent.method !== 'textDocument/didOpen') continue;
-              if (isRecord(sent.params) && isRecord(sent.params['textDocument']))
-                given.push(String(sent.params['textDocument']['uri']));
-            }
-            atQuestion.push(given.toSorted());
+  it('ty has every file, also one with nothing to ask of, before its first question', async () => {
+    const REST = wsPath('b/rest.py');
+    // Read by the walk, and not extracted: ty reads it all the same when an import leads there.
+    const paths = [USE, MORE, REST, wsPath('b/broken.py'), wsPath('b/s.pyi'), wsPath('b/x.ts')];
+    const atQuestion: string[][] = [];
+    const made: { fake?: ReturnType<typeof fakeLsp> } = {};
+    const base = server('Unknown', second);
+    const { fake, link } = linkOf(
+      {
+        files: new Map([
+          [USE, fileWith([baseSite], [A])],
+          [MORE, fileWith([], [{ ...A, bases: [] }])],
+          [REST, fileWith([], [])],
+        ]),
+        indexed: () => ({ directories: {}, paths }),
+        readText: async () => OPEN,
+        search: { extraPaths: [], misread: new Map() },
+      },
+      (method, params, n) => {
+        if (method.startsWith('textDocument/')) {
+          const given: string[] = [];
+          for (const sent of made.fake?.notifications ?? []) {
+            if (sent.server !== 0 || sent.method !== 'textDocument/didOpen') continue;
+            if (isRecord(sent.params) && isRecord(sent.params['textDocument']))
+              given.push(String(sent.params['textDocument']['uri']));
           }
-          return base(method, params, at);
-        },
-      );
-      made.fake = fake;
-      await link.open({ rootPath: '/ws', definitions });
-      await link.resolve(USE, [go]);
-      await link.close();
-      expect(atQuestion[0]).toEqual([
-        'file:///ws/b/broken.py',
-        'file:///ws/b/more.py',
-        'file:///ws/b/rest.py',
-        'file:///ws/b/s.pyi',
-        'file:///ws/b/use.py',
-      ]);
-    },
-  );
+          atQuestion.push(given.toSorted());
+        }
+        return base(method, params, n);
+      },
+    );
+    made.fake = fake;
+    await link.open({ rootPath: '/ws', definitions });
+    await link.resolve(USE, [go]);
+    await link.close();
+    expect(atQuestion[0]).toEqual([
+      'file:///ws/b/broken.py',
+      'file:///ws/b/more.py',
+      'file:///ws/b/rest.py',
+      'file:///ws/b/s.pyi',
+      'file:///ws/b/use.py',
+    ]);
+  });
+
+  it('in the second look every file whose text differs from what ty has is given before the first question, and no other', async () => {
+    const CALLS_UP = 'class B(Known):\n    def f(self): super().go()\n';
+    const SAME = 'x = 1\n';
+    const texts = new Map([
+      ['/ws/b/use.py', OPEN],
+      ['/ws/b/more.py', OPEN],
+      ['/ws/b/up.py', CALLS_UP],
+      ['/ws/b/same.py', SAME],
+    ]);
+    const [UP, PLAIN] = [wsPath('b/up.py'), wsPath('b/same.py')];
+    const known = { ...baseSite, id: 'known', filePath: UP, nameParts: ['Known'] };
+    const up: RefSite = {
+      ...go,
+      id: 'up',
+      filePath: UP,
+      position: { row: 1, column: 25 },
+      nameParts: ['go'],
+      computedReceiver: true,
+      scope: 'f',
+    };
+    const B: LookupPythonClass = {
+      ...A,
+      name: 'B',
+      bases: [{ parts: ['Known'], subscript: false, site: 'known' }],
+      members: [{ name: 'f', kind: 'def', conditional: false, node: 'f' }],
+    };
+    const atQuestion: number[] = [];
+    const counter = { given: () => 0 };
+    const base = server('Unknown', second);
+    const { fake, files, link } = await looked(
+      (method, params, look) => {
+        if (look === 1 && method.startsWith('textDocument/')) atQuestion.push(counter.given());
+        // b/up.py's base is one ty knows.
+        const isUp = JSON.stringify(params).includes('b/up.py');
+        return isUp && method === 'textDocument/hover'
+          ? typed("<class 'Known'>")
+          : base(method, params, look);
+      },
+      {
+        files: new Map([
+          [USE, fileWith([baseSite], [A])],
+          [MORE, fileWith([{ ...baseSite, filePath: MORE }], [A])],
+          [UP, fileWith([known, up], [B])],
+          [PLAIN, fileWith([], [])],
+        ]),
+        readText: async (path) => texts.get(path) ?? '',
+      },
+    );
+    counter.given = () => files(1).length;
+    // The ground: in the first look b/up.py has the copy that `super().go()` is asked of.
+    const ofUp = (): unknown[] =>
+      fake.notifications.flatMap(({ params }) => {
+        if (!isRecord(params) || !isRecord(params['textDocument'])) return [];
+        const { contentChanges, textDocument: document } = params;
+        if (document['uri'] !== 'file:///ws/b/up.py') return [];
+        const [change] = Array.isArray(contentChanges) ? contentChanges : [document];
+        return isRecord(change) ? [change['text']] : [];
+      });
+    expect(String(ofUp().at(-1)).length).toBeGreaterThan(CALLS_UP.length);
+    await passOver(link, [
+      [USE, [go]],
+      [MORE, [{ ...go, filePath: MORE }]],
+    ]);
+    // b/up.py is one of them: with the copy gone it is as it was written.
+    expect(files(1).toSorted()).toEqual(['b/more.py', 'b/up.py', 'b/use.py']);
+    expect(ofUp().at(-1)).toBe(CALLS_UP);
+    expect(atQuestion.length).toBeGreaterThan(0);
+    expect(new Set(atQuestion)).toEqual(new Set([3]));
+    await link.close();
+  });
 
   it('only what ty names nothing for is taken from it: ty’s own answer stands', async () => {
     const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
-    const { link } = await looked(
+    const { askedIn, link } = await looked(
       server('Unknown', (place, n) =>
         place === '1:4' ? (n === 0 ? OTHER : PART) : second(place, n),
       ),
     );
-    const { resolutions } = await link.resolve(USE, [own, go]);
+    const { resolutions } = await askBoth(link, USE, [own, go]);
     expect(resolutions.map(({ target }) => target?.fqn)).toEqual([
       '`m.py`/Other#go().',
       '`m.py`/Part#go().',
     ]);
+    // What ty has named is not asked again.
+    expect(askedIn(1)).toEqual(['1:24']);
     await link.close();
   });
 
   it('a site ty gives a place for is ty’s, also when no function is there', async () => {
     const FIELD = { result: [loc('file:///ws/m.py', 7, 4)] };
     const { link } = await looked(server('Unknown', (_, n) => (n === 0 ? FIELD : PART)));
-    const { resolutions } = await link.resolve(USE, [go]);
+    const { resolutions } = await askBoth(link, USE, [go]);
     expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
     await link.close();
   });
@@ -861,9 +981,9 @@ describe('the second look, at classes with a base ty does not know', () => {
     ['a member that is read', { kind: 'reference' }],
     ['a member of what a call or an index gives', { nameParts: ['go'], computedReceiver: true }],
   ])('%s is asked as a call is', async (_, over) => {
-    const { fake, link } = await looked(server('Unknown', second));
-    const { resolutions } = await link.resolve(USE, [{ ...go, ...over }]);
-    expect(askedOf(fake, 1)).toEqual(['1:24']);
+    const { askedIn, link } = await looked(server('Unknown', second));
+    const { resolutions } = await askBoth(link, USE, [{ ...go, ...over }]);
+    expect(askedIn(1)).toEqual(['1:24']);
     expect(resolutions.map(({ target }) => target?.fqn)).toEqual(['`m.py`/Part#go().']);
     await link.close();
   });
@@ -876,9 +996,9 @@ describe('the second look, at classes with a base ty does not know', () => {
       nameParts: ['A'],
     };
     const type: RefSite = { ...go, id: 'type', position: { row: 1, column: 3 }, kind: 'type' };
-    const { fake, link } = await looked(server('Unknown', second));
-    const { resolutions } = await link.resolve(USE, [plain, type, go]);
-    expect(askedOf(fake, 1)).toEqual(['1:24']);
+    const { askedIn, link } = await looked(server('Unknown', second));
+    const { resolutions } = await askBoth(link, USE, [plain, type, go]);
+    expect(askedIn(1)).toEqual(['1:24']);
     expect(resolutions.map(({ status }) => status)).toEqual([
       'unresolved',
       'unresolved',
@@ -894,7 +1014,7 @@ describe('the second look, at classes with a base ty does not know', () => {
     ['(bound method Part.go() -> int) & Unknown', 'unresolved'],
   ])('the member it finds is of type `%s`: %s', async (type, status) => {
     const { link, warnings } = await looked(server('Unknown', second, typed(type)));
-    const { resolutions } = await link.resolve(USE, [go]);
+    const { resolutions } = await askBoth(link, USE, [go]);
     expect(resolutions.map((answer) => answer.status)).toEqual([status]);
     await link.close();
     expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
@@ -922,7 +1042,7 @@ describe('the second look, at classes with a base ty does not know', () => {
           : base(method, params, n),
       { readText: async () => text },
     );
-    const { resolutions, diagnostics } = await link.resolve(USE, [
+    const { resolutions, diagnostics } = await askBoth(link, USE, [
       { ...go, kind: 'reference', ...over },
     ]);
     expect(resolutions.map((answer) => answer.status)).toEqual([status]);
@@ -944,7 +1064,7 @@ describe('the second look, at classes with a base ty does not know', () => {
       server('Unknown', (_, n) => (n === 1 ? { result: [loc(uri, 3, 4)] } : undefined)),
       { outsideExternal: true },
     );
-    const { resolutions } = await link.resolve(USE, [{ ...go, ...over }]);
+    const { resolutions } = await askBoth(link, USE, [{ ...go, ...over }]);
     expect(resolutions.map((answer) => answer.status)).toEqual([status]);
     await link.close();
   });
@@ -954,11 +1074,6 @@ describe('the second look, at classes with a base ty does not know', () => {
   it.each<readonly [string, Handler]>([
     ['dies when asked', server('Unknown', (_, n) => (n === 1 ? 'exit' : undefined))],
     ['hangs', server('Unknown', (_, n) => (n === 1 ? 'hang' : undefined))],
-    [
-      'never starts',
-      (method, params, n) =>
-        n > 0 && method === 'initialize' ? 'exit' : server('Unknown')(method, params, n),
-    ],
     [
       'does not say what the member is',
       server('Unknown', second, { error: { code: -32603, message: 'internal' } }),
@@ -980,7 +1095,7 @@ describe('the second look, at classes with a base ty does not know', () => {
             : handler(method, params, n),
         { budget: BUDGET },
       );
-      const { resolutions, diagnostics } = await link.resolve(USE, [own, go]);
+      const { resolutions, diagnostics } = await askBoth(link, USE, [own, go]);
       expect(resolutions.map(({ status }) => status)).toEqual(['resolved', 'unresolved']);
       expect(diagnostics.degraded).toBe(true);
       await link.close();
@@ -991,28 +1106,17 @@ describe('the second look, at classes with a base ty does not know', () => {
     },
   );
 
-  it('when it is worse off than ty, the link’s status says so', async () => {
+  it('given up in the second look: the link’s status says so, and ty’s answers of the first stand', async () => {
+    const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
     const { fake, link } = await looked(
-      server('Unknown', (_, n) => (n > 0 ? 'exit' : undefined)),
+      server('Unknown', (place, look) => (look > 0 ? 'exit' : place === '1:4' ? OTHER : undefined)),
       { budget: BUDGET, restartBudget: 0 },
     );
     expect(link.status().state).toBe('ready');
-    await link.resolve(USE, [go]);
-    await settle();
-    expect(fake.servers[0]?.alive()).toBe(true);
+    const { resolutions } = await askBoth(link, USE, [own, go]);
+    expect(resolutions.map(({ status }) => status)).toEqual(['resolved', 'unresolved']);
     expect(link.status().state).toBe('degraded');
-    await link.close();
-  });
-
-  it('when ty is worse off than it, the status is ty’s', async () => {
-    const { fake, link } = await looked(
-      server('Unknown', (_, n) => (n === 0 ? 'exit' : PART)),
-      { budget: BUDGET, restartBudget: 0 },
-    );
-    await link.resolve(USE, [go]);
-    await settle();
-    expect(fake.servers.map(({ alive }) => alive())).toEqual([false, true]);
-    expect(link.status().state).toBe('degraded');
+    expect(fake.servers).toHaveLength(1);
     await link.close();
   });
 
@@ -1022,8 +1126,10 @@ describe('the second look, at classes with a base ty does not know', () => {
     const { link, warnings } = await looked(
       server('Unknown', (_, n) => (n === 1 ? FAILS : undefined)),
     );
-    await link.resolve(USE, [go]);
-    await link.resolve(MORE, [{ ...go, filePath: MORE }]);
+    await passOver(link, [
+      [USE, [go]],
+      [MORE, [{ ...go, filePath: MORE }]],
+    ]);
     expect(bothLooks(warnings)).toEqual([]);
     await link.close();
     expect(bothLooks(warnings)).toEqual([expect.stringMatching(/second look.* 2 site\(s\)/)]);
@@ -1041,15 +1147,14 @@ describe('the second look, at classes with a base ty does not know', () => {
         bases: [{ parts: ['Other'], subscript: false, site: 'other' }],
       };
       const base = server('Unknown');
-      const { fake, link, warnings } = await looked(
+      const { link, warnings } = await looked(
         (method, params, n) => {
           if (placeOf(params) !== '2:8') return base(method, params, n);
           return method === silent ? FAILS : method.endsWith('hover') ? typed('Other') : PART;
         },
         { files: new Map([[USE, fileWith([baseSite, site], [A, B])]]), readText: async () => text },
       );
-      const { diagnostics } = await link.resolve(USE, [go]);
-      expect(fake.servers).toHaveLength(2);
+      const { diagnostics } = await askBoth(link, USE, [go]);
       expect(diagnostics.degraded).toBe(true);
       await link.close();
       expect(bothLooks(warnings)).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
@@ -1095,7 +1200,7 @@ describe('the second look, at classes with a base ty does not know', () => {
     expect(bothLooks(warnings)).toEqual(said);
   });
 
-  // C3: no second server for this alone, and no question where ty names the member itself.
+  // C3: no second look for this alone, and no question where ty names the member itself.
   it.each<
     readonly [string, typeof PART, LookupPythonClass['container'], number, string | undefined]
   >([
@@ -1148,17 +1253,183 @@ describe('the second look, at classes with a base ty does not know', () => {
     expect(said).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
   });
 
+  // Decision 809, condition 3 (owner rule 346): whatever ends a look, each site it leaves is counted in it.
+  describe('each look says what it left', () => {
+    const more: RefSite = { ...go, filePath: MORE };
+    const own: RefSite = { ...go, id: 'own', position: { row: 1, column: 4 } };
+    const FIRST = expect.stringMatching(/^ty did not answer 1 site\(s\)/);
+    /** ty names `own` in the first look, and `go` in the second alone. */
+    const both = server('Unknown', (place, look) =>
+      place === '1:4' ? OTHER : second(place, look),
+    );
+    const cancelled = { token: { isCancellationRequested: true } };
+
+    it('a site that times out in the first is not asked again: it stays counted there', async () => {
+      const { link, warnings } = await looked(
+        server('Unknown', (_, look) => (look === 0 ? 'hang' : PART)),
+        { budget: BUDGET },
+      );
+      const batch = await link.resolve(USE, [go]);
+      expect(batch).not.toHaveProperty('again');
+      expect(batch.diagnostics).toMatchObject({ degraded: true, timedOutSites: 1 });
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([FIRST]);
+    });
+
+    it('one that times out in the second is counted there', async () => {
+      const { link, warnings } = await looked(
+        server('Unknown', (_, look) => (look === 1 ? 'hang' : undefined)),
+        { budget: BUDGET },
+      );
+      const { diagnostics } = await askBoth(link, USE, [go]);
+      expect(diagnostics).toMatchObject({ degraded: true, timedOutSites: 1 });
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('ty is given up in the first look: it takes the second with it, and both say so', async () => {
+      const { fake, link, warnings } = await looked(both, { restartBudget: 0 });
+      const first = await link.resolve(USE, [own, go]);
+      fake.servers[0]?.exit(1);
+      await settle();
+      const lost = await link.resolve(MORE, [more]);
+      expect([first.again, lost.again]).toEqual([['go'], undefined]);
+      expect(lost.diagnostics.degraded).toBe(true);
+      await link.nextRound();
+      const { diagnostics, resolutions } = await link.resolve(USE, [go]);
+      expect(resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([FIRST, secondShortOf(1)]);
+      expect(fake.servers).toHaveLength(1);
+    });
+
+    it('ty is given up between the looks: the second alone is short, of every site it was to answer', async () => {
+      const { fake, link, warnings } = await looked(both, { restartBudget: 0 });
+      await link.resolve(USE, [own, go]);
+      await link.resolve(MORE, [more]);
+      fake.servers[0]?.exit(1);
+      await settle();
+      await link.nextRound();
+      await link.resolve(USE, [go]);
+      await link.resolve(MORE, [more]);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(2)]);
+    });
+
+    it('a pass that is cut in the first look: what was answered stands, the rest is said of each look', async () => {
+      const { askedIn, link, warnings } = await looked(both);
+      const [cut, never] = await passOver(link, [
+        [USE, [own, go]],
+        [MORE, [more], cancelled],
+      ]);
+      expect(cut?.resolutions.map(({ status }) => status)).toEqual(['resolved', 'resolved']);
+      expect(never?.resolutions.map(({ reason }) => reason)).toEqual(['cancelled']);
+      expect([cut, never].map((batch) => batch?.diagnostics.degraded)).toEqual([false, true]);
+      expect(askedIn(1)).toEqual(['1:24']);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([
+        expect.stringMatching(/^ty was not asked 1 site\(s\).*cancelled/),
+      ]);
+    });
+
+    it('a pass that is cut in the second look', async () => {
+      const { askedIn, link, warnings } = await looked(both);
+      const first = await link.resolve(USE, [own, go]);
+      await link.resolve(MORE, [more]);
+      await link.nextRound();
+      const answered = await link.resolve(MORE, [more]);
+      const { diagnostics, resolutions } = await link.resolve(USE, [go], cancelled);
+      expect(first.resolutions[0]?.status).toBe('resolved');
+      expect(answered.resolutions.map(({ status }) => status)).toEqual(['resolved']);
+      expect(resolutions.map(({ reason }) => reason)).toEqual(['cancelled']);
+      expect(diagnostics.degraded).toBe(true);
+      expect(askedIn(1)).toEqual(['1:24']);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('cancelled while it is asked: the sites that were not reached are said too', async () => {
+      const token = { isCancellationRequested: false };
+      const { link, warnings } = await looked(
+        server('Unknown', () => {
+          token.isCancellationRequested = true;
+          return OTHER;
+        }),
+        { concurrency: 1 },
+      );
+      const { resolutions, diagnostics } = await link.resolve(USE, [own, go], { token });
+      expect(resolutions.map(({ reason, status }) => reason ?? status)).toEqual([
+        'resolved',
+        'cancelled',
+      ]);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([
+        expect.stringMatching(/^ty was not asked 1 site\(s\).*cancelled/),
+      ]);
+    });
+
+    it('closed between the looks: what the second was to answer is said, and nothing starts again', async () => {
+      const { fake, link, warnings } = await looked(both);
+      await link.resolve(USE, [own, go]);
+      await link.resolve(MORE, [more]);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(2)]);
+      await expect(link.nextRound()).rejects.toThrow('workspace-not-open');
+      await expect(link.resolve(USE, [go])).rejects.toThrow('workspace-not-open');
+      expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
+    });
+
+    it('closed while it is given the texts of the second look: that ends, and nothing starts again', async () => {
+      const { fake, link, warnings } = await looked(both);
+      await link.resolve(USE, [own, go]);
+      const round = link.nextRound().catch(() => undefined);
+      await Promise.all([round, link.close()]);
+      await expect(link.resolve(USE, [go])).rejects.toThrow('workspace-not-open');
+      expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('closed while it is asked in the second look: the question ends at once, and is counted once', async () => {
+      const { fake, link, warnings } = await looked(
+        server('Unknown', (_, look) => (look === 1 ? 'hang' : undefined)),
+        { budget: { perSiteMs: 60_000, perFileMs: 60_000, warmupMs: 60_000 } },
+      );
+      await link.resolve(USE, [go]);
+      await link.nextRound();
+      const question = link.resolve(USE, [go]);
+      await settle();
+      await link.close();
+      const { diagnostics, resolutions } = await question;
+      expect(resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
+      expect(diagnostics.degraded).toBe(true);
+      expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('opened again after a close, it begins with the first look, and owes nothing of before', async () => {
+      const { fake, link, warnings } = await looked(both);
+      await askBoth(link, USE, [own, go]);
+      await link.close();
+      await link.open({ rootPath: '/ws', definitions });
+      expect(textsOf(fake, 1)).toEqual([OPEN]);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([]);
+    });
+  });
+
   it('all goes well: nothing is said', async () => {
     const { link, warnings } = await looked(
       server('Unknown', (place, n) => (place === '0:0' ? SOMEWHERE : second(place, n))),
     );
-    await link.resolve(USE, [go]);
+    await askBoth(link, USE, [go]);
     await link.close();
     expect(warnings.filter((warning) => warning.includes('second look'))).toEqual([]);
   });
 });
 
-// Sprint 15C2-1. The texts themselves are ty-text.test.ts's; here is which server is given which, and when.
+// Sprint 15C2-1. The texts themselves are ty-text.test.ts's; here is which look is shown which, and when.
 describe('code that ty misjudges is shown to it another way', () => {
   const { computedReceiver: _computed, ...plain } = call;
   const go: RefSite = { ...plain, position: { row: 3, column: 4 }, nameParts: ['x', 'y', 'go'] };
@@ -1173,14 +1444,14 @@ describe('code that ty misjudges is shown to it another way', () => {
   };
   const PART = { result: [loc('file:///ws/m.py', 5, 4)] };
   const definitions = { ...SUITE_DEFINITIONS, symbolAt: () => '`m.py`/Part#go().' };
-  /** A link over one file of `lines`, open; the second server alone names what `go` is. */
+  /** A link over one file of `lines`, open; the second look alone names what `go` is. */
   async function shownOf(
     lines: readonly string[],
     sites: readonly RefSite[] = [],
     hovered: Handler = () => undefined,
     over: Partial<TyOptions> = {},
   ) {
-    const made = linkOf(
+    const made = inLooks(
       {
         files: new Map([[USE, fileWith(sites, [])]]),
         readText: async () => lines.join('\n'),
@@ -1197,26 +1468,26 @@ describe('code that ty misjudges is shown to it another way', () => {
     return made;
   }
 
-  it('what both would be shown alike: ty is, before the first site, and no other server starts', async () => {
+  it('what both would be shown alike: ty is, before the first site, and there is no second look', async () => {
     const { fake, link } = await shownOf(['if cls.m is A.m: pass']);
     expect(textsOf(fake, 0).at(-1)).toBe('if cls.m @  A.m: pass');
-    expect(fake.servers).toHaveLength(1);
+    expect(await link.resolve(USE, [go])).not.toHaveProperty('again');
     await link.close();
   });
 
-  it('nothing to show another way: ty is given the file once, as written, and no other server starts', async () => {
+  it('nothing to show another way: ty is given the file once, as written, and there is no second look', async () => {
     const { fake, link } = await shownOf(['x = 1']);
+    expect(await link.resolve(USE, [go])).not.toHaveProperty('again');
     expect(textsOf(fake, 0)).toEqual(['x = 1']);
-    expect(fake.servers).toHaveLength(1);
     await link.close();
   });
 
-  it('what the second look alone is shown starts it, with no unknown base there', async () => {
-    const { fake, link } = await shownOf(FINAL, [final]);
+  it('what the second look alone is shown makes one, with no unknown base there', async () => {
+    const { given, link } = await shownOf(FINAL, [final]);
     const written = FINAL.join('\n');
-    expect(textsOf(fake, 0).every((text) => text === written)).toBe(true);
-    expect(textsOf(fake, 1).at(-1)).toBe(written.replace('@final', '      '));
-    const { resolutions } = await link.resolve(USE, [go]);
+    const { resolutions } = await askBoth(link, USE, [go]);
+    expect(given(0).every((text) => text === written)).toBe(true);
+    expect(given(1).at(-1)).toBe(written.replace('@final', '      '));
     expect(resolutions).toMatchObject([
       { status: 'resolved', target: { fqn: '`m.py`/Part#go().' } },
     ]);
@@ -1236,7 +1507,7 @@ describe('code that ty misjudges is shown to it another way', () => {
       position: { row: 2, column: 11 },
       nameParts: ['Unres'],
     };
-    const { fake, link } = await shownOf(
+    const { given, link } = await shownOf(
       lines,
       [],
       (_, params) => (placeOf(params) === '2:11' ? typed('Unknown') : undefined),
@@ -1262,7 +1533,8 @@ describe('code that ty misjudges is shown to it another way', () => {
         ]),
       },
     );
-    expect(textsOf(fake, 1).at(-1)).toBe(
+    await askBoth(link, USE, [go]);
+    expect(given(1).at(-1)).toBe(
       [lines[0], '      ', 'class A[T](     ):', '    def f(self): \u01c3      (self, "x")'].join(
         '\n',
       ),
@@ -1271,7 +1543,7 @@ describe('code that ty misjudges is shown to it another way', () => {
   });
 
   // ty finds nothing on the function that a cache is over, where there was the wrapper's own member.
-  it('what ty alone is shown starts the second look too: it has the file as written', async () => {
+  it('what the first look alone is shown makes one too: it has the file as written', async () => {
     const lines = ['from functools import cache', '@cache', 'def f(): return 1'];
     const cache: RefSite = {
       ...plain,
@@ -1281,9 +1553,10 @@ describe('code that ty misjudges is shown to it another way', () => {
       nameParts: ['cache'],
       importBinding: { module: 'functools', relativeDepth: 0, imported: 'cache', local: 'cache' },
     };
-    const { fake, link } = await shownOf(lines, [cache]);
-    expect(textsOf(fake, 0).at(-1)).toBe('from functools import cache\n+cache\ndef f(): return 1');
-    expect(textsOf(fake, 1).at(-1)).toBe(lines.join('\n'));
+    const { given, link } = await shownOf(lines, [cache]);
+    await askBoth(link, USE, [go]);
+    expect(given(0).at(-1)).toBe('from functools import cache\n+cache\ndef f(): return 1');
+    expect(given(1).at(-1)).toBe(lines.join('\n'));
     await link.close();
   });
 
@@ -1302,12 +1575,12 @@ describe('code that ty misjudges is shown to it another way', () => {
   ])(
     'a parameter of Generic[..] that ty says is %s: what the second look is shown',
     async (type, second) => {
-      const { fake, link } = await shownOf(GENERIC, [T], (_, params) =>
+      const { given, link } = await shownOf(GENERIC, [T], (_, params) =>
         placeOf(params) === '0:17' ? typed(type) : undefined,
       );
-      expect(textsOf(fake, 1)).toEqual(second);
-      expect(fake.servers).toHaveLength(1 + second.length);
-      expect(textsOf(fake, 0).every((text) => text === GENERIC.join('\n'))).toBe(true);
+      await askBoth(link, USE, [go]);
+      expect(given(1)).toEqual(second);
+      expect(given(0).every((text) => text === GENERIC.join('\n'))).toBe(true);
       await link.close();
     },
   );
@@ -1343,6 +1616,11 @@ describe('code that ty misjudges is shown to it another way', () => {
   });
 });
 
+const standing = ({ diagnostics, resolutions }: ResolveBatch): readonly unknown[] => [
+  resolutions.map(({ reason, status }) => reason ?? status).join(),
+  diagnostics.degraded,
+];
+
 // Loop 15 decision 770 and its point 4: ty lists the folders and reads its configuration itself. It is asked
 // only while both are what the walk found, from its start until it has resolved every import, once.
 describe('what ty reads itself has to be what the walk found', () => {
@@ -1366,7 +1644,10 @@ describe('what ty reads itself has to be what the walk found', () => {
     /** What each `moved` gives, in order, the last one again after it; or by what has happened so far. */
     readonly moved?: readonly boolean[] | ((order: readonly string[]) => boolean);
     readonly over?: Partial<TyOptions>;
-    readonly hover?: string;
+    /** The type of what is asked, by its place. */
+    readonly hover?: (place: string) => string;
+    /** Whether the second look alone names the site. */
+    readonly isLater?: boolean;
     /** What the first server does when it is asked where an import leads. */
     readonly first?: 'dies' | 'hangs';
   }
@@ -1374,13 +1655,15 @@ describe('what ty reads itself has to be what the walk found', () => {
   async function among({
     differs = [],
     first,
-    hover = "<class 'A'>",
+    hover = () => "<class 'A'>",
+    isLater = false,
     moved = [false],
     over = {},
   }: Life) {
     const order: string[] = [];
     let looks = 0;
     let moves = 0;
+    let round = 0;
     const holder: { fake?: ReturnType<typeof fakeLsp> } = {};
     const made = linkOf(
       {
@@ -1403,27 +1686,38 @@ describe('what ty reads itself has to be what the walk found', () => {
       },
       (method, params, n) => {
         if (method === 'initialize') order.push(`start ${String(n)}`);
-        if (method === 'textDocument/hover') return typed(hover);
+        if (method === 'textDocument/hover') return typed(hover(placeOf(params)));
         if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
-        // The probe of ty's own standard library, at close: it finds `len`.
-        if (JSON.stringify(params).includes('of-no-file')) return FOUND;
         const place = placeOf(params);
+        if (JSON.stringify(params).includes('of-no-file')) {
+          // A document on no disk: the probe of ty's own standard library at close, or an import of `typing`.
+          const [text] = (holder.fake?.notifications ?? []).flatMap(({ params: sent }) =>
+            isRecord(sent) &&
+            isRecord(sent['textDocument']) &&
+            String(sent['textDocument']['uri']).includes('of-no-file') &&
+            typeof sent['textDocument']['text'] === 'string'
+              ? [sent['textDocument']['text']]
+              : [],
+          );
+          const at = text?.slice(Number(place.slice(2))) ?? '';
+          if (/^(?:typing|TypeVar)\b/.test(at)) order.push('typing');
+          return FOUND;
+        }
         if (place === IMPORT) order.push(`import ${String(n)}`);
         if (n === 0 && place !== SITE && first === 'hangs') return 'hang';
         if (n === 0 && place === IMPORT && first === 'dies') holder.fake?.servers[0]?.exit(1);
         if (place === SITE) order.push(`site ${String(n)}`);
-        return place === SITE ? FOUND : { result: [] };
+        return place === SITE && (!isLater || round > 0) ? FOUND : { result: [] };
       },
     );
     holder.fake = made.fake;
-    await made.link.open({ rootPath: '/ws', definitions });
-    const ask = async () => {
-      const { diagnostics, resolutions } = await made.link.resolve(USE, [call]);
-      return [
-        resolutions.map(({ reason, status }) => reason ?? status).join(),
-        diagnostics.degraded,
-      ];
+    const next = made.link.nextRound.bind(made.link);
+    made.link.nextRound = async () => {
+      round += 1;
+      await next();
     };
+    await made.link.open({ rootPath: '/ws', definitions });
+    const ask = async () => standing(await made.link.resolve(USE, [call]));
     return { ...made, ask, order };
   }
   const GOOD = ['resolved', false];
@@ -1522,8 +1816,9 @@ describe('what ty reads itself has to be what the walk found', () => {
     ]);
   });
 
-  /** Two servers: ty, and the second look at a class whose base ty does not know. */
-  async function amongTwo(moved: Life['moved'] = [false]) {
+  const UNKNOWN_BASE = 'class A(Unres):\n    x()\n';
+  /** With a second look: at a class whose base ty does not know. It alone names the site. */
+  async function amongLooks(moved: Life['moved'] = [false]) {
     const base: RefSite = {
       ...plain,
       id: 'base',
@@ -1541,42 +1836,75 @@ describe('what ty reads itself has to be what the walk found', () => {
       writes: [],
     };
     return among({
-      hover: 'Unknown',
+      hover: (place) => (place === '0:8' ? 'Unknown' : 'bound method Fake.run() -> int'),
+      isLater: true,
       moved,
       over: {
         files: new Map([[USE, fileWith([imported, base], [A])]]),
-        readText: async () => 'class A(Unres):\n    x()\n',
+        readText: async () => UNKNOWN_BASE,
       },
     });
   }
 
-  it('the server of the second look reads the folders too: it is looked at after that one has resolved the imports', async () => {
-    const { ask, fake, link, order } = await amongTwo();
-    expect(fake.servers).toHaveLength(2);
-    await ask();
-    expect(order.indexOf('import 1')).toBeGreaterThan(order.indexOf('start 1'));
-    expect(order.lastIndexOf('moved')).toBeGreaterThan(order.lastIndexOf('import 1'));
-    await link.close();
-  });
-
-  it('something moved while that server started: it answers nothing, and the one in its place is looked at too', async () => {
-    let isBack = false;
-    const { ask, fake, link, order, warnings } = await amongTwo((soFar) => {
-      const isMoved = !isBack && soFar.includes('import 1');
-      isBack ||= isMoved;
-      return isMoved;
-    });
-    expect(isBack).toBe(true);
-    expect(await ask()).toEqual(GOOD);
-    // Whether the first server goes with it is the link's own affair.
-    expect(fake.servers[1]?.alive()).toBe(false);
-    const last = fake.servers.length - 1;
-    expect(last).toBeGreaterThan(1);
-    expect(fake.servers[last]?.alive()).toBe(true);
-    expect(order.lastIndexOf('moved')).toBeGreaterThan(order.indexOf(`import ${String(last)}`));
+  it('once for both looks: the imports are resolved and the folders compared before the first question, and not again', async () => {
+    const { link, order, warnings } = await amongLooks();
+    const [batch] = await passOver(link, [[USE, [call]]]);
+    expect(batch && standing(batch)).toEqual(GOOD);
+    expect(order).toEqual(['differs', 'start 0', 'import 0', 'moved', 'site 0', 'site 0']);
     await link.close();
     expect(bothLooks(warnings)).toEqual([]);
   });
+
+  // ty lists the root folder when the first import leads there, and the second look may write the first one.
+  it('what the second look alone imports is resolved by then too', async () => {
+    const T: RefSite = {
+      ...plain,
+      id: 'T',
+      kind: 'import',
+      position: { row: 0, column: 18 },
+      nameParts: ['T'],
+      importBinding: { module: 'gone', relativeDepth: 1, imported: 'T', local: 'T' },
+    };
+    const { link, order } = await among({
+      hover: () => 'Unknown',
+      over: {
+        files: new Map([[USE, fileWith([T], [])]]),
+        readText: async () => 'from .gone import T\nclass A(Generic[T]): pass\n',
+      },
+    });
+    expect(order.indexOf('typing')).toBeGreaterThan(order.indexOf('start 0'));
+    expect(order.indexOf('typing')).toBeLessThan(order.indexOf('moved'));
+    await link.close();
+  });
+
+  it.each<readonly [string, readonly boolean[], unknown, readonly unknown[]]>([
+    ['nothing moved: its answers count', [false], GOOD, []],
+    [
+      'something moved: they do not, and that is said of the second look',
+      [false, true, false],
+      LEFT_OUT,
+      [
+        expect.stringMatching(
+          /second look.* 1 site\(s\).* changed while the workspace was indexed/,
+        ),
+      ],
+    ],
+  ])(
+    'a server that starts again in the second look has that look’s text, and lists the folders again; %s',
+    async (_, moved, expected, said) => {
+      const { ask, fake, link, order, warnings } = await amongLooks(moved);
+      const first = await link.resolve(USE, [call]);
+      expect(first.again).toEqual(['run']);
+      await link.nextRound();
+      fake.servers[0]?.exit(1);
+      await settle();
+      expect(textsOf(fake, 1)).toEqual([UNKNOWN_BASE.replace('Unres', '     ')]);
+      expect(await ask()).toEqual(expected);
+      expect(order.lastIndexOf('moved')).toBeGreaterThan(order.indexOf('site 1'));
+      await link.close();
+      expect(bothLooks(warnings)).toEqual(said);
+    },
+  );
 
   it('a server that dies while it resolves the imports: the next has listed nothing yet, so its answers are looked at', async () => {
     const { ask, fake, link, warnings } = await among({ first: 'dies', moved: [false, true] });
@@ -1613,7 +1941,9 @@ describe('what ty reads itself has to be what the walk found', () => {
     const { resolutions } = await link.resolve(USE, [call], { token });
     expect(resolutions.map(({ reason }) => reason)).toEqual(['cancelled']);
     await link.close();
-    expect(warnings).toEqual([]);
+    // Said for what it is (decision 809, condition 3).
+    expect(warnings).toEqual([expect.stringMatching(/^ty was not asked 1 site\(s\).*cancelled/)]);
+    expect(warnings.join()).not.toContain('changed');
   });
 
   it('what moves later is nothing to a server that lives: it has listed the folders', async () => {

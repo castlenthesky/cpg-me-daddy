@@ -307,6 +307,9 @@ export class TyResolver extends LspCheckerLink {
     return this.status().restarts > 0 && this.ty.surroundings.moved();
   }
 
+  /** SEAT (sprint 15R RED): the second look is still another server's, and nothing is asked in a later round. */
+  async nextRound(): Promise<void> {}
+
   /** Ends both servers, and forgets what they said. */
   private async end(): Promise<void> {
     await Promise.all([super.close(), this.second?.close()]);

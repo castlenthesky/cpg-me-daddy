@@ -321,7 +321,8 @@ export class ReadRecorder {
     return this.readOutside;
   }
 
-  begin(path: WorkspacePath, own: ReadonlySet<string>): void {
+  /** `_reads`: SEAT (sprint 15R RED): what the file read in an earlier round is not taken up yet. */
+  begin(path: WorkspacePath, own: ReadonlySet<string>, _reads?: FileReads): void {
     // REAL
     this.recording = { path, own, reads: new Map() };
   }
