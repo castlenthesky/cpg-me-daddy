@@ -12,9 +12,12 @@ import {
   type DefinitionLookup,
   type ImportBindingRef,
   type LookupPythonClasses,
+  type Resolution,
+  type ResolveDiagnostics,
 } from '@cpg/resolve';
 import { describe, expect, it } from 'vitest';
 import { askLookup, queryKey, ReadIndex, ReadRecorder, type LookupQuery } from './cascade';
+import { takenBack } from './checker-answers';
 import { createCodeTier } from './code-tier';
 import { compactFile, type HeldFile } from './held-files';
 
@@ -1048,5 +1051,79 @@ describe('holdsFunction: keyed, answered, recorded and compared (decision 597)',
     expect(await reached(holds, plain)).toEqual(['b.ts']);
     expect(await reached(plain, holds)).toEqual(['b.ts']);
     expect(await reached(holds, `// a comment\n${holds}`)).toEqual([]);
+  });
+});
+
+const F_OF_A = '`a.py`/f().';
+const noSymbols = () => [];
+const symbolsOfA = (path: string) => (path === 'a.py' ? [{ fqn: F_OF_A }] : []);
+const leading = (
+  index: ReadIndex,
+  start: string,
+  symbolsOf: (path: string) => { fqn: string }[] = noSymbols,
+): string[] => sorted(index.leadingTo([wp(start)], symbolsOf));
+
+describe('ReadIndex.leadingTo: every reader that leads to a path (C-WATCH INV-36)', () => {
+  it('by what it reads of the file, and over other readers', () => {
+    const index = new ReadIndex(
+      new Map([
+        [wp('r1.py'), reads(q.named('a.py', 'f'))],
+        [wp('r2.py'), reads(q.indexed('r1.py'))],
+        [wp('r3.py'), reads(q.indexed('b.py'))],
+      ]),
+    );
+    expect(leading(index, 'a.py')).toEqual(['r1.py', 'r2.py']);
+  });
+
+  const MODULE = ['m.py', 'm.pyi', 'm/__init__.py', 'm/__init__.pyi'];
+  it.each(MODULE.flatMap((start) => MODULE.map((read) => [start, read] as const)))(
+    '%s is the module of %s',
+    (start, read) => {
+      const index = new ReadIndex(new Map([[wp('r.py'), reads(q.indexed(read))]]));
+      expect(leading(index, start)).toEqual(['r.py']);
+      expect(leading(index, 'n.py')).toEqual([]);
+    },
+  );
+
+  it('by a symbol of the file, where it asked of no path', () => {
+    const index = new ReadIndex(new Map([[wp('r.py'), reads(q.has(F_OF_A))]]));
+    expect(leading(index, 'a.py', symbolsOfA)).toEqual(['r.py']);
+    expect(leading(index, 'a.py')).toEqual([]);
+  });
+});
+
+describe('takenBack: the symbols a file had before the batch count (C-WATCH INV-36)', () => {
+  it('a reader of a symbol alone loses its answer when a save takes the symbol away', async () => {
+    const was = await extract('a.py', 'def f():\n    pass\n');
+    const files = new Map(
+      [await extract('a.py', ''), await extract('r.py', 'f()\n')].map((file) => [file.path, file]),
+    );
+    const answer: Resolution = {
+      refId: 'r1',
+      status: 'resolved',
+      target: { fqn: '`b.py`/g().', filePath: wp('b.py') },
+      resolvedBy: 'ty',
+      confidence: 1,
+    };
+    const diagnostics: ResolveDiagnostics = {
+      resolverId: 'ty',
+      filePath: wp('r.py'),
+      siteCount: 1,
+      backend: 'ready',
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    };
+    const { reached } = takenBack(
+      files,
+      new Map([[wp('r.py'), { resolutions: [answer], diagnostics }]]),
+      {
+        changed: [wp('a.py')],
+        ambient: new Map(),
+        index: new ReadIndex(new Map([[wp('r.py'), reads(q.has(F_OF_A))]])),
+        before: new Map([[wp('a.py'), compactFile(was)]]),
+      },
+    );
+    expect(sorted(reached)).toEqual(['r.py']);
   });
 });

@@ -429,6 +429,18 @@ const PYTHON: readonly Case[] = [
     names: ['app.py'],
   },
   {
+    what: '7i: the folder of a module between them is deleted',
+    files: {
+      't.py': T_PY,
+      'pkg/mid.py': makes('X'),
+      'lib.py': 'from pkg.mid import make\n',
+      'app.py': APP_PY,
+    },
+    save: { 'pkg/': null },
+    // What lib.py imports is gone, so the save resolves it again too, without a checker.
+    names: ['app.py', 'lib.py'],
+  },
+  {
     what: '7d: the package of a module it imports',
     files: {
       't.py': T_PY,
@@ -850,6 +862,14 @@ describe('what a save leaves alone', () => {
     expect(warnings(w)).toEqual([]);
   });
 
+  it('a folder that is deleted is not what only starts with its name', async () => {
+    const stub = 'from t import X\n\n\ndef make() -> X: ...\n';
+    const w = await watching({ ...PY, 'lib.pyi': stub, 'li/n.py': 'N = 1\n' }, X_PY);
+    await w.save({ 'li/': null });
+    expect(await goLinks(w)).toEqual([APP_LINK]);
+    expect(await named(w)).toEqual({});
+  });
+
   it('a stub that a batch wrote is followed as one that was there', async () => {
     const w = await watching(
       {
@@ -944,6 +964,14 @@ describe('after answers were taken back', () => {
     await w.save({ 'lib.py': makes('X') });
     expect(await goLinks(w)).toEqual([]);
     expect(await named(w)).toEqual({ ty: ['app.py', 'lib.py'] });
+  });
+
+  it('a named file that is deleted is named no more', async () => {
+    const w = await watching({ ...PY, 'app2.py': APP_PY }, X_PY);
+    await w.save({ 't.py': `${T_PY}# again\n` });
+    expect((await named(w))['ty']).toEqual(['app.py', 'app2.py', 't.py']);
+    await w.save({ 'app2.py': null });
+    expect((await named(w))['ty']).toEqual(['app.py', 't.py']);
   });
 
   it('19: the next index brings the answers back, and no file is named', async () => {
