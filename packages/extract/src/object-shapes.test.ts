@@ -31,7 +31,8 @@ const load = async (r: { readonly wasmFile: string }) => ({
 const service = createParseService({ registry: reg, source: { describe: () => WASM, load } });
 afterAll(() => service.dispose());
 
-async function extract(path: string, ...lines: readonly string[]): Promise<ExtractedFile> {
+/** The file as it is read, damaged or not. */
+async function readAny(path: string, ...lines: readonly string[]): Promise<ExtractedFile> {
   if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const source = [...lines, ''].join('\n');
   const parsed = await service.parse({ key: path, text: source });
@@ -45,11 +46,16 @@ async function extract(path: string, ...lines: readonly string[]): Promise<Extra
       lineCount: source.split('\n').length,
     });
     if (out.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(out)}`);
-    if (out.file.syntaxError !== undefined) throw new Error(`${path}: ${out.file.syntaxError}`);
     return out.file;
   } finally {
     parsed.handle.release();
   }
+}
+
+async function extract(path: string, ...lines: readonly string[]): Promise<ExtractedFile> {
+  const file = await readAny(path, ...lines);
+  if (file.syntaxError !== undefined) throw new Error(`${path}: ${file.syntaxError}`);
+  return file;
 }
 
 const less = (file: ExtractedFile, text: string): string =>
@@ -1024,5 +1030,48 @@ describe('what a call that may copy takes onto an object (loop 13, decision 560)
     const copy = 'function copy(a, b) { for (const k in b) a[k] = b[k]; }';
     const lines = [copy, 'function h() {', P, 'p.q();', 'copy(p, x);', 'p.q();', '}'];
     expect(before(await extract('src/a.js', ...lines))).toEqual(['3 q']);
+  });
+});
+
+// ECMA-262 13.2.5.1: a key may be any string, the empty one and one with U+0000 included. A SYMBOL's name may be
+// neither (C-MODEL's fqn grammar), so an object under such a key is named as the source can spell the key: `''`
+// for the empty one, `\0` for U+0000 (12.9.4.1: the escape of it).
+describe('an object under a key no SYMBOL can be named by', () => {
+  it.each([...PATHS, 'src/a.tsx'])('is read as any other, its functions too (%s)', async (path) => {
+    const lines = ["const o = { '': { f() {} }, a() {} };", "o[''].f();", 'o.a();'];
+    const file = await extract(path, ...lines);
+    expect(held(file).toSorted()).toEqual(["o. = o.''.", "o.''.f = o.''.f().", 'o.a = o.a().']);
+    expect(sites(file)).toEqual(['1 f on o. ', '2 a on o.']);
+    const defined = file.edges.filter((e) => e.type === 'DEFINES').map((e) => less(file, e.to.key));
+    expect(defined).toEqual(expect.arrayContaining(['o.a().', "o.''.f()."]));
+  });
+
+  // The grammar takes a raw U+0000 for damage, and the file says so; what it holds is still read.
+  it.each(PATHS)('a raw U+0000 is named by its escape (%s)', async (path) => {
+    const lines = ["const o = { '\0x\0': { y: seen } };", 'function seen() {}', 'seen();'];
+    const file = await readAny(path, ...lines);
+    expect(file.syntaxError).toBe('1:13 error');
+    expect(held(file)).toContain('o.\0x\0 = o.\\0x\\0.');
+    expect(file.symbols.map((s) => less(file, s.fqn))).toContain('seen().');
+  });
+
+  it.each<readonly [string, ...string[]]>([
+    ['an empty object', "const e = { '': {} };"],
+    ['a computed key', "const e = { ['']: {} };"],
+    ['double quotes', 'const e = { "": { x: 1 } };'],
+    ['under another key', "const e = { a: { '': { '': { f: () => 1 } } } };"],
+    ['in a function', "function h() { const e = { '': {} }; return e; }"],
+    ['written after the literal', 'const e = {};', "e[''] = {};", "e[''].x = () => 1;"],
+    ['a function on a function', 'function h() {}', "h[''] = {};", "h[''].x = () => 1;"],
+    ['copied onto an object', 'const e = {};', "Object.assign(e, { '': {}, b() {} });"],
+    ['on `this`', "class K { constructor() { this[''] = {}; this[''].x = () => 1; } }"],
+    ['on a prototype', 'class K {}', "K.prototype[''] = function () {};", "K[''] = () => 1;"],
+    ['what a module exports', "module.exports = { '': {} };", "exports[''] = { f() {} };"],
+  ])('leaves the rest of its file read: %s', async (_what, ...lines) => {
+    for (const path of PATHS) {
+      const file = await extract(path, ...lines, 'function seen() {}', 'seen();');
+      expect(file.symbols.map((s) => less(file, s.fqn))).toContain('seen().');
+      expect(file.refSites.map((s) => s.nameParts.join('.'))).toContain('seen');
+    }
   });
 });
