@@ -44,13 +44,15 @@ function symbolsEqual(a: SymbolElement, b: SymbolElement): boolean {
   );
 }
 
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null;
+
 function containsNul(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(NUL);
-  if (value === null || typeof value !== 'object') return false;
   if (Array.isArray(value)) return value.some(containsNul);
-  for (const [key, entry] of Object.entries(value)) {
-    if (key.includes(NUL) || containsNul(entry)) return true;
-  }
+  if (!isRecord(value)) return false;
+  // Without a list of the entries: a file has one such object for each node, edge, site and position.
+  for (const key in value) if (key.includes(NUL) || containsNul(value[key])) return true;
   return false;
 }
 
@@ -155,24 +157,15 @@ export class ElementBuilder {
   }
 
   /**
-   * Gives the node added under `id` the property `key`, after its others (or in its place when it has
-   * one already). `false`, and nothing changes, when no node has that id.
-   */
-  setNodeProperty(id: string, key: string, value: PropertyValue): boolean {
-    const index = this.nodeIndex.get(id);
-    const node = index === undefined ? undefined : this.nodes[index];
-    if (index === undefined || node === undefined) return false;
-    this.nodes[index] = { ...node, properties: { ...node.properties, [key]: value } };
-    return true;
-  }
-
-  /**
    * Gives the node added under `id` each of `more`, in its order, after its others (or in the place of one it
    * has already). `false`, and nothing changes, when no node has that id.
    */
-  // SEAT
-  setNodeProperties(_id: string, _more: Readonly<Record<string, PropertyValue>>): boolean {
-    return false;
+  setNodeProperties(id: string, more: Readonly<Record<string, PropertyValue>>): boolean {
+    const index = this.nodeIndex.get(id);
+    const node = index === undefined ? undefined : this.nodes[index];
+    if (index === undefined || node === undefined) return false;
+    this.nodes[index] = { ...node, properties: { ...node.properties, ...more } };
+    return true;
   }
 
   addSymbol(symbol: SymbolElement): void {

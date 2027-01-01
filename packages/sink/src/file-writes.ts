@@ -100,17 +100,20 @@ interface ValidatedRow {
   readonly kind: 'file-owned' | 'identity' | 'file';
 }
 
+function isPrimitive(value: unknown): boolean {
+  const kind = typeof value;
+  return kind === 'string' || kind === 'number' || kind === 'boolean' || kind === 'bigint';
+}
+
 function pruneAndClone(properties: Properties): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(properties)) {
     if (value === null || value === undefined) continue;
-    // A primitive is its own copy; anything else (an object, a symbol, a function) still goes
-    // through structuredClone, so INV-20's DataCloneError still fires.
-    const kind = typeof value;
-    out[key] =
-      kind === 'string' || kind === 'number' || kind === 'boolean' || kind === 'bigint'
-        ? value
-        : structuredClone(value);
+    // A primitive is its own copy, and a list of them needs a new list only; anything else (an object, a
+    // symbol, a function) still goes through structuredClone, so INV-20's DataCloneError still fires.
+    if (isPrimitive(value)) out[key] = value;
+    else if (Array.isArray(value) && value.every(isPrimitive)) out[key] = [...value];
+    else out[key] = structuredClone(value);
   }
   return out;
 }

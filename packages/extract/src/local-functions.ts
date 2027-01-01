@@ -279,19 +279,20 @@ export class ScopePath {
   /** Adds the scopes `node` opens; the length to set `path` back to after its children. */
   enter(node: SyntaxNode): number {
     const { path, bodies } = this;
+    const { type } = node;
     const before = path.length;
     const top = path.at(-1);
-    if (top?.kind === 'function' && node.type === 'formal_parameters') {
+    if (top?.kind === 'function' && type === 'formal_parameters') {
       path.push({ kind: 'params', node: top.node });
     } else if (top?.kind === 'params' && isParameterDecorator(node, top.node)) {
       path.push({ kind: 'decorator', node });
-    } else if (BARRIER.has(node.type)) path.push({ kind: 'barrier', node });
-    else if (node.type === 'with_statement') path.push({ kind: 'with', node });
-    else if (CLASS.has(node.type) && node.childForFieldName('name') !== null) {
+    } else if (BARRIER.has(type)) path.push({ kind: 'barrier', node });
+    else if (type === 'with_statement') path.push({ kind: 'with', node });
+    else if (CLASS.has(type) && node.childForFieldName('name') !== null) {
       path.push({ kind: 'name', node });
-    } else if (FUNCTION.has(node.type)) {
+    } else if (FUNCTION.has(type)) {
       if (
-        (node.type === 'function_expression' || node.type === 'generator_function') &&
+        (type === 'function_expression' || type === 'generator_function') &&
         node.childForFieldName('name') !== null
       ) {
         path.push({ kind: 'name', node });
@@ -299,10 +300,7 @@ export class ScopePath {
       path.push({ kind: 'function', node });
       const body = node.childForFieldName('body');
       if (body !== null) bodies.add(spanKey(body));
-    } else if (
-      (node.type === 'statement_block' && !bodies.has(spanKey(node))) ||
-      BLOCKS.has(node.type)
-    ) {
+    } else if ((type === 'statement_block' && !bodies.has(spanKey(node))) || BLOCKS.has(type)) {
       path.push({ kind: 'block', node });
     }
     return before;

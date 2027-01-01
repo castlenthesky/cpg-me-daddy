@@ -110,6 +110,8 @@ export interface PassBInput {
    * walkFile is the only caller and never asks an ERROR root.
    */
   readonly importFallbacks: readonly ImportFallback[];
+  /** The name of each METHOD of the file, at any depth. */
+  readonly functionNames: ReadonlySet<string>;
   /** The start of each name a compound statement split into `children` writes (loop 13 decision 596). */
   readonly unread?: ReadonlySet<number>;
   /**
@@ -869,11 +871,17 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
     return { boundLocally, computedReceiver, nameParts, thisClass };
   }
 
-  /** The ref site of a name or a member access read as a value (loop 13 decision 596). */
+  /**
+   * The ref site of a name or a member access read as a value (loop 13 decision 596). None for the bare name of
+   * a local variable or a parameter when no function of the file has that name: it names no function. One that
+   * may is kept, and counted when it is untold.
+   */
   function emitUse(node: SyntaxNode, info: CallInfo, region: Region): void {
     const { nameNode } = info;
     if (nameNode === undefined) return;
     const { boundLocally, computedReceiver, nameParts, thisClass } = readSite(node, info, region);
+    const [name = ''] = nameParts;
+    if (boundLocally && nameParts.length === 1 && !input.functionNames.has(name)) return;
     const { builtin } = info;
     const carrier =
       boundLocally || builtin === undefined || targets.has(info.calleeName)
@@ -1121,10 +1129,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
   /** Emits the use `node` is, and notes the names in it that are read by nothing. */
   function readUse(node: SyntaxNode, region: Region): void {
-    const use = adapter.readValue?.(node);
-    if (use?.nameNode !== undefined && !unread.has(use.nameNode.startIndex)) {
-      emitUse(node, use, region);
-    }
+    const use = adapter.readValue?.(node, unread);
+    if (use !== undefined) emitUse(node, use, region);
     const typed = adapter.typeNames?.(node);
     if (typed !== undefined && typed.length > 0) emitTypes(typed, region, typeHolderOf(region));
     for (const token of adapter.unreadNames?.(node) ?? []) unread.add(token.startIndex);

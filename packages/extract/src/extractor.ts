@@ -13,7 +13,6 @@ import type {
   GrammarId,
   LanguageAdapter,
   NodeElement,
-  RefSite,
 } from './contract';
 import { elementDigest, interfaceHash } from './digest';
 import {
@@ -40,23 +39,6 @@ import { receiverTypesOf, returnTypesOf, typeBasesOf, typeMembersOf } from './ty
 import { unreadNamesIn, type UnreadNames } from './unread-names';
 import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
-
-/**
- * `sites` less each use that is the bare name of a local variable or a parameter, when no function of
- * the file has that name: it names no function. One that may is kept, and counted when it is untold.
- */
-function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): readonly RefSite[] {
-  const functions = new Set(
-    nodes.flatMap((node) => (node.label === 'METHOD' ? [node.properties['name']] : [])),
-  );
-  return sites.filter(
-    (site) =>
-      site.kind !== 'reference' ||
-      site.nameParts.length !== 1 ||
-      site.boundLocally !== true ||
-      functions.has(site.nameParts[0] ?? ''),
-  );
-}
 
 /** `node` with what `unread` says of it: METHOD.name_unread, MODULE.private_names. */
 function markUnread(node: NodeElement, { methods, privateNames }: UnreadNames): NodeElement {
@@ -245,7 +227,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? ofClasses
         : ofClasses.map((site, i) => readFrom(site, made.thisAt.get(i)));
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
-    const placed =
+    const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, thisSites)
         : request.grammarId === 'python'
@@ -256,7 +238,6 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
               receivers?.refSites ?? typedSites,
             )
           : typedSites;
-    const refSites = usesOf(placed, built.nodes);
     const declaredMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt, aliases)

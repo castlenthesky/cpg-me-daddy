@@ -2966,10 +2966,13 @@ export const pythonAdapter: LanguageAdapter = {
   builtinReach: (root) => builtinReach(root, scopeReaders),
   memberFacts,
   treeFor: repairSplats,
-  readValue: (node) =>
-    node.type === 'identifier' || node.type === 'attribute'
-      ? callInfo(node, 'call', null)
-      : undefined,
+  readValue: (node, unread) => {
+    const isName = node.type === 'identifier';
+    if (!isName && node.type !== 'attribute') return undefined;
+    const token = isName ? node : node.childForFieldName('attribute');
+    if (token === null || unread?.has(token.startIndex) === true) return undefined;
+    return callInfo(node, 'call', null);
+  },
   unreadNames: unreadPythonNamesOf,
   typeNames: pythonTypeNames,
   signatureTypes: pythonSignatureTypes,

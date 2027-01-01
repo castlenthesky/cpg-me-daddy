@@ -214,9 +214,11 @@ export function emitMethodTier(
     }
   }
   const { cyclomatic, cognitive, nesting } = complexityOf(cfg, tier);
-  builder.setNodeProperty(method.id, 'cyclomatic_complexity', cyclomatic);
-  builder.setNodeProperty(method.id, 'cognitive_complexity', cognitive);
-  builder.setNodeProperty(method.id, 'max_nesting_depth', nesting);
+  builder.setNodeProperties(method.id, {
+    cyclomatic_complexity: cyclomatic,
+    cognitive_complexity: cognitive,
+    max_nesting_depth: nesting,
+  });
   return true;
 }
 
