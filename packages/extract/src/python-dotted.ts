@@ -230,17 +230,20 @@ export function scopeModel(root: SyntaxNode, readers: DottedReaders) {
   }
 
   // What function and class bodies write through `global` and `nonlocal`, found once on demand.
-  let globalWrites: Set<string> | undefined;
+  let globalWrites: Map<string, Scope[]> | undefined;
   const nonlocalWrites = new Map<Scope, Set<string>>();
-  function scanWrites(): Set<string> {
+  /** Each name written through `global`, with the bodies that write it. */
+  function scanWrites(): ReadonlyMap<string, readonly Scope[]> {
     if (globalWrites !== undefined) return globalWrites;
-    const writes = new Set<string>();
+    const writes = new Map<string, Scope[]>();
     globalWrites = writes;
     const visit = (node: SyntaxNode, enclosing: readonly Scope[]): void => {
       let inner = enclosing;
       if (node.type === 'function_definition' || node.type === 'class_definition') {
         const scope = node.type === 'function_definition' ? functionScope(node) : classScope(node);
-        for (const name of scope.globals) if (bindsAny(scope, name)) writes.add(name);
+        for (const name of scope.globals) {
+          if (bindsAny(scope, name)) writes.set(name, [...(writes.get(name) ?? []), scope]);
+        }
         for (const name of scope.nonlocals) {
           if (!bindsAny(scope, name)) continue;
           const target = nonlocalTarget(enclosing, name);

@@ -196,7 +196,8 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         'app/cli.py import os: unresolved module-not-found - 0',
         'app/cli.py import app.core: resolved - `app/core.py`/ 0.6',
         'app/cli.py import *: unresolved wildcard - 0',
-        'app/cli.py call build: resolved - `app/core.py`/build(). 0.8',
+        // `from json import *` below its import may bind the name again: what is imported is one of two.
+        'app/cli.py call build: ambiguous - `app/core.py`/build(). 0.5',
         // Decision 347e: `from json import *` may bind print and len (json is not in the workspace,
         // so its exports are unknown): CPython may never reach the builtins, so no builtin answer.
         'app/cli.py call print: unresolved wildcard - 0',
@@ -207,7 +208,7 @@ describe('PythonPathResolver on a parsed package workspace', () => {
         // Loop 13 decision 596: `core` read as a value is answered as `core()` is: a module is no function.
         'app/cli.py reference core: unresolved no-definition - 0',
         'app/cli.py call unknown: unresolved no-definition - 0',
-        'app/cli.py call Engine: resolved - `app/core.py`/Engine# 0.8',
+        'app/cli.py call Engine: ambiguous - `app/core.py`/Engine# 0.5',
         'app/use_src.py import assist: resolved - `src/helpers.py`/assist(). 0.6',
         'app/use_src.py call assist: resolved - `src/helpers.py`/assist(). 0.8',
       ].toSorted(),
@@ -219,8 +220,8 @@ describe('PythonPathResolver on a parsed package workspace', () => {
     expect(graph).toEqual(applied);
     expect(applied).toEqual(
       [
-        'CALLS file:app/cli.py:CALL:main:0 -> `app/core.py`/build(). status=resolved',
-        'CALLS file:app/cli.py:CALL:main:5 -> `app/core.py`/Engine# status=resolved',
+        'CALLS file:app/cli.py:CALL:main:0 -> `app/core.py`/build(). status=ambiguous',
+        'CALLS file:app/cli.py:CALL:main:5 -> `app/core.py`/Engine# status=ambiguous',
         'CALLS file:app/core.py:CALL:build:0 -> `app/core.py`/Engine# status=resolved',
         'CALLS file:app/use_src.py:CALL:$root:0 -> `src/helpers.py`/assist(). status=resolved',
         'IMPORTS file:app/__init__.py:IMPORT:$root:0 -> `app/core.py`/Engine# status=resolved',
@@ -779,8 +780,8 @@ describe('try/except ImportError fallbacks on a parsed workspace (decision 166)'
         // A class body's fallback def binds nothing locally: the class-scope import answers.
         `file:fn.py:CALL:$root:0 call ngettext: resolved - ${NGETTEXT} 0.8 -`,
         `${imp('plain.py', 0)} import gettext: resolved - ${GETTEXT} 0.6 -`,
-        // except Exception: no fallback, so the same-file def answers as before.
-        'file:plain.py:CALL:$root:0 call gettext: resolved - `plain.py`/gettext(). 0.9 -',
+        // `except Exception` is no import fallback (166): it runs whatever failed, so either may be bound.
+        `file:plain.py:CALL:$root:0 call gettext: ambiguous - ${GETTEXT} 0.5 -`,
         // Loop 13 decision 596: what an except clause names is read as a value, and is no function here.
         ...[
           'argparse.py:MODULE:$root reference ImportError',
@@ -809,7 +810,8 @@ describe('try/except ImportError fallbacks on a parsed workspace (decision 166)'
         `IMPORTS ${imp('fn.py', 0)} -> ${NGETTEXT} status=resolved`,
         `CALLS file:fn.py:CALL:$root:0 -> ${NGETTEXT} status=resolved`,
         `IMPORTS ${imp('plain.py', 0)} -> ${GETTEXT} status=resolved`,
-        'CALLS file:plain.py:CALL:$root:0 -> `plain.py`/gettext(). status=resolved',
+        `CALLS file:plain.py:CALL:$root:0 -> ${GETTEXT} status=ambiguous`,
+        'CALLS file:plain.py:CALL:$root:0 -> `plain.py`/gettext(). status=ambiguous',
       ].toSorted(),
     );
   });

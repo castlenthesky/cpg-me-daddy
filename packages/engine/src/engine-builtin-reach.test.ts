@@ -70,6 +70,19 @@ const key = (r: UseRow) => `${r.file} ${r.kind} ${String(r.line)}:${String(r.col
 const NO_SITE = new Set(['b08_base_func_local.py base 2:12']);
 
 /**
+ * Files whose one row order decides (loop 15 decision 764), by hand: the oracle's verdicts do not look at
+ * where a name is bound (347f Q1 A), and RefSite.reaches does. Each call reaches the builtin.
+ */
+const BY_ORDER: ReadonlySet<string> = new Set([
+  's13_except.py', // `except E as sum`: the handler deletes its name when it ends
+  's25_del.py', // `del sum` raises NameError, so no run gets to the call; the rule has the name unbound there
+  's28_type_checking.py', // the import runs for a type checker alone
+  's34_class_body_before.py', // the class binds it below the call
+  's35_class_self_rebind.py', // `type = type(a)`: the call runs before the name is bound
+  's38_module_call_before.py', // the import is below the call
+]);
+
+/**
  * 347f Q3 B, by hand: each wildcard row's file, and whether every module its wildcard imports names
  * is in the workspace with an exact `__all__` that does not list the name (builtin), or not (wildcard).
  */
@@ -223,9 +236,13 @@ function answerOf(r: UseRow): string {
   return `unresolved ${String(reason)}`;
 }
 
-/** builtin: the edge; wildcard: WILDCARD's answer; any other verdict: no builtin answer at all. */
+const reachesBuiltin = (r: UseRow): boolean =>
+  r.verdict === 'builtin' ||
+  (r.verdict === 'wildcard' && WILDCARD[r.file] === 'builtin') ||
+  BY_ORDER.has(r.file);
+/** builtin or BY_ORDER: the edge; wildcard: WILDCARD's answer; any other verdict: no builtin answer at all. */
 const wanted = (r: UseRow): string =>
-  r.verdict === 'builtin' || (r.verdict === 'wildcard' && WILDCARD[r.file] === 'builtin')
+  reachesBuiltin(r)
     ? 'builtin external builtin'
     : r.verdict === 'wildcard'
       ? 'unresolved wildcard'
@@ -260,7 +277,7 @@ describe('the fixture workspace indexed: builtin edges where CPython reaches the
     const truth312 = new Map(ROWS_312.map((r) => [key(r), r.truth]));
     for (const r of rows) {
       if (!answerOf(r).startsWith('builtin')) continue;
-      if (r.verdict === 'builtin') continue;
+      if (r.verdict === 'builtin' || BY_ORDER.has(r.file)) continue;
       expect([r.verdict, r.truth, truth312.get(key(r))]).toEqual([
         'wildcard',
         'not-exported',
@@ -269,13 +286,10 @@ describe('the fixture workspace indexed: builtin edges where CPython reaches the
     }
   });
 
-  it('every builtin CALLS and INHERITS_FROM edge in the graph comes from an oracle builtin or exact-wildcard row', () => {
+  it('every builtin CALLS and INHERITS_FROM edge in the graph comes from an oracle builtin, exact-wildcard or BY_ORDER row', () => {
     const allowed = new Set(
       rows
-        .filter(
-          (r) =>
-            r.verdict === 'builtin' || (r.verdict === 'wildcard' && WILDCARD[r.file] === 'builtin'),
-        )
+        .filter(reachesBuiltin)
         .map((r) => (r.kind === 'call' ? callOf(r).id : baseOf(r).node.id)),
     );
     const builtinEdges = graph.edges.filter(

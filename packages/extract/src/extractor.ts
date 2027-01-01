@@ -29,6 +29,7 @@ import { javascriptReceiversOf, readFrom } from './javascript-receivers';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
+import { pythonOrderOf } from './python-order';
 import { pythonReceiversOf } from './python-receivers';
 import { syntaxErrorOf } from './syntax-error';
 import { thisAliasesOf } from './this-aliases';
@@ -148,7 +149,11 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       definitionNamesFor(request.grammarId),
       aliases,
     );
-    const walked = builder.build();
+    const unordered = builder.build();
+    const walked =
+      request.grammarId === 'python' && tree.type !== 'ERROR'
+        ? pythonOrderOf(tree, unordered)
+        : unordered;
     const typedSites =
       isTs && tree.type !== 'ERROR'
         ? receiverTypesOf(tree, walked.refSites, aliases)

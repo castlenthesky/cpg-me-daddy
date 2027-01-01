@@ -3,7 +3,7 @@
 // ../contract.ts.
 
 import type { WorkspacePath } from '@cpg/model';
-import type { PythonDecorator, PythonValueType } from './python';
+import type { PythonDecorator, PythonReach, PythonValueType } from './python';
 import type { BuiltinReceiver, RefKind, ResolutionReason, TypeArgument } from './ref-vocabulary';
 
 /** One place that points at a definition: a call site, a receiver, or one bound name of an import. */
@@ -553,6 +553,19 @@ export interface RefSite {
    * answers a site builtin only from this carrier (C-RESOLVE, decision 347e).
    */
   readonly builtin?: 'certain' | 'wildcard';
+  /**
+   * Python only (loop 15, sprint 15H): what the FIRST name of a `call`, `base`, `reference` or `type` site
+   * can reach where the code runs, in source order. Set only when the name alone does not say it: its
+   * bindings have different targets, or it is a builtin's name too, or a class body binds it too. An
+   * annotation reaches what it reads up to Python 3.13 and what it reads from 3.14 on (PEP 649); what a
+   * generator expression does for each item, what it reads where it stands and when the module is done. `[]`:
+   * none can have run, and the name is no builtin. It decides alone, before `boundLocally`, `builtin` and
+   * the file's imports. Absent, though order decides it, on a use in a class body that can reach that body's
+   * own member alone: python-path leaves such a use open and ty answers it (a `base` there has the field).
+   * Absent where a function that may have run writes the name through `global`: order does not tell it.
+   * python-order.ts states the rule.
+   */
+  readonly reaches?: readonly PythonReach[];
   /**
    * Only on an `import` site whose bound name an `except ImportError` handler binds after its try
    * statement's body bound that name by import (controller decision 166): the binding the normal
