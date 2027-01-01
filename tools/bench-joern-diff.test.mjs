@@ -178,8 +178,9 @@ describe.skipIf(process.platform !== 'linux')(
       const kernelMB = Number(stdout) / 1024;
       expect(kernelMB).toBeGreaterThan(20);
       expect(mem.peakMB).toBeGreaterThan(kernelMB * 0.95);
-      // Not above it either: both are lower bounds of what the tool held.
-      expect(mem.peakMB).toBeLessThanOrEqual(Math.ceil(kernelMB));
+      // Nor above it. The kernel keeps this count roughly, per processor: for an idle node of 41,564 KB by its
+      // pages (smaps) it said 41,220.
+      expect(mem.peakMB).toBeLessThan(kernelMB * 1.05);
     });
 
     it('counts a shared page again once a process has its own copy: a fork that overwrites 128 MB', () => {
