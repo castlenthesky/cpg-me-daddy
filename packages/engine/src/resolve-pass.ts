@@ -34,7 +34,13 @@ import {
 } from './held-files';
 import { projectPackagesOf } from './python-projects';
 import { compactResolution, resolvedFile, type ResolvedFile } from './resolve-stages/by-file';
-import { hasQuestions, resolveWhole, type OpenedChain } from './resolve-stages/whole-file';
+import {
+  hasQuestions,
+  resolveAgain,
+  resolveWhole,
+  type OpenedChain,
+  type WholeFile,
+} from './resolve-stages/whole-file';
 import { PassWorkspace } from './resolve-stages/workspace';
 
 export type { ResolvedFile } from './resolve-stages/by-file';
@@ -455,12 +461,15 @@ interface AnsweredFiles {
 
 type ChainStatus = ReturnType<ChainResolver['status']>;
 
-/** Which of step 4's rules a file falls under, with the held batch or the held failure it keeps. */
-type FileRule =
-  | { readonly kind: 'named' }
-  | { readonly kind: 'unheld' }
+/** The rules of step 4 under which the links are asked about a file. */
+type AskedRule =
+  | { readonly kind: 'named' | 'unheld' }
+  | { readonly kind: 'cascade'; readonly held: ResolveBatch };
+/** Those under which it keeps the held batch or the held failure. */
+type KeptRule =
   | { readonly kind: 'failed'; readonly message: string }
-  | { readonly kind: 'deferred' | 'cascade' | 'held'; readonly held: ResolveBatch };
+  | { readonly kind: 'deferred'; readonly held: ResolveBatch }
+  | { readonly kind: 'held'; readonly held: ResolveBatch };
 
 /** Step 4's rule for `file`; `cascaded` is how many cascade files the pass has resolved so far. */
 function ruleOf(
@@ -468,7 +477,7 @@ function ruleOf(
   cascadeSet: ReadonlySet<WorkspacePath> | undefined,
   file: PassFile,
   cascaded: number,
-): FileRule {
+): AskedRule | KeptRule {
   const { path } = file;
   const held = options.held?.get(path);
   if (options.resolve === undefined || options.resolve.has(path)) return { kind: 'named' };
@@ -486,7 +495,7 @@ function ruleOf(
     file.refSites.length > 0 &&
     cascaded >= budget.atLeast &&
     budget.now() >= budget.deadline;
-  return { kind: spent ? 'deferred' : 'cascade', held };
+  return spent ? { kind: 'deferred', held } : { kind: 'cascade', held };
 }
 
 /** A failed pass's warning, and the stale_reason of the files it left unresolved (loop 13 decision 560). */
@@ -539,10 +548,59 @@ function unresolvedOf(
   return [...left].toSorted(compareCodeUnits);
 }
 
+/** A file that the links were asked about, and what came of it. */
+interface AskedFile {
+  readonly file: PassFile;
+  readonly rule: AskedRule;
+  whole: WholeFile;
+}
+
 /**
- * Step 4: each file of the set resolved whole, deferred, or left with what is held of it. The chain's status
- * is read here, in the same tick as the last batch: a link's state can change in the next one.
+ * Step 4's rounds: each file of the set in turn, asked or kept; then, while a batch has `again`, those files
+ * once more. The chain's status is read here, in the same tick as the last batch: a link's state can change in
+ * the next one.
  */
+async function askFiles(
+  options: ResolvePassOptions,
+  workspace: PassWorkspace,
+  cascadeSet: ReadonlySet<WorkspacePath> | undefined,
+  opened: OpenedChain,
+): Promise<{
+  readonly taken: ReadonlyMap<WorkspacePath, AskedFile | { readonly rule: KeptRule }>;
+  readonly status: ChainStatus;
+}> {
+  const taken = new Map<WorkspacePath, AskedFile | { readonly rule: KeptRule }>();
+  const asked = new Map<WorkspacePath, AskedFile>();
+  /** The files asked that `options.resolve` does not name: the budget counts one that fails too. */
+  let cascaded = 0;
+  /* oxlint-disable no-await-in-loop */
+  for (const [path, file] of workspace.files) {
+    const rule = ruleOf(options, cascadeSet, file, cascaded);
+    if (rule.kind === 'failed' || rule.kind === 'deferred' || rule.kind === 'held') {
+      taken.set(path, { rule });
+      continue;
+    }
+    if (rule.kind !== 'named') cascaded += 1;
+    const whole = await resolveWhole(opened, path, workspace.extraction(file));
+    const one: AskedFile = { file, rule, whole };
+    taken.set(path, one);
+    asked.set(path, one);
+  }
+  for (;;) {
+    const open = [...asked].flatMap(([path, one]) =>
+      one.whole.kind === 'resolved' && one.whole.batch.again !== undefined
+        ? [{ path, one, before: one.whole }]
+        : [],
+    );
+    if (open.length === 0) return { taken, status: opened.chain.status() };
+    await opened.chain.nextRound();
+    for (const { path, one, before } of open)
+      one.whole = await resolveAgain(opened, path, workspace.extraction(one.file), before);
+  }
+  /* oxlint-enable no-await-in-loop */
+}
+
+/** Step 4: each file of the set resolved whole, deferred, or left with what is held of it. */
 async function answerFiles(
   options: ResolvePassOptions,
   workspace: PassWorkspace,
@@ -558,40 +616,35 @@ async function answerFiles(
     deferred: [],
     failedFiles: [],
   };
-  /** The files asked that `options.resolve` does not name: the budget counts one that fails too. */
-  let cascaded = 0;
-  /* oxlint-disable no-await-in-loop */
-  for (const [path, file] of workspace.files) {
-    const rule = ruleOf(options, cascadeSet, file, cascaded);
-    if (rule.kind === 'failed') {
-      answered.failedFiles.push({ path, message: rule.message, isAsked: false });
-      continue;
-    }
-    if (rule.kind === 'deferred') answered.deferred.push(path);
-    if (rule.kind === 'deferred' || rule.kind === 'held') {
+  const { status, taken } = await askFiles(options, workspace, cascadeSet, opened);
+  for (const [path, one] of taken) {
+    if (!('whole' in one)) {
+      const { rule } = one;
+      if (rule.kind === 'failed') {
+        answered.failedFiles.push({ path, message: rule.message, isAsked: false });
+        continue;
+      }
       answered.batches.set(path, rule.held);
+      if (rule.kind === 'deferred') answered.deferred.push(path);
       const tally = rule.kind === 'held' ? options.tallies?.get(path) : undefined;
       if (tally !== undefined) answered.tallies.set(path, tally);
       continue;
     }
-    if (rule.kind !== 'named') cascaded += 1;
-    const whole = await resolveWhole(opened, path, workspace.extraction(file));
+    const { rule, whole } = one;
     answered.reads.set(path, whole.reads);
     if (whole.kind === 'failed') {
       answered.failedFiles.push({ path, message: whole.message, isAsked: true });
       continue;
     }
-    const { batch } = whole;
     if (rule.kind !== 'named') answered.cascade.push(path);
-    if (rule.kind === 'cascade' && sameBatch(batch, rule.held)) {
+    if (rule.kind === 'cascade' && sameBatch(whole.batch, rule.held)) {
       answered.batches.set(path, rule.held);
       continue;
     }
     if (rule.kind !== 'named') answered.dependents.push(path);
-    answered.batches.set(path, batch);
+    answered.batches.set(path, whole.batch);
   }
-  /* oxlint-enable no-await-in-loop */
-  return { answered, status: opened.chain.status() };
+  return { answered, status };
 }
 
 type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
@@ -680,13 +733,21 @@ function summaryOf(
  *    batch is `{ ...batch, loads }`: each question's `nodeId` maps to the union, in question order
  *    without repeats, of `answer.get(q.id) ?? []` over that node's questions, a node whose union is
  *    empty having no key; with none, the batch has no `loads` key and `chain.loads` is not asked.
- *    Then, for each answer of the batch in order, the queries applyResolutions makes of it (step 5)
+ *    Then, for each answer of the batch in order but those of the sites in `again`, the queries
+ *    applyResolutions makes of it (step 5)
  *    are noted: `hasSymbol` of `target.fqn` when it has a target, else `symbolAt(definition.filePath,
  *    row, column)` when it has a definition; then `hasSymbol` of the fqn of each of its `candidates`, in
  *    order (BMO-266); then `isIndexed(module)` when it has a `module`; then
  *    `hasSymbol` of `makeSymbolFqn({ form: 'local', path: P, descriptors: [] })` for each file P of
  *    `loads` other than `path`, in key then list order; then `recorder.end()` is the file's `reads`
  *    entry. So a file whose loads read a package file that appears or goes is in the next CASCADE.
+ *    LATER ROUNDS (loop 15 decision 809, C-RESOLVE INV-33): when every file has been asked, and while a
+ *    batch has `again`, `await chain.nextRound()` once, then each such file in set order, one at a time:
+ *    `recorder.begin` with the reads it has, `chain.resolve(path, its sites in `again`)`, the new answers in
+ *    the place of the old ones, and their queries noted. `degraded` is true when either round's is,
+ *    `elapsedMs` and `timedOutSites` add up, `loads` stays, and the batch has the later round's `again`. Which
+ *    file falls under which rule below is settled in the first round, the budget included; whether it is a
+ *    dependent is worked out from its last batch.
  *    A throw from the first of these to the last fails this file alone (loop 13 decision 562): it is
  *    appended to `failedFiles` with the error's message, its recording ends and is its `reads` entry,
  *    it has no batch and is in neither `cascade` nor `dependents`, and the next file is asked.

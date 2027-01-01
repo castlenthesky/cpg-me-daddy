@@ -214,6 +214,11 @@ export abstract class LspCheckerLink implements Resolver {
       );
   }
 
+  /** Counts sites that the server was to answer and did not, for `sayLost`. */
+  protected unanswered(sites: number): void {
+    this.lost += sites;
+  }
+
   /** ` (<why the server last failed>)`, or nothing when it did not. */
   protected because(): string {
     const why = this.silent ? 'it stopped answering' : this.status().lastError?.message;
@@ -327,7 +332,7 @@ export abstract class LspCheckerLink implements Resolver {
       const lost = refs.filter(
         (ref, i) => this.before(ref) === undefined && isLost(resolutions[i]),
       ).length;
-      this.lost += lost;
+      this.unanswered(lost);
       return {
         resolutions,
         diagnostics: {
@@ -428,20 +433,16 @@ export abstract class LspCheckerLink implements Resolver {
   }
 
   /**
-   * The server's definition result for the first character of `text`, a document of the root that is on
+   * The server's definition result for the first row of `text` at `column`, a document of the root that is on
    * no disk; undefined when the server is not up or does not answer within a site's budget.
    */
-  protected async definitionIn(text: string): Promise<unknown> {
+  protected async definitionIn(text: string, column = 0): Promise<unknown> {
     const s = this.session;
     if (!s || this.silent || (s.server.state !== 'ready' && s.server.state !== 'warming'))
       return undefined;
     const uri = `${pathToFileURL(trimRoot(s.rootPath) || '/').href}/cpg-asks-this-of-no-file.py`;
     s.server.setDocument(uri, text);
-    const out = await this.within(
-      s,
-      'textDocument/definition',
-      placeIn(uri, { row: 0, column: 0 }),
-    );
+    const out = await this.within(s, 'textDocument/definition', placeIn(uri, { row: 0, column }));
     s.server.removeDocument(uri);
     return out?.ok === true ? out.result : undefined;
   }

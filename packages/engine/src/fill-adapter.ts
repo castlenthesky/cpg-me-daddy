@@ -6,10 +6,12 @@ import { unresolved, type Resolution, type Resolver } from '@cpg/resolve';
  * every other answer it gives becomes unresolved no-resolver (which ChainResolver never lets replace a
  * kept answer), so every site the shipped links answer or leave open is exactly what off writes. An
  * adapter, not a resolver: it is not run through verifyResolverContract. The batch's diagnostics
- * (timedOutSites, degraded, backend) pass through untouched.
+ * (timedOutSites, degraded, backend) pass through untouched, and so do its rounds (loop 15 decision 809).
  */
 export function fillAdapter(checker: Resolver): Resolver {
+  const nextRound = checker.nextRound?.bind(checker);
   return {
+    ...(nextRound === undefined ? {} : { nextRound }),
     id: checker.id,
     precision: checker.precision,
     capabilities: checker.capabilities,
