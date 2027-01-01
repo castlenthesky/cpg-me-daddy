@@ -15,7 +15,7 @@ import type {
   NodeElement,
   RefSite,
 } from './contract';
-import { elementDigest, interfaceHash } from './digest';
+import { interfaceHash } from './digest';
 import {
   ADAPTER_GRAMMARS,
   adapterFor,
@@ -101,8 +101,8 @@ function fail(code: ExtractErrorCode, message: string, path: string): ExtractOut
  *    `ExtractInvariantError` included, is `internal` with the thrown message.
  * The file: the request's path, grammarId and revision_id; the four built arrays; stats
  * `{ astNodesVisited, structuralNodes, expressionNodes, lineCount }`, the middle two counted by node
- * tier (a `cfg` node counts in neither) and `lineCount` the request's; `elementDigest` over what
- * was built; `interfaceHash` over what was built and, controller decision 206.1, the `exports` below (none for Python); `exports`
+ * tier (a `cfg` node counts in neither) and `lineCount` the request's; `interfaceHash` over what
+ * was built and, controller decision 206.1, the `exports` below (none for Python); `exports`
  * (controller decision 205) the adapter's `moduleExports(tree)` when it has that hook, the
  * root is not an ERROR and the hook gives an object, else no `exports` key. A walk that stopped on the
  * budget gives `truncated` with its report, never a short `ok` (I17).
@@ -289,7 +289,6 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         expressionNodes,
         lineCount: request.lineCount,
       },
-      elementDigest: elementDigest(refSites === built.refSites ? built : { ...built, refSites }),
       interfaceHash: interfaceHash(built.nodes, walk.reexports, exports),
       ...(exports !== undefined ? { exports } : {}),
       ...(syntaxError !== undefined ? { syntaxError } : {}),
