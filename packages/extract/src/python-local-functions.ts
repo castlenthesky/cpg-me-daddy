@@ -22,7 +22,7 @@ const within = (outer: SyntaxNode, node: SyntaxNode): boolean =>
   outer.startIndex <= node.startIndex && node.endIndex <= outer.endIndex;
 
 /** DIRECTLY: only type-parameter scopes of generic classes are nearer than chain[index]. */
-const directly = (chain: readonly Scope[], index: number): boolean =>
+export const directly = (chain: readonly Scope[], index: number): boolean =>
   chain.slice(0, index).every((scope) => scope.kind === 'typeParams');
 
 /** The named nodes of `root` that hold a position, outermost first. */

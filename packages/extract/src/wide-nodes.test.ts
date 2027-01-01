@@ -38,6 +38,25 @@ const PYTHON: readonly Shape[] = [
     (n) => `def f():\n    class C:\n${block(n, (i) => `        x${String(i)} = g()`)}`,
   ],
   ['defs in a def', (n) => `def f():\n${block(n, (i) => `    def g${String(i)}(): pass`)}`],
+  // What a name bound twice can reach is worked out for all the names of a body at once (python-order.ts).
+  [
+    'names bound twice, each read between',
+    (n) => block(n, (i) => `def f${String(i)}(): pass\nf${String(i)}()\nf${String(i)} = 1`),
+  ],
+  [
+    'names bound twice, each read in one def',
+    (n) =>
+      `${block(n, (i) => `def f${String(i)}(): pass\nf${String(i)} = 1`)}def late():\n${block(n, (i) => `    f${String(i)}()`)}`,
+  ],
+  [
+    'names bound in both arms of an if',
+    (n) =>
+      block(
+        n,
+        (i) =>
+          `if c:\n    def f${String(i)}(): pass\nelse:\n    f${String(i)} = 1\nf${String(i)}()`,
+      ),
+  ],
 ];
 const SCRIPT: readonly Shape[] = [
   ['items of an array', (n) => `const x = [${many(n, String, ', ')}];\n`],

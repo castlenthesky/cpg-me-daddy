@@ -63,6 +63,10 @@ export function ambiguous(
  * that is an import's fallback (DefinitionLookup.importFallbacks), or a member of one, runs only where the
  * import fails, and that depends on the machine. What stands in the fallback itself runs only then too, so
  * there the answer stays certain. A fallback variable is no such target.
+ *
+ * It stays certain too where order leaves that def or class alone (RefSite.reaches): all that the name can
+ * reach has its SYMBOL, so it is the one above the import, or the fallback in its own handler. A site with no
+ * `reaches` says nothing of it, nor does a name through which something else is read, a variable say.
  */
 export function weighFallback(
   ref: RefSite,
@@ -75,7 +79,11 @@ export function weighFallback(
     return answer;
   const reader = filePath === ref.filePath ? ref.position : undefined;
   const fallbacks = definitions.importFallbacks?.(filePath, reader) ?? [];
-  return fallbacks.some((fallback) => fqn?.startsWith(fallback) === true)
+  const reached = new Set(ref.reaches?.map((reach) => reach.fqn));
+  return fallbacks.some(
+    (fallback) =>
+      fqn?.startsWith(fallback) === true && !(reached.size === 1 && reached.has(fallback)),
+  )
     ? { ...answer, status: 'ambiguous', confidence: 0.5 }
     : answer;
 }

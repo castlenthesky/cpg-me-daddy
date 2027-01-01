@@ -59,6 +59,26 @@ export interface PythonLocalImport {
 }
 
 /**
+ * One thing a name read can reach (RefSite.reaches, PythonClassBase.reaches). `fqn`: the SYMBOL of the def,
+ * class or variable bound there. `binding`: what the import statement there binds; `imported` is `*` for a
+ * wildcard, which may bind the name or not. `builtin`: Python's builtin of that name, which has no position.
+ * None of the three: a binding with no SYMBOL (a loop variable).
+ * `import a.x` binds `a`, the package's one module object, and adds `x` to it. Such imports of one package add
+ * up: they are one target, and none hides another.
+ */
+export interface PythonReach {
+  /** The start of the token that binds the name; of an import, its `import` site's `position`. */
+  readonly position?: { readonly row: number; readonly column: number };
+  readonly fqn?: string;
+  readonly binding?: PythonLocalImport;
+  readonly builtin?: true;
+  /** Bound where an import of the name failed (decision 166): reached only when that import is not found. */
+  readonly fallback?: true;
+  /** The `position` of each wildcard that ran after it: with one that gives the name, it is not reached. */
+  readonly unless?: readonly { readonly row: number; readonly column: number }[];
+}
+
+/**
  * One value an expression may hold, as the source names its class (RefSite.pythonReceiver and
  * PythonVariable, BMO-265, controller decision 506). `{}`: a value whose class the source does not name.
  */
@@ -196,6 +216,8 @@ export interface PythonClassBase {
    * a metaclass, which has no RefSite, the same rule's own answer (BMO-256, controller decision 482).
    */
   readonly boundLocally?: true;
+  /** Copied from that RefSite's `reaches` (loop 15, sprint 15H); absent without one. */
+  readonly reaches?: readonly PythonReach[];
 }
 
 /** One decorator (PythonClass.decorators, PythonClassMember.decorators). */

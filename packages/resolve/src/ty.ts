@@ -27,7 +27,15 @@ import type { PythonFiles } from './python-scripts';
 import { unresolved } from './resolution';
 import type { IndexedFiles } from './ts-checker';
 import { basesToCut, withSupers, type BaseAnswer, type Cut, type SuperAsk } from './ty-bases';
-import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy, typesOf } from './ty-place';
+import {
+  isBehindSuper,
+  placeBlanked,
+  placeKnown,
+  placeSuper,
+  placeTy,
+  typesOf,
+  withinReach,
+} from './ty-place';
 import { withoutModules, type TySearch } from './ty-search';
 import {
   namesOf,
@@ -161,9 +169,8 @@ const isUnknown = (types: readonly string[]): boolean =>
  *    copy that is asked there does not exist, or never runs.
  * 8. WRONG, with and without an unknown base: `self.z` that a class and one above it both assign is what
  *    the class's own methods assign, also when only the other's `__init__` has run.
- * 9. WRONG, not fixed yet (loop 15 decisions 734 and 737): a name that a class body reads before it binds it is
- *    the class's own later member (`made = dict()` above `def dict`), and `self.__class__()` ends at the
- *    class's `__init__`, not at the class.
+ * 9. WRONG, not fixed yet (loop 15 decisions 734 and 737): `self.__class__()` ends at the class's `__init__`,
+ *    not at the class.
  */
 export class TyResolver extends LspCheckerLink {
   readonly id = 'ty';
@@ -707,9 +714,10 @@ export class TyResolver extends LspCheckerLink {
         return unresolved(ref, this.id, 'no-definition');
     }
     const misread = this.ty.search.misread.get(ref.filePath);
+    const reached = await withinReach(ref, result, ctx, sources);
     const answer = await (misread === undefined
-      ? placeTy(ref, result, ctx, sources)
-      : placeBlanked(ref, result, ctx, sources, misread));
+      ? placeTy(ref, reached, ctx, sources)
+      : placeBlanked(ref, reached, ctx, sources, misread));
     return this.isSecond ? placeKnown(ref, answer, ctx, sources) : answer;
   }
 }

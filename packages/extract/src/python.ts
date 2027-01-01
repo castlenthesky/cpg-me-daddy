@@ -427,7 +427,7 @@ export function dottedBase(node: SyntaxNode | null): BaseInfo | undefined {
  * left out (26 built-in types plus the BaseException and Warning hierarchy). Compiled in, never
  * configuration.
  */
-const PYTHON_BUILTIN_TYPES: ReadonlySet<string> = new Set(
+export const PYTHON_BUILTIN_TYPES: ReadonlySet<string> = new Set(
   [
     'bool bytearray bytes classmethod complex dict enumerate filter float frozenset int list map',
     'memoryview object property range reversed set slice staticmethod str super tuple type zip',
@@ -671,7 +671,7 @@ function classify(node: SyntaxNode, container: ContainerKind): DeclarationInfo |
  * The builtin table: archive f18ee71 builtins/python-stdlib.ts and 21754b4 pythonPath.ts
  * PYTHON_BUILTINS reconciled as a union (11-salvage row 60). Compiled in, never configuration.
  */
-const PYTHON_BUILTINS: ReadonlySet<string> = new Set(
+export const PYTHON_BUILTINS: ReadonlySet<string> = new Set(
   [
     'abs all any bool bytes callable chr classmethod dict dir divmod enumerate filter float format',
     'frozenset getattr hasattr hash hex id input int isinstance issubclass iter len list map max min',
@@ -1501,7 +1501,7 @@ const STATEMENT_CONTAINERS: ReadonlySet<string> = new Set([
 ]);
 
 /** `TYPE_CHECKING`, or `<identifier>.TYPE_CHECKING`, and nothing else. */
-function isTypeCheckingCondition(condition: SyntaxNode | null): boolean {
+export function isTypeCheckingCondition(condition: SyntaxNode | null): boolean {
   if (condition === null) return false;
   if (condition.type === 'identifier') return condition.text === 'TYPE_CHECKING';
   if (condition.type !== 'attribute') return false;

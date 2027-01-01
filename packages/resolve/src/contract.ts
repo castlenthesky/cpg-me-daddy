@@ -29,6 +29,7 @@ export type {
 export type {
   LookupPythonClassEntry,
   LookupPythonClasses,
+  LookupPythonReach,
   LookupPythonValueType,
   LookupPythonVariable,
   LookupPythonClass,

@@ -30,6 +30,7 @@ import { javascriptReceiversOf, readFrom } from './javascript-receivers';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
+import { pythonOrderOf } from './python-order';
 import { pythonReceiversOf } from './python-receivers';
 import { syntaxErrorOf } from './syntax-error';
 import { thisAliasesOf } from './this-aliases';
@@ -43,7 +44,8 @@ import { walkFile } from './walk';
 
 /**
  * `sites` less each use that is the bare name of a local variable or a parameter, when no function of
- * the file has that name: it names no function. One that may is kept, and counted when it is untold.
+ * the file has that name: it names no function. One that may is kept, and counted when it is untold; so
+ * is one whose bindings are known (`reaches`): a name of a class body.
  */
 function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): readonly RefSite[] {
   const functions = new Set(
@@ -54,6 +56,7 @@ function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): reado
       site.kind !== 'reference' ||
       site.nameParts.length !== 1 ||
       site.boundLocally !== true ||
+      site.reaches !== undefined ||
       functions.has(site.nameParts[0] ?? ''),
   );
 }
@@ -166,7 +169,11 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
       definitionNamesFor(request.grammarId),
       aliases,
     );
-    const walked = builder.build();
+    const unordered = builder.build();
+    const walked =
+      request.grammarId === 'python' && tree.type !== 'ERROR'
+        ? pythonOrderOf(tree, unordered)
+        : unordered;
     const typedSites =
       isTs && tree.type !== 'ERROR'
         ? receiverTypesOf(tree, walked.refSites, aliases)

@@ -43,6 +43,7 @@ export type {
   PythonClasses,
   PythonGivesBack,
   PythonLocalImport,
+  PythonReach,
   PythonValueType,
   PythonVariable,
   PythonRename,

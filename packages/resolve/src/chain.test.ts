@@ -14,7 +14,14 @@ import {
   type MakeChain,
 } from '../test/chain-contract';
 import { ChainResolver } from './chain';
-import type { BackendState, CancellationLike, DefinitionLookup, ResolveContext } from './contract';
+import type {
+  BackendState,
+  CancellationLike,
+  DefinitionLookup,
+  RefSite,
+  Resolution,
+  ResolveContext,
+} from './contract';
 import { NullResolver } from './null';
 
 const real: MakeChain = (links) => new ChainResolver(links);
@@ -395,6 +402,53 @@ describe('ChainResolver: a target that stands in for an import', () => {
     const { resolutions } = await chain.resolve(FILE, [site]);
     expect(resolutions).toStrictEqual([
       { status, target, confidence, refId: site.id, resolvedBy: 'l1' },
+    ]);
+  });
+});
+
+// Decision 764 beside 736: RefSite.reaches says what the name can be at the site. `Own` of m.py is a fallback,
+// and so is its `go`; a link names what it found, so where the import is not found it names the fallback alone.
+describe('ChainResolver: a fallback, by what the name can reach', () => {
+  const OWN = '`m.py`/Own#';
+  const GO = `${OWN}go().`;
+  const definitions: DefinitionLookup = {
+    ...NO_DEFINITIONS,
+    importFallbacks: (path) => (path === FILE ? [OWN, GO] : []),
+  };
+  const fallback = { position: { row: 3, column: 8 }, fqn: OWN, fallback: true } as const;
+  const above = { position: { row: 0, column: 6 }, fqn: OWN };
+  const binding = { module: 'fastlib', relativeDepth: 0, imported: 'Own', local: 'Own' };
+  const imported = { position: { row: 1, column: 20 }, binding };
+  const inGo = `${OWN}other().`;
+
+  it.each<readonly [string, string, RefSite['reaches'], Resolution['status']]>([
+    ['the import or the fallback', OWN, [imported, fallback], 'ambiguous'],
+    ['the class above, the import or the fallback', OWN, [above, imported, fallback], 'ambiguous'],
+    ['the class above or the import', OWN, [above, imported], 'ambiguous'],
+    ['the class above, or a builtin', OWN, [above, { builtin: true }], 'ambiguous'],
+    ['the fallback alone', OWN, [fallback], 'resolved'],
+    ['the class above alone', OWN, [above], 'resolved'],
+    ['the class above or the fallback: one SYMBOL', OWN, [above, fallback], 'resolved'],
+    ['a member of the fallback that alone is there', inGo, [fallback], 'resolved'],
+    ['a member of the import or the fallback', inGo, [imported, fallback], 'ambiguous'],
+    ['a member that is itself a fallback, of a class that is there', GO, [above], 'ambiguous'],
+    ['a member through a variable', inGo, [{ ...above, fqn: '`m.py`/x.' }], 'ambiguous'],
+    ['what nothing can reach', OWN, [], 'ambiguous'],
+  ])('%s', async (_what, fqn, reaches, status) => {
+    const target = { fqn, filePath: FILE };
+    const site = { ...B, ...(reaches && { reaches }) };
+    const l1 = link('l1', [at(site, { status: 'resolved', target, confidence: 0.9 })]);
+    const chain = new ChainResolver([l1]);
+    await chain.open({ ...WORKSPACE, definitions });
+    const { resolutions } = await chain.resolve(FILE, [site]);
+    expect(resolutions).toStrictEqual([
+      {
+        status,
+        target,
+        confidence: status === 'resolved' ? 0.9 : 0.5,
+        refId: site.id,
+        resolvedBy: 'l1',
+      },
     ]);
   });
 });

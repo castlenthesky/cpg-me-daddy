@@ -45,6 +45,16 @@ export interface LookupPythonVariable {
   readonly writes?: readonly string[];
 }
 
+/** One thing a name read can reach (C-EXTRACT PythonReach). */
+export interface LookupPythonReach {
+  readonly position?: { readonly row: number; readonly column: number };
+  readonly fqn?: string;
+  readonly binding?: LookupImportBinding;
+  readonly builtin?: true;
+  readonly fallback?: true;
+  readonly unless?: readonly { readonly row: number; readonly column: number }[];
+}
+
 /** One class statement (C-EXTRACT PythonClass). */
 export interface LookupPythonClass {
   readonly name: string;
@@ -69,6 +79,7 @@ export interface LookupPythonBase {
   readonly subscript: boolean;
   readonly site?: string;
   readonly boundLocally?: true;
+  readonly reaches?: readonly LookupPythonReach[];
 }
 
 /** One decorator (C-EXTRACT PythonDecorator). */
