@@ -2,7 +2,7 @@
 // its module-level names, its import bindings and its `__all__`. createDefinitionLookup's doc comment
 // (lookup.ts) is the specification.
 import type { ExtractedFile, NodeElement } from '@cpg/extract';
-import { makeSymbolFqn, typeNameIn } from '@cpg/model';
+import { makeSymbolFqn, typeNameIn, type SourceRange } from '@cpg/model';
 import type { LookupImportBinding } from './contract';
 
 export interface FileDefinitions {
@@ -11,6 +11,8 @@ export interface FileDefinitions {
   readonly named: ReadonlyMap<string, { readonly fqn: string; readonly exported?: boolean }>;
   readonly namedSymbols: ReadonlyMap<string, readonly string[]>;
   readonly fallbackNamed: ReadonlyMap<string, string>;
+  /** The SYMBOL of each def and class that stands in for an import that failed, to their statements. */
+  readonly importFallbacks: ReadonlyMap<string, readonly SourceRange[]>;
   readonly importBindings: readonly LookupImportBinding[];
   readonly dunderAll: readonly string[] | null | undefined;
   readonly exactDunderAll: readonly string[] | undefined;
@@ -77,6 +79,25 @@ function functionFieldsOf(file: ExtractedFile, { defined }: NodeRoles): Set<stri
     }
   }
   return new Set(fields.flatMap(([point, fqn]) => (inlineNames.has(point) ? [fqn] : [])));
+}
+
+/**
+ * Each SYMBOL whose def or class is marked `import_fallback`, to the statements of those marked, in node
+ * order. One without the mark takes the place of those before it: it is bound whatever became of the import.
+ */
+function importFallbacksOf(
+  file: ExtractedFile,
+  { defined }: NodeRoles,
+): ReadonlyMap<string, readonly SourceRange[]> {
+  const fallbacks = new Map<string, readonly SourceRange[]>();
+  for (const { id, label, range, properties } of file.nodes) {
+    const fqn = defined.get(id);
+    if (fqn === undefined || (label !== 'METHOD' && label !== 'TYPE_DECL')) continue;
+    if (properties['import_fallback'] === true)
+      fallbacks.set(fqn, [...(fallbacks.get(fqn) ?? []), range]);
+    else fallbacks.delete(fqn);
+  }
+  return fallbacks;
 }
 
 /** The last module-level `__all__`, and the same when it is exact. */
@@ -190,6 +211,7 @@ export function fileDefinitions(file: ExtractedFile): FileDefinitions {
   return {
     points: pointsOf(file, roles),
     ...namesOf(moduleDefinersOf(file, roles), plainImports),
+    importFallbacks: importFallbacksOf(file, roles),
     importBindings: imports
       .filter(({ binding, isFallback }) => !(isFallback && plainImports.has(binding.local)))
       .map(({ binding }) => binding),

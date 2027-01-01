@@ -1232,6 +1232,69 @@ describe('createDefinitionLookup: fallbackNamed, defs and classes only (decision
   });
 });
 
+// Loop 15 decision 736: importFallbacks. Expected values from the member's contract text. ret.py's defs and
+// classes, by the 0-based rows of their statements: early (1:0, no mark) and early again (11:4, a fallback
+// after it), Kit (3:4 to 6:12, a fallback), Kit#go (4:8, inside it, no mark: a member, not a fallback), pick
+// (7:4 to 7:30) and pick again (13:4), both fallbacks, twin (8:4, a fallback) and twin again (9:0, no mark,
+// after it), late (10:4, a fallback variable), deep (12:8, a fallback in a function).
+const RET = wsPath('ret.py');
+const retId = (rest: string) => `file:ret.py:${rest}`;
+const retFqn = (rest: string) => `\`ret.py\`/${rest}`;
+const RET_NODES = [
+  ['METHOD', 'early', [1, 0, 1, 30], false, 'early().'],
+  ['TYPE_DECL', 'Kit', [3, 4, 6, 12], true, 'Kit#'],
+  ['METHOD', 'Kit.go', [4, 8, 6, 12], false, 'Kit#go().'],
+  ['METHOD', 'pick', [7, 4, 7, 30], true, 'pick().'],
+  ['METHOD', 'twin', [8, 4, 8, 30], true, 'twin().'],
+  ['METHOD', 'twin~1', [9, 0, 9, 30], false, 'twin().'],
+  ['MEMBER', 'late', [10, 4, 10, 15], true, 'late.'],
+  ['METHOD', 'early~1', [11, 4, 11, 30], true, 'early().'],
+  ['METHOD', 'f.deep', [12, 8, 12, 30], true, 'f().deep().'],
+  ['METHOD', 'pick~1', [13, 4, 13, 30], true, 'pick().'],
+] as const;
+const ret = extracted(RET, {
+  nodes: [
+    node('MODULE', retId('MODULE:$root'), RET, [0, 0, 14, 0], { name: 'ret' }),
+    ...RET_NODES.map(([label, name, at, isFallback]) =>
+      node(label, retId(`${label}:${name}`), RET, at, { name, ...(isFallback ? FALLBACK : {}) }),
+    ),
+  ],
+  symbols: [retFqn(''), ...new Set(RET_NODES.map(([, , , , symbol]) => retFqn(symbol)))],
+  edges: RET_NODES.map(([label, name, , , symbol]) =>
+    defines(label, retId(`${label}:${name}`), retFqn(symbol)),
+  ),
+});
+
+describe('createDefinitionLookup: importFallbacks, what stands in for an import that failed (decision 736)', () => {
+  const retLookup = createDefinitionLookup(seal(ret));
+  const ALL = ['Kit#', 'pick().', 'early().', 'f().deep().'];
+
+  it.each([
+    [
+      'no reader: the SYMBOL of each marked def and class, once, but one that an unmarked def binds later',
+      undefined,
+      ALL,
+    ],
+    ['a reader at the first place of Kit', [3, 4], ALL.slice(1)],
+    ['just before it', [3, 3], ALL],
+    ['on a line inside Kit, left of its first column', [5, 0], ALL.slice(1)],
+    ['at the last place of Kit', [6, 11], ALL.slice(1)],
+    ['at its end, which is outside', [6, 12], ALL],
+    ['in the def beside Kit', [7, 20], ['Kit#', 'early().', 'f().deep().']],
+    ['in the other def of its name', [13, 20], ['Kit#', 'early().', 'f().deep().']],
+    ['in a nested one', [12, 20], ALL.slice(0, 3)],
+    ['in the unmarked def of a name that is marked later', [1, 5], ALL],
+    ['outside them all', [2, 5], ALL],
+  ] as const)('%s', (_what, at, expected) => {
+    const reader = at === undefined ? undefined : { row: at[0], column: at[1] };
+    expect(retLookup.importFallbacks?.(RET, reader)).toEqual(expected.map(retFqn));
+  });
+
+  it('a file the set does not hold: none', () => {
+    expect(retLookup.importFallbacks?.(wsPath('nope.py'))).toEqual([]);
+  });
+});
+
 // Round two (review A1): the precondition, with every fallback a def or class, so a missing check
 // cannot hide behind the MEMBER rule. fb3.py, 0-based rows:
 //  0 def lone(): pass                      METHOD:lone, import_fallback (nothing else binds lone)

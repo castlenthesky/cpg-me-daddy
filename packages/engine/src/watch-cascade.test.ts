@@ -220,6 +220,8 @@ interface WatchedOptions {
   readonly throwing?: ReadonlyMap<string, string>;
   /** With `throwing`: they throw before they read anything; else once their link has answered. */
   readonly throwsFirst?: true;
+  /** A link asked after the default ones. */
+  readonly last?: Resolver;
 }
 
 async function watched(fixture: string, options: WatchedOptions = {}) {
@@ -259,7 +261,8 @@ async function watched(fixture: string, options: WatchedOptions = {}) {
   const createResolvers = (o: ResolverOptions): readonly Resolver[] => {
     const peeking = options.peek?.() ?? false;
     const seen = new Set<string>();
-    return defaultResolvers(o).map((link, i): Resolver => ({
+    const links = [...defaultResolvers(o), ...(options.last === undefined ? [] : [options.last])];
+    return links.map((link, i): Resolver => ({
       id: link.id,
       precision: link.precision,
       capabilities: link.capabilities,
@@ -905,6 +908,78 @@ describe('a dotted base through a whole-module import follows its module (decisi
     }
     expect(got).toEqual(want);
   }, 120_000);
+});
+
+// Loop 15 decision 736. `run` of Kit is the import's, or the handler's def when that fails; nothing else that
+// use.py reads of kit.py says which, so only the read of the fallbacks can bring use.py back.
+describe('a link to what stands in for an import follows it (decision 736)', () => {
+  const RUN = '`kit.py`/Kit#run().';
+  /** A checker that names the def whether or not the import may succeed. */
+  const checker: Resolver = {
+    id: 'checker',
+    precision: 'checker',
+    capabilities: {
+      extensions: ['.py'],
+      kinds: ['call'],
+      host: 'headless',
+      maxConcurrentFiles: 1,
+    },
+    open: async () => {},
+    fileChanged: async () => {},
+    close: async () => {},
+    status: () => ({ resolverId: 'checker', state: 'ready', restarts: 0 }),
+    resolve: async (filePath, refs) => ({
+      resolutions: refs.map((ref) =>
+        ref.nameParts.at(-1) === 'run'
+          ? {
+              refId: ref.id,
+              status: 'resolved',
+              target: { fqn: RUN, filePath: wp('kit.py') },
+              resolvedBy: 'checker',
+              confidence: 1,
+            }
+          : { refId: ref.id, status: 'unresolved', resolvedBy: 'checker', confidence: 0 },
+      ),
+      diagnostics: {
+        resolverId: 'checker',
+        filePath,
+        siteCount: refs.length,
+        degraded: false,
+        elapsedMs: 0,
+        timedOutSites: 0,
+        backend: 'ready',
+      },
+    }),
+  };
+
+  it('certain once no ImportError leads to it, open again when one does; an edit beside it asks nobody', async () => {
+    const files = await mkdtemp(join(tmpdir(), 'cpg-fallback-'));
+    roots.push(files);
+    const kit = [
+      'class Kit:',
+      '    try:',
+      '        from fastlib import run',
+      '    except ImportError:',
+      '        def run(self):',
+      '            return 1',
+    ];
+    await writeFile(join(files, 'kit.py'), `${kit.join('\n')}\n`);
+    await writeFile(join(files, 'use.py'), 'from kit import Kit\nKit().run()\n');
+    const w = await watched(files, { budget: WIDE, last: checker });
+    const status = async () =>
+      (await w.memory.readAll()).edges
+        .filter(({ type, target }) => type === 'CALLS' && target === RUN)
+        .map(({ data }) => `${String(data?.['status'])} by ${String(data?.['resolvedBy'])}`);
+    const other = { file: 'kit.py', swap: ['except ImportError:', 'except OSError:'] } as const;
+
+    expect(await status()).toEqual(['ambiguous by checker']);
+    expect(await w.save(other)).toEqual(['kit.py', 'use.py']);
+    expect(await status()).toEqual(['resolved by checker']);
+    expect(await w.save(other)).toEqual(['kit.py', 'use.py']);
+    expect(await status()).toEqual(['ambiguous by checker']);
+    expect(await w.save({ file: 'kit.py', swap: ['return 1', 'return 2'] })).toEqual(['kit.py']);
+    expect(await status()).toEqual(['ambiguous by checker']);
+  }, 60_000);
 });
 
 describe('reads the watch cannot trust (U7.1.1)', () => {
