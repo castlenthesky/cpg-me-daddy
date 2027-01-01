@@ -478,6 +478,7 @@ contracts:
       declare const SEALED: unique symbol;
       export interface ExtractedFileSet { readonly [SEALED]: true; readonly files: ReadonlyMap<WorkspacePath, ExtractedFile>; readonly refSites: readonly RefSite[] /* (path, siteId) order */; }
       export function sealExtractedFiles(files: Iterable<ExtractedFile>): { kind: 'ok'; set: ExtractedFileSet } | { kind: 'failed'; duplicatePaths: readonly string[] };
+      export function moduleNamesOf(text: string, grammarId: GrammarId, all: boolean): readonly string[] | undefined;   // the modules a text names (ExtractedFile.moduleNames); `all`: those of its import statements too, for a stub or a declaration file (C-WATCH INV-36)
       export type ResolvePassEntry = (set: ExtractedFileSet) => unknown;   // "resolve while still walking" does not typecheck
     amended_by:
       - decision: DQ-02/DQ-06
