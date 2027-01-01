@@ -2,7 +2,7 @@
 // before they leave extract. Ported from archive f18ee71:packages/engine/src/extract/delta.ts
 // (DeltaBuilder): the output is now ExtractedFile's four arrays, not a GraphDelta of rows.
 
-import { makeNodeId, type WorkspacePath } from '@cpg/model';
+import { isRecord, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type {
   EdgeElement,
   EndpointRef,
@@ -43,9 +43,6 @@ function symbolsEqual(a: SymbolElement, b: SymbolElement): boolean {
       Object.hasOwn(b.properties, key) && propertyValuesEqual(value, b.properties[key]),
   );
 }
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null;
 
 function containsNul(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(NUL);
