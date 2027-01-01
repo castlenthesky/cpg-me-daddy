@@ -2347,16 +2347,10 @@ function boundOperand(node: SyntaxNode): SyntaxNode | undefined {
       return firstExpression(node);
     case 'binary_expression':
       return node.childForFieldName('right') ?? undefined;
-    case 'type_assertion':
-      return node.namedChildren.findLast((child) => child.type !== 'comment');
     case 'update_expression': {
       const argument = node.childForFieldName('argument');
       return argument !== null && argument.startIndex > node.startIndex ? argument : undefined;
     }
-    case 'new_expression':
-      return node.childForFieldName('arguments') === null
-        ? (node.childForFieldName('constructor') ?? undefined)
-        : undefined;
     default:
       return undefined;
   }
@@ -2367,13 +2361,15 @@ interface Misbound {
   readonly call: SyntaxNode;
   readonly damaged: boolean;
   readonly bangs: readonly SyntaxNode[];
-  /** Operator nodes, outermost first, the `new` with no arguments excluded. */
+  /** Operator nodes, outermost first. */
   readonly spine: readonly SyntaxNode[];
   readonly leaf: SyntaxNode;
-  readonly newed: SyntaxNode | undefined;
 }
 
-/** `node`'s family 1 shape when it is a generic call_expression the grammar bound to an operator. */
+/**
+ * `node`'s family 1 shape when it is a generic call_expression the grammar bound to an operator. A `new` or a `<T>` is
+ * bound so through a `!` alone (`new f!<T>(x)`), which `rebindOperators` has read by now.
+ */
 function misbound(node: SyntaxNode): Misbound | undefined {
   if (node.type !== 'call_expression' || node.childForFieldName('type_arguments') === null) {
     return undefined;
@@ -2398,13 +2394,7 @@ function misbound(node: SyntaxNode): Misbound | undefined {
     ['unary_expression', 'await_expression', 'binary_expression', 'type_assertion'].includes(
       current.type,
     );
-  const innermost = spine[spine.length - 1]!;
-  const newed =
-    innermost.type === 'new_expression' && innermost.childForFieldName('arguments') === null
-      ? innermost
-      : undefined;
-  if (newed !== undefined) spine.pop();
-  return { call: node, damaged, bangs, spine, leaf: current, newed };
+  return { call: node, damaged, bangs, spine, leaf: current };
 }
 
 /** The first misbound call that `node` is chained on (`node` itself excluded), if any. */
@@ -2422,7 +2412,7 @@ function swapping(key: SyntaxNode, value: SyntaxNode): (child: SyntaxNode) => Sy
 }
 
 /** tsc's tree under `top` (the call or the outermost node of its chain), as one view; see C-EXTRACT. */
-function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misbound): SyntaxNode {
+function misboundView(top: SyntaxNode, { call, bangs, spine, leaf }: Misbound): SyntaxNode {
   const slice = (from: number, to: number): string =>
     top.text.slice(from - top.startIndex, to - top.startIndex);
   const build = (
@@ -2451,36 +2441,12 @@ function misboundView(top: SyntaxNode, { call, bangs, spine, leaf, newed }: Misb
     callee = build(bang, leaf, bang, swapping(firstExpression(bang)!, callee));
   }
   const fn = call.childForFieldName('function')!;
-  let view: SyntaxNode;
-  let base: SyntaxNode;
-  if (newed === undefined) {
-    base = callee;
-    view = build(call, callee, call, swapping(fn, callee));
-  } else {
-    base = newed;
-    const swap = swapping(newed.childForFieldName('constructor')!, callee);
-    view = {
-      type: newed.type,
-      startIndex: newed.startIndex,
-      startPosition: newed.startPosition,
-      endIndex: call.endIndex,
-      endPosition: call.endPosition,
-      namedChildren: [
-        ...newed.namedChildren.map(swap),
-        ...call.namedChildren.filter((child) => !sameSpan(child, fn)),
-      ],
-      childForFieldName: (name) =>
-        name === 'constructor' ? callee : name === 'function' ? null : call.childForFieldName(name),
-      text: slice(newed.startIndex, call.endIndex),
-      ...(call.hasError === undefined ? {} : { hasError: call.hasError }),
-    };
-  }
-  view = unwrapCallee(view);
+  let view = unwrapCallee(build(call, callee, call, swapping(fn, callee)));
   const chain: SyntaxNode[] = [];
   for (let cur: SyntaxNode = top; !sameSpan(cur, call); cur = chainedOn(cur)!) chain.push(cur);
   for (let i = chain.length - 1; i >= 0; i--) {
     const node = chain[i]!;
-    view = build(node, base, node, swapping(chainedOn(node)!, view));
+    view = build(node, callee, node, swapping(chainedOn(node)!, view));
   }
   for (let i = spine.length - 1; i >= 0; i--) {
     const op = spine[i]!;
