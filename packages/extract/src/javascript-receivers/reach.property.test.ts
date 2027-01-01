@@ -102,6 +102,8 @@ function questionsOf(ctx: Reading, reach: Reach): Questions {
   const own = heldIn(ctx);
   // Each origin alone too: reachOf reads what a store's object may be one origin at a time.
   const alone = own.flatMap((held) => (held.length > 1 ? held.map((origin) => [origin]) : []));
+  // And each variable: what is written to it, asked above, is worked out again and not what it was found to hold.
+  const variables = [...ctx.writes.keys()].map((name): Held => [{ key: name, path: [] }]);
   const classes = [...ctx.bases.keys()];
   const functions = [...ctx.functions.keys(), ...ctx.nameOf.values()];
   const ids = new Set<Id>([
@@ -133,7 +135,7 @@ function questionsOf(ctx: Reading, reach: Reach): Questions {
     [...names].map((name): Held => [{ ...originOf(id), path: [name] }]),
   );
   return {
-    held: [...own, ...alone, ...read],
+    held: [...own, ...alone, ...variables, ...read],
     ids: [...ids],
     names: [...names],
     functions: [...functions, ...classes],
@@ -230,15 +232,28 @@ class Shapes {
   }
 }
 
-/** Holds reachOf to the old one on `ctx`, asked twice: no question changes an answer. */
-function agree(ctx: Reading, shapes: Shapes): void {
+/** What the code before and `reachOf` answer to all there is to ask of `ctx`. */
+function answersTo(ctx: Reading): {
+  readonly before: readonly string[];
+  readonly now: readonly string[];
+  /** `reachOf` asked a second time: no question may change an answer. */
+  readonly again: readonly string[];
+  readonly passes: number;
+} {
   const old = referenceReach(ctx);
   const questions = questionsOf(ctx, old);
-  const answers = answersOf(old, questions);
+  const before = answersOf(old, questions);
   const reach = reachOf(ctx);
-  expect(answersOf(reach, questions)).toEqual(answers);
-  expect(answersOf(reach, questions)).toEqual(answers);
-  shapes.add(ctx, answers, old.passes);
+  const now = answersOf(reach, questions);
+  return { before, now, again: answersOf(reach, questions), passes: old.passes };
+}
+
+/** Holds `reachOf` to the code before on `ctx`, and counts the shapes `ctx` has. */
+function agree(ctx: Reading, shapes: Shapes): void {
+  const { before, now, again, passes } = answersTo(ctx);
+  expect(now).toEqual(before);
+  expect(again).toEqual(before);
+  shapes.add(ctx, before, passes);
 }
 
 // A random program. `k` and `q` stand for what the file does not tell, `zz` for a name it does not declare.
@@ -580,6 +595,131 @@ describe('reachOf: the code before is the oracle', () => {
   }, 240_000);
 });
 
+// A value worked out early, and a change that comes after it: each program makes what is named change when nothing
+// else that the value was read from does, so a change that is missed shows at the end. The random inputs above
+// seldom do: most of what goes stale in the first passes is worked out anew once every store is read.
+// `l1 = .., l2 = l1` with the last first takes a pass for each, and `none` and `zz.p` are told after that.
+describe('reachOf: a change that comes late', () => {
+  it.each<readonly [what: string, source: readonly string[]]>([
+    [
+      'what the prototype of a class keeps under a name',
+      [
+        'class A {}',
+        'class B extends A {}',
+        'const x = new B();',
+        'let a = x.p;',
+        'B.prototype.p = { r: { r: {} } };',
+        'B.prototype.p = a.r;',
+      ],
+    ],
+    [
+      'what it keeps under a computed name',
+      [
+        'class A {}',
+        'class B extends A {}',
+        'const x = new B();',
+        'let a = x.p;',
+        'B.prototype[k] = { r: { r: {} } };',
+        'B.prototype[k] = a.r;',
+      ],
+    ],
+    [
+      'what it keeps, read by a computed name',
+      [
+        'class A {}',
+        'class B extends A {}',
+        'const x = new B();',
+        'let a = x[k];',
+        'B.prototype.p = { r: { r: {} } };',
+        'B.prototype.p = a.r;',
+      ],
+    ],
+    [
+      'what is made with a prototype',
+      [
+        'const h = { go: function () { this.go(); c = this; } };',
+        'const t = {}, y = {}, z = {};',
+        'let c, l3, l2, l1, m8, m7, m6, m5, m4, m3, m2, m1;',
+        'h.go.call(t);',
+        'l3 = l2; l2 = l1; l1 = t;',
+        'm8 = m7; m7 = m6; m6 = m5; m5 = m4; m4 = m3; m3 = m2; m2 = m1; m1 = z;',
+        'c = m8;',
+        'Object.setPrototypeOf(y, l3);',
+        'let e = c;',
+      ],
+    ],
+    [
+      'a class that some object keeps',
+      ['class A { m() {} }', 'const x = new A();', 'let a = x.foo;', 'const o = zz.p;', 'o.r = A;'],
+    ],
+    [
+      'what a `this` not told keeps under a name',
+      [
+        'const o = {}, x = { p: {} };',
+        'let a = x.p, l2, l1;',
+        'l2 = l1; l1 = o.none;',
+        'function f() { this.p = l2; }',
+      ],
+    ],
+    [
+      'what it keeps under a computed name',
+      [
+        'const o = {}, x = { p: {} };',
+        'let a = x.p, l2, l1;',
+        'l2 = l1; l1 = o.none;',
+        'function f() { this[k] = l2; }',
+      ],
+    ],
+    [
+      'what it keeps, read by a computed name',
+      [
+        'const o = {}, x = { p: {} };',
+        'let a = x[k], b = x.p, l2, l1;',
+        'l2 = l1; l1 = o.none;',
+        'function f() { this.p = l2; }',
+      ],
+    ],
+    [
+      'what an object not told keeps under a name',
+      [
+        'class A {}',
+        'const o = {}, x = new A();',
+        'let a = x.foo, l2, l1;',
+        'l2 = l1; l1 = o.none;',
+        'q().foo = l2;',
+      ],
+    ],
+    [
+      'what a function ran with, by the name it is declared with',
+      [
+        'const h = { go: function () { this.go(); } };',
+        'function f() { this.p = 1; c = this; }',
+        'let c, l3, l2, l1;',
+        'l3 = l2; l2 = l1; l1 = zz.p;',
+        'l3.go = f;',
+        'let e = c;',
+      ],
+    ],
+    [
+      'what an object gone through keeps under a computed name',
+      [
+        'const x = {};',
+        'let l3, l2, l1;',
+        'l3 = l2; l2 = l1; l1 = zz.p;',
+        'x[k] = l3;',
+        'for (const e of x) ;',
+      ],
+    ],
+    [
+      'an object given away by another than the function that made and returned it',
+      ['function make() { const o = {}; zz.p = o; return o; }', 'q(zz.p);'],
+    ],
+  ])('tells the same after it: %s', async (_, source) => {
+    const { before, now } = answersTo(await readingIn(source.join('\n')));
+    expect(now).toEqual(before);
+  });
+});
+
 describe('reachOf: module.exports given nothing', () => {
   // The header of javascript-receivers.ts: `module.exports` is an object of its own until the file gives it
   // another. `x` holds nothing, so after `module.exports = x` a call on `module.exports` throws (ECMA-262
@@ -610,26 +750,23 @@ describe('reachOf: module.exports given nothing', () => {
 });
 
 /**
- * How often `work` works out what an origin of `ctx` is: a value is worked out by going down the path of its
- * origin, so each origin counts who reads its path.
+ * How often `work` works out what an origin of `ctx` is: who does goes down the path of the origin, so each path
+ * counts how often someone goes through it. To look at it, or to copy it with its origin, is not to go through it.
  */
-function pathReads(ctx: Reading, work: (ctx: Reading) => unknown): number {
-  let reads = 0;
+function pathWalks(ctx: Reading, work: (ctx: Reading) => unknown): number {
+  let walks = 0;
   const counted = new Map<Origin, Origin>();
   const count = (some: Held): Held =>
     some.map((one) => {
-      const known = counted.get(one);
-      if (known !== undefined) return known;
-      const { path } = one;
-      const made: Origin = Object.defineProperty({ ...one }, 'path', {
-        enumerable: true,
-        get: () => {
-          reads += 1;
-          return path;
+      const path = new Proxy(one.path, {
+        get: (target, name): unknown => {
+          if (name === 'entries' || name === Symbol.iterator) walks += 1;
+          return Reflect.get(target, name);
         },
       });
-      counted.set(one, made);
-      return made;
+      const known = counted.get(one) ?? { ...one, path };
+      counted.set(one, known);
+      return known;
     });
   work({
     ...ctx,
@@ -643,7 +780,7 @@ function pathReads(ctx: Reading, work: (ctx: Reading) => unknown): number {
     iterated: ctx.iterated.map((one) => ({ ...one, held: count(one.held) })),
     runs: ctx.runs.map((one) => ({ held: count(one.held), on: count(one.on) })),
   });
-  return reads;
+  return walks;
 }
 
 const lines = (count: number, line: (i: number) => string): string =>
@@ -676,10 +813,10 @@ describe('reachOf: what a file of chained objects costs, in values worked out', 
   ])('costs 2.3 times as much at most for twice the objects, %s', async (_, sourceOf) => {
     const small = await readingIn(sourceOf(40));
     const large = await readingIn(sourceOf(80));
-    expect(pathReads(large, referenceReach) / pathReads(small, referenceReach)).toBeGreaterThan(
+    expect(pathWalks(large, referenceReach) / pathWalks(small, referenceReach)).toBeGreaterThan(
       3.5,
     );
     expect(referenceReach(large).passes).toBeGreaterThan(80);
-    expect(pathReads(large, reachOf) / pathReads(small, reachOf)).toBeLessThanOrEqual(2.3);
+    expect(pathWalks(large, reachOf) / pathWalks(small, reachOf)).toBeLessThanOrEqual(2.3);
   });
 });

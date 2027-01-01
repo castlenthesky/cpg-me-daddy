@@ -75,6 +75,22 @@ describe('remembered work', () => {
     expect(work.ask()).toEqual([[0], [1], [2]]);
   });
 
+  it('is done again after a change of what it read the last time, and not of what it read before', () => {
+    const memory = new Memory();
+    const slots = new Slots(memory);
+    const work = kept(memory, () =>
+      ids(slots.get('a')) === undefined ? ids(slots.get('b')) : ids(slots.get('c')),
+    );
+    work.ask();
+    slots.add('a', [1]);
+    work.ask();
+    // It reads `c` now, and `b` no more.
+    slots.add('b', [2]);
+    expect([work.ask(), work.runs]).toEqual([undefined, 2]);
+    slots.add('c', [3]);
+    expect([work.ask(), work.runs]).toEqual([[3], 3]);
+  });
+
   it('is not done again when what is added was there', () => {
     const memory = new Memory();
     const slots = new Slots(memory);
