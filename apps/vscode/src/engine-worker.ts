@@ -12,6 +12,7 @@ import {
   locateCpython,
   nodeProcessHost,
   trackedIgnored,
+  outsideOfTy,
   tyFinder,
 } from '@cpg/engine';
 
@@ -23,6 +24,7 @@ if (parentPort !== null)
       watchBackend,
       // Downloads the pinned ty once for the extension host's life, not this worker's (sprint 15D).
       locateTy: tyFinder({ env: process.env, ...ty }),
+      outsideOfTy: (root) => outsideOfTy(root, process.env),
       // PV1a (decision 348d Q1): this host's environment says where each CPython release is.
       locatePython: locateCpython(process.env, isFileSync, nodeProcessHost(), { cwd: tmpdir() }),
       trackedIgnored: (root) => trackedIgnored(root, process.env),

@@ -36,13 +36,14 @@ export interface AmbientConfig {
  * limit so that a too-large file reaches `onFile`: it gets the damaged channel unread, as does a
  * file the walk could not read. Nothing is silently dropped. `revisions` is the walk's revision_id
  * of each file it read (the watch seeds its session with them). `trackedIgnored` is what git said to the
- * walk before it.
+ * walk before it. `onText` is given every `.d.ts` it read, for a type checker.
  */
 export async function readAmbient(
   config: AmbientConfig,
   languageOf: (path: string) => string | undefined,
   codeTier: Pick<CodeTier, 'augment'>,
   trackedIgnored: TrackedIgnored,
+  onText?: (path: WorkspacePath, bytes: Uint8Array) => void,
 ): Promise<{
   readonly channels: Map<WorkspacePath, FileAugmentation>;
   readonly revisions: Map<WorkspacePath, string>;
@@ -59,6 +60,7 @@ export async function readAmbient(
     maxFileSizeBytes: Number.MAX_SAFE_INTEGER,
     trackedIgnored,
     onFile: async (file, bytes) => {
+      onText?.(file.path, bytes);
       if (!configInclude.test(file.path, false)) return;
       revisions.set(file.path, file.revision_id);
       const channel =

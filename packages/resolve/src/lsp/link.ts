@@ -180,12 +180,14 @@ export abstract class LspCheckerLink implements Resolver {
   protected abstract before(ref: RefSite): ResolutionReason | undefined;
 
   /**
-   * Whether the first site asked of a newly opened file is asked alone, with `coldSiteMs` in place of
+   * Whether the first site asked of a file is asked alone, with `coldSiteMs` in place of
    * `perSiteMs`, and `perFileMs` starts after it (decision 544): a server that builds a program for the
    * file does it on that site. Default false. A cold site that times out is the link's last one.
    */
   protected readonly asksCold: boolean = false;
   private coldExpired = false;
+  /** The files a site was asked of: the first site of any other is cold. */
+  private readonly begun = new Set<WorkspacePath>();
 
   /**
    * Whether the link stops asking once as many asked sites in a row have timed out as it keeps in flight,
@@ -287,12 +289,28 @@ export abstract class LspCheckerLink implements Resolver {
     this.session = { workspace, rootPath, realRoot, realpath, server: this.serverFor(rootPath) };
   }
 
+  /** Tells the server, and each life of it to come, something that is not of the protocol. */
+  protected tell(method: string, params: unknown): void {
+    this.session?.server.tell(method, params);
+  }
+
+  /** The text of a file as `readText` has it; undefined when it has none. */
+  protected textAt(filePath: WorkspacePath): Promise<string | undefined> {
+    const path = absPath(this.session?.rootPath ?? '', filePath);
+    return this.options.readText(path).catch(() => undefined);
+  }
+
+  /** Gives the server a file it reads for the others, one it is never asked about too. */
+  protected give(filePath: WorkspacePath, text: string): void {
+    const s = this.session;
+    s?.server.setDocument(fileUri(s.rootPath, filePath), this.shown(filePath, text));
+  }
+
   async fileChanged(filePath: WorkspacePath, text: string | null): Promise<void> {
     const s = this.session;
     if (!s || !this.reads(filePath)) return;
-    const uri = fileUri(s.rootPath, filePath);
-    if (text === null) s.server.removeDocument(uri);
-    else s.server.setDocument(uri, this.shown(filePath, text));
+    if (text === null) s.server.removeDocument(fileUri(s.rootPath, filePath));
+    else this.give(filePath, text);
   }
 
   async resolve(
@@ -337,12 +355,13 @@ export abstract class LspCheckerLink implements Resolver {
     if (server.state === 'starting') return all('not-warm');
 
     const uri = fileUri(rootPath, filePath);
-    const cold = this.asksCold && !this.coldExpired && !server.hasDocument(uri);
     if (!server.hasDocument(uri)) {
-      const text = await this.options.readText(absPath(rootPath, filePath)).catch(() => undefined);
+      const text = await this.textAt(filePath);
       if (text === undefined) return all('provider-error');
-      if (!server.hasDocument(uri)) server.setDocument(uri, this.shown(filePath, text));
+      if (!server.hasDocument(uri)) this.give(filePath, text);
     }
+    const cold = this.asksCold && !this.coldExpired && !this.begun.has(filePath);
+    this.begun.add(filePath);
 
     const results = refs.map((ref) => unresolved(ref, this.id, 'cancelled'));
     let next = 0;
@@ -402,6 +421,9 @@ export abstract class LspCheckerLink implements Resolver {
     const { live } = this;
     this.session = undefined;
     this.live = undefined;
+    // A link that is opened again starts afresh.
+    this.silent = false;
+    this.timeoutsInARow = 0;
     await live?.server.close();
   }
 

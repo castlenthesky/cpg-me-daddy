@@ -13,7 +13,7 @@ import type {
   ResolverCapabilities,
 } from './contract';
 import { LspCheckerLink } from './lsp/link';
-import { TsCheckerResolver, tsOutside } from './ts-checker';
+import { TsCheckerResolver, tsOutside, type TsCheckerOptions } from './ts-checker';
 
 const A_TS = 'file:///ws/a.ts';
 const B_TS = 'file:///ws/b.ts';
@@ -255,6 +255,101 @@ describe('TsCheckerResolver: warm (decision 544)', () => {
     const r = link(fakeLsp());
     r.warm('/ws');
     await expect(r.resolve(wsPath('m.ts'), [site(2, 3)])).rejects.toThrow('workspace-not-open');
+  });
+});
+
+/** The notifications a server is sent after `initialized`, in order: the method, and the file it is about. */
+function sent(fake: FakeLsp, server = 0): string[] {
+  return fake.notifications
+    .filter((n) => n.server === server && n.method !== 'initialized')
+    .map(({ method, params }) => {
+      const uri = /"uri":"([^"]*)"/.exec(JSON.stringify(params))?.[1];
+      return uri === undefined ? method : `${method} ${uri.replace('file:///ws/', '')}`;
+    });
+}
+
+// Loop 15 decision 770: the server answers from what the index read, not from the disk.
+describe('TsCheckerResolver: the files as the index read them', () => {
+  const directories = { '.': ['a.ts', 'm.ts', 'lib/'], lib: ['b.d.ts'] };
+  const CODE = ['a.ts', 'm.ts', 'v.tsx', 'm.mts', 'c.cts', 'n.js', 'j.jsx', 'e.mjs', 'r.cjs'];
+  const PATHS = [...CODE, 'lib/b.d.ts', 'package.json', 'x.py', 'notes.md'];
+  const GIVEN = [
+    'cpg/files',
+    ...CODE.map((path) => `textDocument/didOpen ${path}`),
+    'textDocument/didOpen lib/b.d.ts',
+    'textDocument/didOpen package.json',
+  ];
+  function given(fake: FakeLsp, over: Partial<TsCheckerOptions> = {}): TsCheckerResolver {
+    const r = new TsCheckerResolver({
+      onWarning: () => {},
+      host: fake.host,
+      command: ['node'],
+      readText: async (path) => `// ${path}\n`,
+      realpath: async (path) => path,
+      indexed: () => ({ directories, paths: PATHS.map((path) => wsPath(path)) }),
+      ...over,
+    });
+    made.push(r);
+    return r;
+  }
+
+  it.each([false, true])(
+    'the list, then each file a TypeScript program may read, before the first question (warmed: %s)',
+    async (isWarmed) => {
+      const atQuestion: string[][] = [];
+      const fake = fakeLsp((method) => {
+        if (method === 'textDocument/definition') atQuestion.push(sent(fake));
+        return undefined;
+      });
+      const r = given(fake);
+      if (isWarmed) {
+        r.warm('/ws');
+        await settle();
+      }
+      await r.open({ rootPath: '/ws', definitions: LOOKUP });
+      await r.resolve(wsPath('m.ts'), [site(2, 3)]);
+      expect(atQuestion).toEqual([GIVEN]);
+      const list = fake.notifications.find(({ method }) => method === 'cpg/files');
+      expect(list?.params).toEqual({ directories });
+      const text = fake.notifications.find(({ params }) =>
+        JSON.stringify(params).includes('/lib/b.d.ts"'),
+      );
+      expect(text?.params).toMatchObject({ textDocument: { text: '// /ws/lib/b.d.ts\n' } });
+    },
+  );
+
+  it('the walk is asked for its files at open, not when the server is warmed: it has not ended by then', async () => {
+    let isWalked = false;
+    const r = given(fakeLsp(), {
+      indexed: () => {
+        if (!isWalked) throw new Error('the walk has not ended');
+        return { directories, paths: [] };
+      },
+    });
+    r.warm('/ws');
+    await settle();
+    isWalked = true;
+    await expect(r.open({ rootPath: '/ws', definitions: LOOKUP })).resolves.toBeUndefined();
+  });
+
+  it('a server that starts again is given all of it again', async () => {
+    const fake = fakeLsp();
+    const r = given(fake);
+    await r.open({ rootPath: '/ws', definitions: LOOKUP });
+    await r.resolve(wsPath('m.ts'), [site(2, 3)]);
+    fake.servers[0]?.exit(1);
+    await settle();
+    await r.resolve(wsPath('m.ts'), [site(2, 3)]);
+    expect(sent(fake, 1)).toEqual(GIVEN);
+  });
+
+  it('a file given before is still asked cold: no program was built for it yet (decision 544)', async () => {
+    const fake = fakeLsp(slow({ 2: 150 }));
+    const r = given(fake);
+    await r.open({ rootPath: '/ws', definitions: LOOKUP });
+    const budget = { perSiteMs: 40, perFileMs: 80, warmupMs: 1000 };
+    const { resolutions } = await r.resolve(wsPath('m.ts'), [site(2, 3)], { budget });
+    expect(resolutions.map(({ status }) => status)).toEqual(['resolved']);
   });
 });
 

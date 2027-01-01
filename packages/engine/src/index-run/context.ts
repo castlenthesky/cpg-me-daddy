@@ -15,6 +15,7 @@ import type { LocatePython, PythonValidator } from '../python-validity';
 import type { ResolvePassOutcome, ResolverOptions } from '../resolve-pass';
 import type { CheckerRecord } from '../verify';
 import type { AskGit } from '../walker/tracked';
+import { textsFor, type WalkedTexts } from './texts';
 import type { WalkedFile } from '../walker/walker';
 
 /** One index run's TypeScript checker: its link, or why there is none. */
@@ -43,6 +44,7 @@ export interface IndexDeps {
   readonly processHost: ProcessHost;
   readonly locateTy: (ask: TyAsk) => CheckerLocation | Promise<CheckerLocation>;
   readonly createTy: (options: TyLinkOptions) => Resolver;
+  readonly outsideOfTy: (root: string) => Promise<readonly string[]>;
   /** Forgets both checkers' records of the last run, and the files a watch resolved without them. */
   readonly resetCheckers: () => void;
   readonly recordChecker: (checker: 'python' | 'typescript', record: CheckerRecord) => void;
@@ -80,6 +82,8 @@ export interface IndexContext {
   readonly pyprojectTexts: Map<WorkspacePath, string | undefined>;
   /** The bytes of each extracted Python file, held only to be judged (PV1a). */
   readonly pythonBytes: Map<WorkspacePath, Uint8Array>;
+  /** What the run's checkers read, if it has any. */
+  readonly texts: WalkedTexts | undefined;
 }
 
 export function startIndex(
@@ -97,6 +101,7 @@ export function startIndex(
     configTexts: new Map(),
     pyprojectTexts: new Map(),
     pythonBytes: new Map(),
+    texts: textsFor(req.config),
   };
 }
 
