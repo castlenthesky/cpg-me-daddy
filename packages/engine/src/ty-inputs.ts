@@ -164,9 +164,11 @@ export function createTyInputs(options: TyInputsOptions): TyInputs {
         burst += 1;
         if (burst >= queue || name === null || counts(event, name)) hasMoved = true;
       });
-      // Nobody knows from here on.
+      // Nobody knows what happened since; the next look watches the folder again.
       watcher.on('error', () => {
         hasMoved = true;
+        watcher.close();
+        watches.delete(path);
       });
       return watcher;
     } catch {

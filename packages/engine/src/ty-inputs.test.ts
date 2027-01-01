@@ -101,6 +101,11 @@ describe('what is not as the walk found it', () => {
     ['nothing changed', () => {}, undefined],
     ['a stub beside an imported module', (r) => writeFileSync(join(r, 'lib.pyi'), ''), 'lib.pyi'],
     ['a folder over an imported module', (r) => mkdirSync(join(r, 'lib')), 'lib/'],
+    [
+      'an imported package that is gone',
+      (r) => rmSync(join(r, 'pkg'), { recursive: true }),
+      'pkg/',
+    ],
     ['the stubs of an imported package', (r) => mkdirSync(join(r, 'lib-stubs')), 'lib-stubs/'],
     [
       'the builtins of the project, which every file sees',
