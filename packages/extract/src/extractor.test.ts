@@ -11,6 +11,7 @@ import type {
   SyntaxNode,
   TypeDeclInfo,
 } from './contract';
+import { elementDigest } from './digest';
 import { createExtractor, extractFile } from './extractor';
 import { javaScriptAdapter } from './javascript';
 import { pythonAdapter } from './python';
@@ -287,7 +288,8 @@ describe('extract never throws (I4)', () => {
 
 describe('the MODULE tier', () => {
   it('is rung 01 for an empty main.py: MODULE, its SYMBOL, DEFINES (decisions 90, 92)', () => {
-    expect(okFile(extract())).toEqual({
+    const file = okFile(extract());
+    expect(file).toEqual({
       path: 'main.py',
       grammarId: 'python',
       revision_id: REV,
@@ -315,9 +317,10 @@ describe('the MODULE tier', () => {
       ],
       refSites: [],
       stats: { astNodesVisited: 1, structuralNodes: 1, expressionNodes: 0, lineCount: 0 },
-      elementDigest: 'fnv1a32:ac9b85e9',
       interfaceHash: SHA_OF_EMPTY_LIST,
     });
+    // I18: digest.test.ts's known answer for the same elements.
+    expect(elementDigest(file)).toBe('fnv1a32:ac9b85e9');
   });
 
   it('spans the whole file from 1:0, wherever tree-sitter starts the root', () => {
@@ -482,7 +485,7 @@ describe('determinism and identity (I3, I6, I18)', () => {
     expect(after.nodes.map((n) => n.revision_id)).toEqual(['e5'.repeat(32)]);
     expect(after.nodes.map((n) => ({ ...n, revision_id: REV }))).toEqual(before.nodes);
     expect([after.symbols, after.edges]).toEqual([before.symbols, before.edges]);
-    expect(after.elementDigest).toBe(before.elementDigest);
+    expect(elementDigest(after)).toBe(elementDigest(before));
   });
 
   it('keeps the MODULE id when the file grows', () => {

@@ -95,7 +95,6 @@ const FILE: ExtractedFile = {
   edges: [DECLARES, DEFINES],
   refSites: [],
   stats: { astNodesVisited: 41, structuralNodes: 3, expressionNodes: 1, lineCount: 5 },
-  elementDigest: 'fnv1a32:0000beef',
   interfaceHash: 'c3'.repeat(32),
 };
 
