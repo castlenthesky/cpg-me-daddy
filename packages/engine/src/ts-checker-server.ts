@@ -56,9 +56,18 @@ import type * as Ts from 'typescript';
  *
  * Notifications: `textDocument/didOpen` (`textDocument.text`) and `textDocument/didChange` (full
  * sync: the last `contentChanges` entry's `text`) set the file's text, which every project then
- * reads in place of the disk's and treats as a new version (a text equal to the one the file has,
- * the client's else the disk's, changes nothing, so opening a file costs no new Program); `textDocument/didClose` drops it (the
+ * reads in place of the disk's and treats as a new version (a text equal to the one the projects were
+ * last given changes nothing, so opening a file costs no new Program; the disk's text of the moment is
+ * never asked, for it may be a later one); `textDocument/didClose` drops it (the
  * disk's text again). `exit`, and stdin closing, end the process with code 0. Any other notification is ignored.
+ *
+ * `cpg/files` (loop 15 decision 770): `{ directories: { '<path under the root, or .>': [<name>, ...] } }`, each
+ * folder cpg listed with its names, `<name>/` for what is no regular file. From then on what is in those
+ * folders is what the list says, whatever the disk has: whether a file or a folder is there, what `include`
+ * finds, which `tsconfig.json` there are. The disk still says what a folder with no list of its own holds
+ * (`node_modules`, an ignored one) and what a name that is no regular file leads to. When a name came or went
+ * since the projects were loaded, or a `.json` they read has another text, they are loaded again, once,
+ * at the next request for a definition, between a `begin` and an `end` as the first time.
  */
 function tsCheckerServer(tsPath: string): void {
   // REAL. Self-contained: see the file's header.
@@ -82,6 +91,7 @@ function tsCheckerServer(tsPath: string): void {
     readonly service: Ts.LanguageService;
   }
   const TOKEN = 'cpg-ts-load';
+  const BEGIN = { kind: 'begin', title: 'loading TypeScript projects' };
   const INFERRED: Ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -100,16 +110,13 @@ function tsCheckerServer(tsPath: string): void {
     );
   };
 
-  /** A path spelled by its realpath, or its directory's when it does not exist. */
+  /** A path spelled by its realpath, or by that of the nearest directory above it that exists. */
   const real = (p: string): string => {
     try {
       return fs.realpathSync(p);
     } catch {
-      try {
-        return path.join(fs.realpathSync(path.dirname(p)), path.basename(p));
-      } catch {
-        return p;
-      }
+      const dir = path.dirname(p);
+      return dir === p ? p : path.join(real(dir), path.basename(p));
     }
   };
 
@@ -117,6 +124,98 @@ function tsCheckerServer(tsPath: string): void {
   const texts = new Map<string, string>();
   const versions = new Map<string, string>();
   let edits = 0;
+  /** Each folder cpg listed, by its absolute path, with its names. */
+  const given = new Map<string, ReadonlySet<string>>();
+  /** What the projects were given of each file of the root: its text, null when not there, undefined when only asked for. */
+  const held = new Map<string, string | null | undefined>();
+  /** The names the projects were given of each folder. */
+  const seen = new Map<string, ReadonlySet<string>>();
+  let isStale = false;
+
+  /** What cpg's list says `p` is; `disk` when it says nothing, or that it is no regular file. */
+  function kindOf(p: string): 'file' | 'folder' | 'none' | 'disk' {
+    for (let at = p; at !== root && at !== path.dirname(at); at = path.dirname(at)) {
+      const names = given.get(path.dirname(at));
+      if (names === undefined) continue;
+      const name = path.basename(at);
+      if (names.has(`${name}/`)) return at === p && given.has(p) ? 'folder' : 'disk';
+      return at === p && names.has(name) ? 'file' : 'none';
+    }
+    return given.has(p) ? 'folder' : 'disk';
+  }
+  const isOurs = (f: string): boolean =>
+    f.startsWith(root + path.sep) && !f.includes(`${path.sep}node_modules${path.sep}`);
+
+  function fileExists(f: string): boolean {
+    const kind = kindOf(f);
+    const is = kind === 'file' || (kind === 'disk' && (texts.has(f) || ts.sys.fileExists(f)));
+    if (isOurs(f) && !held.has(f)) held.set(f, is ? undefined : null);
+    return is;
+  }
+  function readFile(f: string, encoding?: string): string | undefined {
+    const text = texts.get(f) ?? (kindOf(f) === 'none' ? undefined : ts.sys.readFile(f, encoding));
+    if (isOurs(f)) held.set(f, text ?? null);
+    return text;
+  }
+  function directoryExists(d: string): boolean {
+    const kind = kindOf(d);
+    return kind === 'folder' || (kind === 'disk' && ts.sys.directoryExists(d));
+  }
+  /** The names in a folder, `<name>/` for what is no regular file; none when it cannot be listed. */
+  function namesIn(dir: string): ReadonlySet<string> {
+    let names = given.get(dir);
+    if (names === undefined) {
+      let entries: Fs.Dirent[] = [];
+      try {
+        entries = kindOf(dir) === 'none' ? [] : fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        // as an empty one
+      }
+      names = new Set(entries.map((entry) => (entry.isFile() ? entry.name : `${entry.name}/`)));
+    }
+    if (isOurs(path.join(dir, 'x'))) seen.set(dir, names);
+    return names;
+  }
+  function entriesIn(folder: string): { files: string[]; directories: string[] } {
+    const files: string[] = [];
+    const directories: string[] = [];
+    const dir = path.resolve(folder);
+    for (const entry of [...namesIn(dir)].toSorted()) {
+      const name = entry.replace(/\/$/, '');
+      const at = path.join(dir, name);
+      if (name === entry || ts.sys.fileExists(at)) files.push(name);
+      else if (directoryExists(at)) directories.push(name);
+    }
+    return { files, directories };
+  }
+  type MatchFiles = (
+    dir: string,
+    extensions: readonly string[] | undefined,
+    excludes: readonly string[] | undefined,
+    includes: readonly string[] | undefined,
+    isCaseSensitive: boolean,
+    cwd: string,
+    depth: number | undefined,
+    entries: typeof entriesIn,
+    realpath: typeof real,
+  ) => string[];
+  // `sys.readDirectory`'s own matcher, over other entries (internal to TypeScript's typings).
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- checked where it is called
+  const { matchFiles } = ts as unknown as { matchFiles?: MatchFiles };
+  const readDirectory: typeof ts.sys.readDirectory = (dir, extensions, excludes, includes, depth) =>
+    matchFiles === undefined
+      ? ts.sys.readDirectory(dir, extensions, excludes, includes, depth).filter(fileExists)
+      : matchFiles(
+          dir,
+          extensions,
+          excludes,
+          includes,
+          ts.sys.useCaseSensitiveFileNames,
+          process.cwd(),
+          depth,
+          entriesIn,
+          real,
+        );
   const projects = new Map<string, Project>();
   let inferred: Project | undefined;
   // One registry for every project, as tsserver keeps: a file two projects read is parsed and held
@@ -139,7 +238,7 @@ function tsCheckerServer(tsPath: string): void {
       getScriptFileNames: () => [...fileNames],
       getScriptVersion: (f) => versions.get(f) ?? '0',
       getScriptSnapshot: (f) => {
-        const text = texts.get(f) ?? ts.sys.readFile(f);
+        const text = readFile(f);
         return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
       },
       getCurrentDirectory: () => dir,
@@ -147,11 +246,11 @@ function tsCheckerServer(tsPath: string): void {
       getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
       getProjectReferences: () => references,
       useSourceOfProjectReferenceRedirect: () => true,
-      fileExists: (f) => texts.has(f) || ts.sys.fileExists(f),
-      readFile: (f, encoding) => texts.get(f) ?? ts.sys.readFile(f, encoding),
-      readDirectory: (...args) => ts.sys.readDirectory(...args),
-      directoryExists: (d) => ts.sys.directoryExists(d),
-      getDirectories: (d) => ts.sys.getDirectories(d),
+      fileExists,
+      readFile,
+      readDirectory,
+      directoryExists,
+      getDirectories: (d) => entriesIn(d).directories,
       realpath: (f) => real(f),
     };
     return {
@@ -163,23 +262,47 @@ function tsCheckerServer(tsPath: string): void {
 
   /** Every tsconfig.json at or under `dir`, past node_modules and dot directories. */
   function configs(dir: string, found: string[]): string[] {
-    let entries: Fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return found;
-    }
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name === 'tsconfig.json') found.push(path.join(dir, entry.name));
-    }
-    for (const entry of entries) {
-      if (entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
-        configs(path.join(dir, entry.name), found);
+    const names = namesIn(dir);
+    if (names.has('tsconfig.json')) found.push(path.join(dir, 'tsconfig.json'));
+    for (const entry of names) {
+      const at = path.join(dir, entry);
+      const isPast = entry === 'node_modules/' || entry.startsWith('.');
+      if (entry.endsWith('/') && !isPast && isFolder(at.slice(0, -1)))
+        configs(at.slice(0, -1), found);
     }
     return found;
   }
 
+  /** Whether `d` is a folder itself, no symlink to one: those may lead back up. */
+  function isFolder(d: string): boolean {
+    try {
+      return given.has(d) || fs.lstatSync(d).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  const progress = (value: Json): void =>
+    send({ jsonrpc: '2.0', method: '$/progress', params: { token: TOKEN, value } });
+
+  /** Loads every project, in place of those there were; the client counts it as open until its `end`. */
   function load(): void {
+    const old = [...projects.values(), ...(inferred === undefined ? [] : [inferred])];
+    projects.clear();
+    inferred = undefined;
+    isStale = false;
+    held.clear();
+    seen.clear();
+    try {
+      loadProjects();
+    } finally {
+      // Last: what they hold in the registry was there for the new ones.
+      for (const { service } of old) service.dispose();
+      progress({ kind: 'end' });
+    }
+  }
+
+  function loadProjects(): void {
     for (const config of configs(root, [])) {
       try {
         const parsed = ts.getParsedCommandLineOfConfigFile(
@@ -187,6 +310,9 @@ function tsCheckerServer(tsPath: string): void {
           {},
           {
             ...ts.sys,
+            fileExists,
+            readFile,
+            readDirectory,
             onUnRecoverableConfigFileDiagnostic: () => {},
           },
         );
@@ -227,6 +353,10 @@ function tsCheckerServer(tsPath: string): void {
     const at = params['position'];
     if (!isObject(at) || typeof at['line'] !== 'number' || typeof at['character'] !== 'number')
       throw new Error('no position');
+    if (isStale) {
+      progress(BEGIN);
+      load();
+    }
     const project = projectOf(file);
     project.names.add(file);
     const program = project.service.getProgram();
@@ -262,13 +392,31 @@ function tsCheckerServer(tsPath: string): void {
 
   function setText(params: Json, text: string | undefined): void {
     const file = fileOf(params);
-    const now = texts.get(file) ?? ts.sys.readFile(file);
-    const next = text ?? ts.sys.readFile(file);
     if (text === undefined) texts.delete(file);
     else texts.set(file, text);
-    if (next === now) return;
+    const was = held.get(file);
+    // No project has read it.
+    if (was === undefined) return;
+    const now = text ?? ts.sys.readFile(file) ?? null;
+    if (now === was) return;
     edits += 1;
     versions.set(file, String(edits));
+    isStale ||= file.endsWith('.json');
+  }
+
+  /** Takes cpg's list, and says whether the projects were loaded from another. */
+  function setFiles(directories: unknown): void {
+    given.clear();
+    for (const [dir, names] of Object.entries(isObject(directories) ? directories : {}))
+      if (Array.isArray(names)) given.set(path.join(root, dir), new Set(names.map(String)));
+    for (const [dir, was] of seen) {
+      const is = given.get(dir);
+      if (is === undefined) continue;
+      // Of what came or went only code, a `.json` and a folder are read by a project.
+      const other = [...was, ...is].filter((name) => was.has(name) !== is.has(name));
+      if (other.some((name) => /\.(?:[mc]?[jt]s|[jt]sx|json)$|\/$/.test(name))) isStale = true;
+    }
+    for (const [file, was] of held) if ((was !== null) !== fileExists(file)) isStale = true;
   }
 
   function request(method: string, params: Json): unknown {
@@ -297,17 +445,9 @@ function tsCheckerServer(tsPath: string): void {
 
   function notify(method: string, params: Json): void {
     if (method === 'initialized') {
-      setImmediate(() => {
-        try {
-          load();
-        } finally {
-          send({
-            jsonrpc: '2.0',
-            method: '$/progress',
-            params: { token: TOKEN, value: { kind: 'end' } },
-          });
-        }
-      });
+      setImmediate(load);
+    } else if (method === 'cpg/files') {
+      setFiles(params['directories']);
     } else if (method === 'textDocument/didOpen') {
       const doc = params['textDocument'];
       setText(params, isObject(doc) && typeof doc['text'] === 'string' ? doc['text'] : '');
@@ -337,12 +477,7 @@ function tsCheckerServer(tsPath: string): void {
     const id = message['id'];
     try {
       const result = request(method, params);
-      if (method === 'initialize')
-        send({
-          jsonrpc: '2.0',
-          method: '$/progress',
-          params: { token: TOKEN, value: { kind: 'begin', title: 'loading TypeScript projects' } },
-        });
+      if (method === 'initialize') progress(BEGIN);
       send({ jsonrpc: '2.0', id, result });
     } catch (error: unknown) {
       const code = isObject(error) && error['code'] === -32601 ? -32601 : -32603;

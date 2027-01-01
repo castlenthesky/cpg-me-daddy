@@ -43,8 +43,15 @@ import { bodyHash } from './body-hash';
 import { emits, gap, notMine } from './coverage-helpers';
 import { builtinReach, type DottedReaders, dottedFirstPartBound } from './python-dotted';
 import { repairSplats } from './python-splat';
-import { pythonSignatureTypes, pythonTypeNames, unreadPythonNamesOf } from './python-uses';
+import {
+  pythonSignatureTypes,
+  pythonTypeNames,
+  typeParameterNames,
+  unreadPythonNamesOf,
+} from './python-uses';
 import { EXTRACT_CONTRACT_VERSION } from './version';
+
+export { typeParameterNames };
 
 // The statement tier (CPG layers phase 2, L2c): each label from the node types the statement reader
 // (`readStatement`, below) reads as it, in its switch's order, with the elif, except, finally and case
@@ -1116,31 +1123,6 @@ export function collectCaptureBindings(node: SyntaxNode, out: ScopeBinding[]): v
   }
   if (!CAPTURE_WALK.has(node.type)) return;
   for (const child of node.namedChildren) collectCaptureBindings(child, out);
-}
-
-/** One PEP 695 type parameter's name identifier, or undefined when the child binds none. */
-function typeParameterName(node: SyntaxNode): SyntaxNode | undefined {
-  if (node.type !== 'type') return undefined;
-  const first = node.namedChildren[0];
-  if (first?.type === 'identifier') return first;
-  if (first?.type === 'constrained_type') {
-    const inner = first.namedChildren[0]?.namedChildren[0];
-    return inner?.type === 'identifier' ? inner : undefined;
-  }
-  if (first?.type === 'splat_type') {
-    return first.namedChildren.find((child) => child.type === 'identifier');
-  }
-  return undefined;
-}
-
-export function typeParameterNames(node: SyntaxNode | null): string[] {
-  if (node === null) return [];
-  const names: string[] = [];
-  for (const child of node.namedChildren) {
-    const nameNode = typeParameterName(child);
-    if (nameNode !== undefined && nameNode.text !== '') names.push(nameNode.text);
-  }
-  return names;
 }
 
 export function bindingNames(bindings: readonly ScopeBinding[], imported: boolean): string[] {

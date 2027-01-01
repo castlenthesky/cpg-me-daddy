@@ -46,6 +46,7 @@ export async function walkFiles(deps: IndexDeps, ctx: IndexContext): Promise<Wal
       ? { maxFileSizeBytes: req.config.maxFileSizeBytes }
       : {}),
     onFile: async (file, bytes) => {
+      ctx.texts?.add(file.path, bytes);
       if (isTsProjectFile(file.path)) configTexts.set(file.path, decodeConfigText(bytes));
       if (isPythonProjectFile(file.path)) pyprojectTexts.set(file.path, decodeConfigText(bytes));
       if (signal.aborted || file.language === null || !codeTier.covers(file.language)) {

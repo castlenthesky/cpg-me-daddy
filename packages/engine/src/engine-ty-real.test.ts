@@ -9,10 +9,10 @@
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { readNodeLocation, type GraphNode } from '@cpg/model';
+import { readNodeLocation, type GraphEdge, type GraphNode } from '@cpg/model';
 import type { ProcessHost, Resolver, SubprocessHandle } from '@cpg/resolve';
 import { createMemoryStore } from '@cpg/sink';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { createTy, nodeProcessHost } from './checker';
 import { createEngine } from './engine';
 import type { IndexConfig, IndexReport, StoreTarget } from './port';
@@ -109,6 +109,7 @@ const USES = new Set(['CALLS', 'IMPORTS', 'REFERENCES', 'USES_TYPE', 'INHERITS_F
 interface Answers {
   readonly report: IndexReport;
   readonly nodes: readonly GraphNode[];
+  readonly edges: readonly GraphEdge[];
   readonly root: string;
   /** Each edge out of `file` that a resolved site writes: `<type> <target>`, sorted. */
   readonly uses: (file: string) => readonly string[];
@@ -161,6 +162,7 @@ async function indexed(
   return {
     report,
     nodes,
+    edges,
     root,
     uses: (file) =>
       edges
@@ -421,7 +423,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       ]);
     });
 
-    it('a file that cannot be read when ty starts and is never asked: no edge rests on its import (decision 700)', async () => {
+    it('a file that is not there when ty starts and is never asked: no edge rests on its import (decisions 700 and 770)', async () => {
       const files: Files = {
         ...TWO,
         // No site of its own that ty is asked for: `make` is python-path's.
@@ -432,8 +434,10 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       expect(open.calls(USE)).toEqual(['2 run unresolved']);
       const { calls, report } = await indexed(files, nodeProcessHost(), 'p-b/bb/third.py');
       expect(calls(USE)).toEqual(['2 run unresolved']);
-      expect(report.warnings).toHaveLength(1);
-      expect(report.warnings[0]).toContain('p-b/bb/third.py');
+      expect(report.warnings).toEqual([
+        expect.stringMatching(/^ty was not asked \d+ site\(s\): p-b\/bb\/third\.py changed while/),
+        expect.stringMatching(/^resolve: \d+ degraded batch\(es\)/),
+      ]);
     });
 
     it('a server that dies is given the same text when it starts again', async () => {
@@ -1447,6 +1451,197 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
           'use.py': 'from lib import K\n[K()][0].go()\n',
         });
         expect(calls('use.py')).toContain('2 go `lib.py`/K#go().');
+      });
+    });
+
+    // Loop 15 decision 736. After `#=`, all that a line links to: `<edge type> <target>...`, the target's
+    // file without `.py`, a `?` before one that is `ambiguous` (confidence 0.5 where it has one), and nothing
+    // for no link. Read off two runs of the program under CPython, one without `fastlib` and one with it:
+    // where they differ, the source does not decide.
+    describe('a def or class that stands in for an import, and the module Python was started with', () => {
+      const WORKSPACE: Readonly<Record<string, readonly string[]>> = {
+        'p/__init__.py': [],
+        'p/compat.py': [
+          'def early(): return 1',
+          'try:',
+          '    from fastlib import Codec, pack, LIMIT, later, early, Two',
+          'except ImportError:',
+          '    class Codec:',
+          '        def turn(self):',
+          // Only the class of this handler runs it, so its own name is certain, and so are its members.
+          '            return Codec()  #= CALLS p/compat/Codec#',
+          '        def inside(self):',
+          '            own: Codec = self  #= USES_TYPE p/compat/Codec#',
+          '            own.turn()  #= CALLS p/compat/Codec#turn().',
+          '            self.turn()  #= CALLS p/compat/Codec#turn().',
+          '            return Codec  #= REFERENCES p/compat/Codec#',
+          '        cb = lambda self: 1',
+          '        class Meta:',
+          '            def go(self): return 1',
+          '    def pack(x): return pack(x[1:]) if x else x  #= CALLS p/compat/pack().',
+          '    LIMIT = None',
+          '    def later(): return 1',
+          '    def early(): return 2',
+          // Two of one name and one SYMBOL: where either runs, it is the only one.
+          '    if len(__name__) > 9:',
+          '        class Two:',
+          '            def again(self): return Two()  #= CALLS p/compat/Two#',
+          '    else:',
+          '        class Two:',
+          '            def again(self): return Two()  #= CALLS p/compat/Two#',
+          // Bound again whatever became of the import; both defs have one SYMBOL (decision 546).
+          'def later(): return 2',
+          'def own(): return Codec().turn()  #= CALLS ?p/compat/Codec# ?p/compat/Codec#turn().',
+          'def local():',
+          '    try:',
+          '        from fastlib import Inner',
+          '    except ImportError:',
+          '        class Inner:',
+          '            def go(self): return 3',
+          // No link yet: ty names the import's own line beside the class.
+          '    made = Inner()',
+          '    return made.go()  #= CALLS ?p/compat/local().Inner#go().',
+        ],
+        'p/use.py': [
+          // LIMIT, a fallback variable, stays certain (736).
+          'from .compat import Codec, pack  #= IMPORTS ?p/compat/Codec# ?p/compat/pack().',
+          'from .compat import LIMIT, later  #= IMPORTS p/compat/LIMIT. p/compat/later().',
+          // The def before the `try` has the SYMBOL too, but the library's `early` takes its place.
+          'from .compat import early, Two  #= IMPORTS ?p/compat/Two# ?p/compat/early().',
+          'from . import compat  #= IMPORTS p/compat/',
+          'def run(x: Codec):  #= USES_TYPE ?p/compat/Codec#',
+          '    x.turn()  #= CALLS ?p/compat/Codec#turn().',
+          // A field of the class is a member of it, not a fallback variable.
+          '    x.cb()  #= CALLS ?p/compat/Codec#cb.',
+          '    Codec.Meta().go()  #= CALLS ?p/compat/Codec#Meta# ?p/compat/Codec#Meta#go().; REFERENCES ?p/compat/Codec#',
+          '    pack((Codec(), later()))  #= CALLS ?p/compat/Codec# ?p/compat/pack(). p/compat/later().',
+          // No link yet, as above.
+          '    made = compat.Codec()',
+          '    made.turn()  #= CALLS ?p/compat/Codec#turn().',
+          '    early(), Two()  #= CALLS ?p/compat/Two# ?p/compat/early().',
+          '    return pack  #= REFERENCES ?p/compat/pack().',
+          // INHERITS_FROM has no status to say it with, so an ambiguous base has no edge (decision 126).
+          'class Sub(Codec): pass  #=',
+        ],
+        // The names through a second file.
+        'p/again.py': ['from .compat import Codec as Coder, pack'],
+        'p/far.py': [
+          'from .again import Coder, pack  #= IMPORTS ?p/compat/Codec# ?p/compat/pack().',
+          'pack(Coder())  #= CALLS ?p/compat/Codec# ?p/compat/pack().',
+        ],
+        // The import is of the workspace, so it succeeds and is the answer (decisions 166 and 315a).
+        'p/quick.py': ['class Engine:', '    def go(self): return 1', 'def start(n): return n'],
+        'p/owned.py': [
+          'try:',
+          '    from .quick import Engine, start  #= IMPORTS p/quick/Engine# p/quick/start().',
+          'except ImportError:',
+          '    class Engine:',
+          '        def go(self): return 3',
+          '    def start(n): return 4',
+        ],
+        'p/drive.py': [
+          'from .owned import Engine, start  #= IMPORTS p/quick/Engine# p/quick/start().',
+          'start(Engine().go())  #= CALLS p/quick/Engine# p/quick/Engine#go(). p/quick/start().',
+        ],
+        // `__main__` is the program that was started: a script, pytest, anything. No file has that name.
+        '__main__.py': ['def begin(): return 1'],
+        '__main__/sub.py': ['def under(): return 1'],
+        'p/__main__.py': ['def serve(): return 2'],
+        'p/started.py': [
+          'import __main__  #=',
+          'import __main__ as top  #=',
+          // Python: `'__main__' is not a package`.
+          'import __main__.sub  #=',
+          'from __main__ import begin  #=',
+          'begin()  #=',
+          '__main__.begin()  #=',
+          'top.begin()  #=',
+          // Inside a package it is a module like any other.
+          'import p.__main__  #= IMPORTS p/__main__/',
+          'from . import __main__ as own  #= IMPORTS p/__main__/',
+          'from .__main__ import serve  #= IMPORTS p/__main__/serve().',
+          'serve()  #= CALLS p/__main__/serve().',
+          'own.serve()  #= CALLS p/__main__/serve().',
+        ],
+        'p/star.py': ['from __main__ import *  #=', 'begin()  #='],
+        'p/both.py': [
+          'import __main__, p.quick  #= IMPORTS p/quick/',
+          'def late():',
+          '    from __main__ import begin  #=',
+          '    return begin()  #=',
+        ],
+        // A script's own folder is searched first, yet `__main__` is the script itself.
+        'scripts/__main__.py': ['def task(): return 3'],
+        'scripts/helper.py': ['def aid(): return 4'],
+        'scripts/run.py': [
+          'from __main__ import task  #=',
+          'from helper import aid  #= IMPORTS scripts/helper/aid().',
+          "if __name__ == '__main__':",
+          '    task()  #=',
+          '    aid()  #= CALLS scripts/helper/aid().',
+        ],
+        // PEP 695: a def's or an alias's own type parameter hides the file's class of that name.
+        'p/generic.py': [
+          'class T: ...',
+          'class Box: ...',
+          'def own[T](x: T) -> Box: ...  #= USES_TYPE p/generic/Box#',
+          'type L[T] = list[T]  #=',
+          'def plain(x: T): ...  #= USES_TYPE p/generic/T#',
+        ],
+      };
+      let answers: Answers;
+      beforeAll(async () => {
+        const texts = Object.entries(WORKSPACE).map(([path, rows]) => [path, rows.join('\n')]);
+        answers = await indexed(Object.fromEntries(texts));
+      });
+
+      /** What the line links to, written as its mark is. */
+      function linksOn(path: string, row: number): string {
+        const { nodes, edges } = answers;
+        const here = new Set(
+          nodes.filter(({ id }) => id.startsWith(`file:${path}:`)).map((node) => node.id),
+        );
+        const starting = new Set(nodes.filter((node) => rowOf(node) === row).map(({ id }) => id));
+        const links = new Map<string, string[]>();
+        for (const { type = '', source, target, data } of edges) {
+          const isOnRow =
+            data?.['line'] === undefined ? starting.has(source) : data['line'] === row;
+          if (!USES.has(type) || !here.has(source) || !isOnRow) continue;
+          const { status, confidence } = data ?? {};
+          // An import and a base have no confidence.
+          const isHalf = confidence === undefined ? status === 'ambiguous' : confidence === 0.5;
+          const said = `${String(status)} ${String(isHalf)}`;
+          const doubt = { 'resolved false': '', 'ambiguous true': '?' }[said] ?? 'no status ';
+          links.set(type, [
+            ...(links.get(type) ?? []),
+            `${doubt}${target.replace(/^`(.*)\.py`/, '$1')}`,
+          ]);
+        }
+        return [...links]
+          .map(([type, to]) => `${type} ${[...new Set(to)].toSorted().join(' ')}`)
+          .toSorted()
+          .join('; ');
+      }
+
+      it.each(
+        Object.entries(WORKSPACE).flatMap(([path, rows]) =>
+          rows.flatMap((text, i) => {
+            const [line = '', links] = text.split(/ {2}#= ?/);
+            return links === undefined ? [] : [[path, i + 1, line.trim(), links] as const];
+          }),
+        ),
+      )('%s:%i %s', (path, row, _line, links) => {
+        expect(linksOn(path, row)).toBe(links);
+      });
+
+      it('an import of `__main__` loads no file; the import of a package`s own loads it', () => {
+        const loaded = answers.edges.flatMap(({ type, source, target }) =>
+          type === 'LOADS' && target.includes('__main__')
+            ? [`${source.split(':')[1] ?? ''} ${target}`]
+            : [],
+        );
+        expect(new Set(loaded)).toEqual(new Set(['p/started.py `p/__main__.py`/']));
+        expect(answers.report.warnings).toEqual([]);
       });
     });
   },

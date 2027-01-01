@@ -11,7 +11,7 @@
 //   <out-dir>/cpg-phases.json   wall-clock ms per phase (index, inspect, analyze+write), warnings, and
 //                               the Python checker: its name, version, answers by kind and status
 // CPG_BENCH_PYTHON=ty | off says whether ty fills Python (default: the config's).
-// Whole-process wall clock and peak RSS come from the caller's /usr/bin/time -v.
+// Wall clock and CPU time come from the caller's /usr/bin/time -v, memory from its tree-mem.py.
 
 import { execFileSync } from 'node:child_process';
 import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';

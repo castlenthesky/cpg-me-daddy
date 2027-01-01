@@ -7,6 +7,7 @@ import {
   dirOf,
   findUnder,
   PythonPathResolver,
+  STARTED_MODULE,
   STDLIB_MODULE_NAMES,
   type PythonPathOptions,
 } from './python-path';
@@ -90,8 +91,8 @@ export function modulesBesideScripts(
     const first = firstOf(module);
     const place = under(folder, module);
     const file = place === undefined ? undefined : files.get(place);
-    if (file === undefined || STDLIB_MODULE_NAMES.has(first) || find(path, first, 0) !== undefined)
-      return undefined;
+    const isElsewhere = STDLIB_MODULE_NAMES.has(first) || first === STARTED_MODULE;
+    if (file === undefined || isElsewhere || find(path, first, 0) !== undefined) return undefined;
     const isLibrary = importsOf(file).some(([whole]) => {
       if (whole === undefined || whole.depth > 0 || firstOf(whole.module) !== first) return false;
       const own = under(folder, whole.module);
