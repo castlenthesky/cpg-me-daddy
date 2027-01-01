@@ -136,6 +136,94 @@ function told(file: ExtractedFile, { isTiered = true } = {}): string[] {
 const PATHS = ['a.ts', 'a.tsx', 'a.js'];
 const TYPED = ['a.ts', 'a.tsx'];
 
+// ── Functions ──
+
+/** A function that is bound with something around it, and what is left without that: the same length. */
+type Bound = readonly [written: string, plain: string, isTyped?: boolean];
+const BOUND: readonly Bound[] = [
+  ['const f = ((a) => g(a));', 'const f =  (a) => g(a) ;'],
+  ['const f = (((a) => g(a)));', 'const f =   (a) => g(a)  ;'],
+  ['const f = (function (a) { return g(a); });', 'const f =  function (a) { return g(a); } ;'],
+  ['const f = (async (a) => { await g(a); });', 'const f =  async (a) => { await g(a); } ;'],
+  ['const f = (/* why */ (a) => g(a));', 'const f =            (a) => g(a) ;'],
+  ['const f = (function* (a) { g(a); });', 'const f =  function* (a) { g(a); } ;'],
+  ['const f = ((a) => g(a)) as T;', 'const f =  (a) => g(a)      ;', true],
+  ['const f = ((a) => g(a)) as unknown as T;', 'const f =  (a) => g(a)                 ;', true],
+  ['const f = ((a) => g(a)) satisfies T;', 'const f =  (a) => g(a)             ;', true],
+  ['const f = ((a) => g(a))!;', 'const f =  (a) => g(a)  ;', true],
+  ['const f = function (a) { g(a); } as T;', 'const f = function (a) { g(a); }     ;', true],
+];
+
+describe.each(PATHS)('a function with something around it, bound to a name (%s)', (path) => {
+  const rows = BOUND.filter(([, , isTyped]) => isTyped !== true || path !== 'a.js').map(
+    ([written, plain]) => [written, plain] as const,
+  );
+
+  it.each(rows)('is a METHOD with its calls: %s', async (written) => {
+    const file = await extract(written, path);
+    expect(names(file, 'METHOD')).toEqual(['f']);
+    expect(names(file, 'MEMBER')).toEqual([]);
+    expect(calls(file)).toEqual(['f > g/1']);
+  });
+
+  it.each(rows)('and tells what the function alone does: %s', async (written, plain) => {
+    expect(plain).toHaveLength(written.length);
+    for (const wrap of [
+      (code: string) => code,
+      (code: string) => `export ${code}`,
+      (code: string) => `function outer() { ${code} f(1); }`,
+    ]) {
+      const [got, want] = [await extract(wrap(written), path), await extract(wrap(plain), path)];
+      expect(told(got)).toEqual(told(want));
+    }
+  });
+
+  it('so is one that `export default` gives', async () => {
+    const file = await extract('export default ((a) => g(a));', path);
+    expect(names(file, 'METHOD')).toEqual(['default']);
+    expect(calls(file)).toEqual(['default > g/1']);
+  });
+
+  it('a function in its code is one too (hono`s defineHandler)', async () => {
+    const file = await extract(
+      'const f = ((a) => { const run = () => g(a); return run(); });',
+      path,
+    );
+    expect(names(file, 'METHOD')).toEqual(['f', 'f.run']);
+    expect(calls(file)).toEqual(['f.run > g/1', 'f > run/0']);
+  });
+
+  it.each([
+    'const f = (0, () => g(1));',
+    'const f = (c ? () => g(1) : h);',
+    'const f = (() => g(1))();',
+  ])(
+    'a value that is no function, or one that is chosen or called, is none: %s',
+    async (source) => {
+      expect(names(await extract(source, path), 'METHOD')).not.toContain('f');
+    },
+  );
+
+  it('nothing is read from damaged code', async () => {
+    const file = await extract('const f = ((a) => g(a) b);', path);
+    expect(names(file, 'METHOD')).toEqual([]);
+    expect(file.syntaxError).toBeDefined();
+  });
+});
+
+describe.each(TYPED)('a function under a cast that `export default` gives (%s)', (path) => {
+  it('is its METHOD', async () => {
+    const file = await extract('export default ((a) => g(a)) as T;', path);
+    expect(names(file, 'METHOD')).toEqual(['default']);
+    expect(calls(file)).toEqual(['default > g/1']);
+  });
+});
+
+it('a function under the old assertion is one in a .ts file', async () => {
+  const file = await extract('const f = <T>((a) => g(a));', 'a.ts');
+  expect(names(file, 'METHOD')).toEqual(['f']);
+});
+
 // ── Callees ──
 
 /** The call, and each CALL it gives: `<receiver>.<callee>/<arguments>`. */

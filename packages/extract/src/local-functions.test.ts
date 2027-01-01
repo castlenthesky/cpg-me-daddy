@@ -452,7 +452,8 @@ describe('the nearest binding decides; a nearer one is never skipped (decision 4
   });
 
   // Loop 13 decision 628: one of two declarators is a METHOD, as in a statement of its own.
-  it('a const with no METHOD (wrapped) and a module-level block are gap rows', async () => {
+  // Sprint 15N: a function in parentheses or under a cast is the const's, so a METHOD too.
+  it('a const with a wrapped function is its METHOD, and a module-level block is a gap row', async () => {
     expect(
       await rows('m.ts', [
         'export function outer() {',
@@ -471,7 +472,13 @@ describe('the nearest binding decides; a nearer one is never skipped (decision 4
         '  blockF();',
         '}',
       ]),
-    ).toEqual(['L3 w1 -', 'L5 w2 -', 'L7 w3 -', 'L10 b outer().b().', 'L14 blockF -']);
+    ).toEqual([
+      'L3 w1 outer().w1().',
+      'L5 w2 outer().w2().',
+      'L7 w3 outer().w3().',
+      'L10 b outer().b().',
+      'L14 blockF -',
+    ]);
   });
 
   it('two declarations sharing one SYMBOL (a callback and the function, or two blocks) are refused (465 Q3)', async () => {
