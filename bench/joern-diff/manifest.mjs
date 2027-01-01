@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Write run.json for one project run: pinned versions, machine, and the GNU `time -v` figures for
-// each step. Called by run-project.sh; every field is read from disk or a command, never assumed.
+// Write run.json for one project run: pinned versions, machine, and for each step the GNU `time -v`
+// figures (`time`; its maxRssMB is the largest single process) and the memory of the whole process tree
+// (`mem`, from tree-mem.py; null when it was not measured). Called by run-project.sh; every field is read
+// from disk or a command, never assumed.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -68,6 +70,7 @@ const manifest = {
     node: process.version,
     exit: Number(cpgExit),
     time: gnuTime('cpg.time'),
+    mem: readJson('cpg.mem.json'),
     phases: readJson('cpg-phases.json'),
   },
   joern: {
@@ -75,8 +78,16 @@ const manifest = {
     // `java -version` prints to stderr, so read it through a shell.
     java: sh('sh', ['-c', 'java -version 2>&1 | head -1']) || null,
     xmx: xmx,
-    parse: { exit: Number(jpExit), time: gnuTime('joern-parse.time') },
-    export: { exit: Number(jeExit), time: gnuTime('joern-export.time') },
+    parse: {
+      exit: Number(jpExit),
+      time: gnuTime('joern-parse.time'),
+      mem: readJson('joern-parse.mem.json'),
+    },
+    export: {
+      exit: Number(jeExit),
+      time: gnuTime('joern-export.time'),
+      mem: readJson('joern-export.mem.json'),
+    },
     meta: readJson('joern-meta.json'),
   },
   compare: { exit: Number(cmpExit), time: gnuTime('compare.time') },

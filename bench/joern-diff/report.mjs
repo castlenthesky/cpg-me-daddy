@@ -60,6 +60,31 @@ const fmt = (n, d = 0) =>
     : Number(n).toLocaleString('en-US', { maximumFractionDigits: d, minimumFractionDigits: d });
 const pct = (p) => (p === null || p === undefined || p === '' ? '–' : `${Math.round(p * 100)}%`);
 const ci = (p, lo, hi) => (p === null ? '–' : `${pct(p)} (${pct(lo)}–${pct(hi)})`);
+/** The memory of a step: all its processes, which a run from before tree-mem.py did not measure. */
+const treeMB = (step) => (step.mem ? `${fmt(step.mem.peakMB)} MB` : 'not measured');
+/** Why the one figure of a row is the larger of the two; dashboard-data.py has the same rule. */
+const MEMORY_RULE =
+  'The sum over all processes is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.';
+/** The one figure of a corpus row, by that rule; the largest process alone is said to be that. */
+const memoryMB = (step) =>
+  step.mem
+    ? `${fmt(Math.max(step.mem.peakMB, step.time?.maxRssMB ?? 0))} MB`
+    : `${fmt(step.time?.maxRssMB)} MB (largest process)`;
+/** Where a step's figures come from when apply-measure.mjs put them in, with their range; else nothing. */
+const measuredNote = (label, step) => {
+  if (!step.measured) return [];
+  const { apart, rounds, cpgCommit, joernVersion } = step.measured;
+  const days = [...new Set(rounds.map(({ at }) => at.slice(0, 10)))].join(' and ');
+  const range = (key, digits) => {
+    const values = rounds.map((round) => round[key]);
+    return `${fmt(Math.min(...values), digits)} to ${fmt(Math.max(...values), digits)}`;
+  };
+  const tool = cpgCommit ? `cpg \`${cpgCommit.slice(0, 8)}\`` : joernVersion;
+  return [
+    `${label}: the median of ${rounds.length} rounds of ${days}, ${apart} (${tool}). Wall ${range('wallS', 1)} s, all processes ${range('peakMB')} MB.`,
+    '',
+  ];
+};
 const table = (head, rows) =>
   [
     `| ${head.join(' | ')} |`,
@@ -145,21 +170,39 @@ for (const p of stats.projects) {
     '## Cost',
     '',
     table(
-      ['', 'wall', 'CPU', 'peak RSS'],
+      ['', 'wall', 'CPU', 'peak memory, all processes', 'largest process'],
       [
         [
           'cpg analyze',
           `${fmt(p.cpgWallS, 1)} s`,
           `${fmt(p.cpgCpuS, 1)} s`,
+          treeMB(run.cpg),
           `${fmt(p.cpgMaxRssMB)} MB`,
         ],
-        ['Joern parse', `${fmt(jp.wallS, 1)} s`, `${fmt(jp.cpuS, 1)} s`, `${fmt(jp.maxRssMB)} MB`],
-        ['Joern export', `${fmt(je.wallS, 1)} s`, `${fmt(je.cpuS, 1)} s`, `${fmt(je.maxRssMB)} MB`],
+        [
+          'Joern parse',
+          `${fmt(jp.wallS, 1)} s`,
+          `${fmt(jp.cpuS, 1)} s`,
+          treeMB(run.joern.parse),
+          `${fmt(jp.maxRssMB)} MB`,
+        ],
+        [
+          'Joern export',
+          `${fmt(je.wallS, 1)} s`,
+          `${fmt(je.cpuS, 1)} s`,
+          treeMB(run.joern.export),
+          `${fmt(je.maxRssMB)} MB`,
+        ],
       ],
     ),
     '',
     'Joern export is the query script that dumps its graph for comparison; a Joern user pays parse plus queries.',
     '',
+    MEMORY_RULE,
+    '',
+    ...measuredNote('cpg analyze', run.cpg),
+    ...measuredNote('Joern parse', run.joern.parse),
+    ...measuredNote('Joern export', run.joern.export),
     '## What each tool found',
     '',
     table(
@@ -268,20 +311,20 @@ const corpus = [
       'lang',
       'files',
       'cpg wall',
-      'cpg RSS',
+      'cpg memory',
       'Joern parse wall',
       'Joern parse CPU',
-      'Joern RSS',
+      'Joern memory',
     ],
     corpusRows.map(({ p, run }) => [
       p.project,
       run.language,
       fmt(p.filesBoth),
       `${fmt(p.cpgWallS, 1)} s`,
-      `${fmt(p.cpgMaxRssMB)} MB`,
+      memoryMB(run.cpg),
       `${fmt(run.joern.parse.time?.wallS, 1)} s`,
       `${fmt(run.joern.parse.time?.cpuS, 1)} s`,
-      `${fmt(run.joern.parse.time?.maxRssMB)} MB`,
+      memoryMB(run.joern.parse),
     ]),
   ),
   '',
@@ -295,6 +338,8 @@ const corpus = [
     sum((r) => r.run.joern.parse.time?.cpuS),
     0,
   )} s CPU.`,
+  '',
+  `Memory: ${MEMORY_RULE}`,
   '',
   '## Accuracy',
   '',
