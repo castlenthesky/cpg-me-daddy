@@ -859,7 +859,6 @@ describe('the extractor decides which languages run (decision 96)', () => {
           edges: [],
           refSites: [],
           stats: { astNodesVisited: 1, structuralNodes: 1, expressionNodes: 0, lineCount: 1 },
-          elementDigest: 'd',
           interfaceHash: 'h',
         };
         return { kind: 'ok', file };

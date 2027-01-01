@@ -483,16 +483,12 @@ describe('tiers.cfg (decision 231: on unless turned off; the config key is L2d)'
       'file:m.py:PARAM:Box.grow.by -> file:m.py:CALL:Box.grow:0',
       'file:m.py:PARAM:helper.n -> file:m.py:CALL:helper:1',
     ]);
-    const expected: ExtractedFile = {
-      ...on,
-      nodes,
-      edges,
-      elementDigest: elementDigest({ nodes, symbols: on.symbols, edges, refSites: on.refSites }),
-    };
+    const expected: ExtractedFile = { ...on, nodes, edges };
     // Round two (both reviews): edges compared as a sorted set; the contract does not fix the order in
     // which Pass B and the tier write them (the digest is order-free).
     expect(JSON.stringify(canonEdges(off))).toBe(JSON.stringify(canonEdges(expected)));
-    expect(off.elementDigest).not.toBe(on.elementDigest);
+    expect(elementDigest(off)).toBe(elementDigest(expected));
+    expect(elementDigest(off)).not.toBe(elementDigest(on));
     expect([off.interfaceHash, off.stats]).toEqual([on.interfaceHash, on.stats]);
   });
 

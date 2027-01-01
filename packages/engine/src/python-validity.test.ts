@@ -77,7 +77,6 @@ function extracted(path: string, syntaxError?: string): ExtractedFile {
     edges: [],
     refSites: [],
     stats: { astNodesVisited: 1, structuralNodes: 1, expressionNodes: 0, lineCount: 1 },
-    elementDigest: `digest-${path}`,
     interfaceHash: `hash-${path}`,
     ...(syntaxError === undefined ? {} : { syntaxError }),
   };
