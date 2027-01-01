@@ -166,6 +166,15 @@ export class ElementBuilder {
     return true;
   }
 
+  /**
+   * Gives the node added under `id` each of `more`, in its order, after its others (or in the place of one it
+   * has already). `false`, and nothing changes, when no node has that id.
+   */
+  // SEAT
+  setNodeProperties(_id: string, _more: Readonly<Record<string, PropertyValue>>): boolean {
+    return false;
+  }
+
   addSymbol(symbol: SymbolElement): void {
     this.symbols.push(symbol);
   }

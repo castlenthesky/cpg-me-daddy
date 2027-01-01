@@ -287,9 +287,10 @@ export interface LanguageAdapter {
   /**
    * Loop 13 decision 596 (with `unreadNames`): `node`, a name or a member access,
    * read as the callee of a call `node()`: what Pass B makes a ref site of kind `reference` from.
-   * Undefined for any other node. Absent: the file has no such site.
+   * Undefined for any other node, and for one whose own name token (a member access's last) starts at a place
+   * in `unread`: something else reads it. Absent: the file has no such site.
    */
-  readValue?(node: SyntaxNode): CallInfo | undefined;
+  readValue?(node: SyntaxNode, unread?: ReadonlySet<number>): CallInfo | undefined;
   /**
    * 2026-12-22 (owner request: a class named as a type is used): the name and dotted-name nodes that
    * `node` itself writes as types (an assignment's annotation, a type alias's value), each a `type` ref

@@ -148,6 +148,31 @@ describe('ElementBuilder', () => {
   });
 });
 
+describe('ElementBuilder.setNodeProperties', () => {
+  it('adds each in order after the node`s own, and replaces one it has in its place', () => {
+    const builder = new ElementBuilder(PATH, REV);
+    builder.addNode(node());
+    builder.addNode(method());
+    expect(builder.setNodeProperties(FN, { depth: 3, name: 'hello', width: 0 })).toBe(true);
+    expect(builder.setNodeProperties(FN, { last: true })).toBe(true);
+    const [first, second] = builder.build().nodes;
+    expect(first).toEqual(node());
+    expect(Object.entries(second?.properties ?? {})).toEqual([
+      ['name', 'hello'],
+      ['depth', 3],
+      ['width', 0],
+      ['last', true],
+    ]);
+  });
+
+  it('an id no node has: false, and nothing changes', () => {
+    const builder = new ElementBuilder(PATH, REV);
+    builder.addNode(node());
+    expect(builder.setNodeProperties(FN, { depth: 3 })).toBe(false);
+    expect(builder.build().nodes).toEqual([node()]);
+  });
+});
+
 describe('ElementBuilder: each rule fails as its own invariant', () => {
   const fn = method();
   const fnSym = symbol({ fqn: '`main.py`/greet().' });
