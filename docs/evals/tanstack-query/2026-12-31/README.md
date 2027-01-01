@@ -16,13 +16,21 @@ Method and rubric: `bench/joern-diff/GRADING.md`. Cross-project findings: `docs/
 
 ## Cost
 
-|  | wall | CPU | peak RSS |
-|---|---|---|---|
-| cpg analyze | 9.4 s | 12.4 s | 590 MB |
-| Joern parse | 8.8 s | 94.8 s | 1,841 MB |
-| Joern export | 3.7 s | 21.5 s | 674 MB |
+|  | wall | CPU | peak memory, all processes | largest process |
+|---|---|---|---|---|
+| cpg analyze | 9.0 s | 12.6 s | 585 MB | 603 MB |
+| Joern parse | 8.8 s | 97.0 s | 2,002 MB | 2,002 MB |
+| Joern export | 3.7 s | 21.4 s | 854 MB | 720 MB |
 
 Joern export is the query script that dumps its graph for comparison; a Joern user pays parse plus queries.
+
+The sum over all processes counts a page that several of them share once. It is sampled every 0.2 s and can miss a short peak; the figure of the largest process comes from the kernel and misses none. Both are lower bounds, so the larger one counts.
+
+cpg analyze: the median of 3 rounds of 2027-01-01, measured apart from the graded run (cpg `292a0ff5`). Wall 8.9 to 9.3 s, all processes 570 to 599 MB.
+
+Joern parse: the median of 3 rounds of 2027-01-01, measured apart from the graded run (joern 4.0.707). Wall 8.8 to 9.0 s, all processes 1,790 to 2,089 MB.
+
+Joern export: the median of 3 rounds of 2027-01-01, measured apart from the graded run (joern 4.0.707). Wall 3.7 to 3.8 s, all processes 823 to 877 MB.
 
 ## What each tool found
 
