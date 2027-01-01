@@ -147,6 +147,69 @@ describe('ChainResolver: a link that asks to be asked again', () => {
     expect(await said(chain, [A])).toEqual([expected]);
   });
 
+  it('what a later link had left in the first round stands against less (INV-10)', async () => {
+    const chain = await opened(
+      inRounds('ty', [{ again: ['a'] }, {}]),
+      inRounds('last', [{ answers: { a: ans('dynamic') } }]),
+    );
+    await chain.resolve(FILE, [A]);
+    await chain.nextRound();
+    expect(await said(chain, [A])).toEqual(['a dynamic last -']);
+  });
+
+  it('two links that named one site are both asked, in order, until one answers', async () => {
+    const log: string[] = [];
+    const chain = await opened(
+      inRounds('ty', [{ again: ['a', 'b'] }, { answers: { a: ans('resolved') } }], log),
+      inRounds('ts', [{ again: ['a', 'b'] }, { answers: { b: ans('resolved') } }], log),
+    );
+    expect((await chain.resolve(FILE, [A, B])).again).toEqual(['a', 'b']);
+    await chain.nextRound();
+    log.length = 0;
+    expect(await said(chain, [A, B])).toEqual(['a resolved ty -', 'b resolved ts -']);
+    expect(log).toEqual(['ty m.py a,b', 'ts m.py b']);
+  });
+
+  it('a cancel in a later round: no link is asked, what was kept stands, and the file is not complete', async () => {
+    const log: string[] = [];
+    const chain = await opened(
+      inRounds('first', [{ answers: { a: ans('unresolved', 'receiver-unknown') } }]),
+      inRounds('ty', [{ again: ['a'] }, { answers: { a: ans('resolved') } }], log),
+    );
+    await chain.resolve(FILE, [A]);
+    await chain.nextRound();
+    log.length = 0;
+    const batch = await chain.resolve(FILE, [A], { token: { isCancellationRequested: true } });
+    expect(log).toEqual([]);
+    expect(batch.resolutions).toMatchObject([
+      { refId: 'a', status: 'unresolved', reason: 'receiver-unknown' },
+    ]);
+    expect(batch).not.toHaveProperty('again');
+    expect(batch.diagnostics.degraded).toBe(true);
+  });
+
+  it('nothing is owed of a file that is asked anew, nor after a close', async () => {
+    const log: string[] = [];
+    const ty = inRounds('ty', [{ again: ['a'] }], log);
+    let isAsking = true;
+    const chain = await opened({
+      ...ty,
+      resolve: async (filePath, refs, ctx) => {
+        const { again, ...batch } = await ty.resolve(filePath, refs, ctx);
+        return isAsking && again !== undefined ? { ...batch, again } : batch;
+      },
+    });
+    await chain.resolve(FILE, [A]);
+    await chain.close();
+    await chain.open(WORKSPACE);
+    await chain.nextRound();
+    await chain.resolve(FILE, [A]);
+    isAsking = false;
+    await chain.resolve(FILE, [A]);
+    await chain.nextRound();
+    expect(log.filter((line) => line === 'ty next')).toEqual([]);
+  });
+
   it('a site that a later link answers is not asked again, nor one the link was not sent', async () => {
     const log: string[] = [];
     const chain = await opened(
@@ -187,9 +250,11 @@ describe('ChainResolver: a link that asks to be asked again', () => {
     log.length = 0;
     await chain.nextRound();
     expect(log.toSorted()).toEqual(['ts next', 'ty next']);
-    // Each file's sites are its own: the same ids in both.
+    log.length = 0;
+    // Each file's sites are its own: the same ids in both. Each link is asked for what it named.
     expect((await chain.resolve(FILE, [A, B])).again).toEqual(['a']);
     expect((await chain.resolve(other, [A, B])).again).toEqual(['a']);
+    expect(log).toEqual(['ty m.py a', 'ts m.py b', 'ty n.py a', 'ts n.py b']);
     log.length = 0;
     await chain.nextRound();
     expect(log).toEqual(['ty next']);

@@ -55,29 +55,31 @@ describe('fillAdapter', () => {
 
   // Loop 15 decision 809: a checker that answers in rounds does so behind the adapter too.
   it('a later round passes through: what is to be asked again, and that it begins', async () => {
-    let rounds = 0;
-    const checker: Resolver = {
-      id: 'ty',
-      precision: 'checker',
-      capabilities: {
+    // Its own state, as ty's link has.
+    class Checker implements Resolver {
+      rounds = 0;
+      readonly id = 'ty';
+      readonly precision = 'checker';
+      readonly capabilities: Resolver['capabilities'] = {
         extensions: ['.py'],
         kinds: ['call'],
         host: 'headless',
         maxConcurrentFiles: 1,
-      },
-      async open() {},
-      async fileChanged() {},
-      resolve: async () => ({ ...EMPTY, again: ['a'] }),
+      };
+      async open() {}
+      async fileChanged() {}
+      resolve = async () => ({ ...EMPTY, again: ['a'] });
       async nextRound() {
-        rounds += 1;
-      },
-      status: () => ({ resolverId: 'ty', state: 'ready', restarts: 0 }),
-      async close() {},
-    };
+        this.rounds += 1;
+      }
+      status = () => ({ resolverId: 'ty', state: 'ready', restarts: 0 }) as const;
+      async close() {}
+    }
+    const checker = new Checker();
     const fill = fillAdapter(checker);
     expect((await fill.resolve(wp('a.py'), [])).again).toEqual(['a']);
     await fill.nextRound?.();
-    expect(rounds).toBe(1);
+    expect(checker.rounds).toBe(1);
   });
 
   it('a checker without rounds has none behind it', () => {

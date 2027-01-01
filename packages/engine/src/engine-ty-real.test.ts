@@ -99,6 +99,7 @@ const bound = (link: Resolver): Resolver => ({
   open: (workspace) => link.open(workspace),
   fileChanged: (path, text) => link.fileChanged(path, text),
   resolve: (path, refs, ctx) => link.resolve(path, refs, ctx),
+  nextRound: async () => link.nextRound?.(),
   status: () => link.status(),
   close: () => link.close(),
 });
@@ -122,6 +123,7 @@ async function indexed(
   files: Files,
   host: ProcessHost = nodeProcessHost(),
   unreadable?: string,
+  wrapped: (link: Resolver) => Resolver = (link) => link,
 ): Promise<Answers> {
   const root = await put(files);
   const memory = createMemoryStore();
@@ -139,7 +141,7 @@ async function indexed(
       locateTy: () => ({ kind: 'found', command: TY }),
       createTy: (options) => {
         const link = createTy(options);
-        if (unreadable === undefined) return link;
+        if (unreadable === undefined) return wrapped(link);
         const path = join(root, unreadable);
         return {
           ...bound(link),
@@ -466,6 +468,70 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
       expect(calls(USE)).toEqual([`2 make ${MAKE}`, '2 run unresolved', ...ownCalls(4)]);
       // One warning at most, and only of sites the first life took with it.
       for (const warning of report.warnings) expect(warning).toMatch(/ty did not answer|degraded/);
+    });
+
+    // Loop 15 decision 809: both looks are one server's.
+    describe('the second look, of the same server', () => {
+      const PARTS = 'class Part:\n    def go(self): return 1\n';
+      const LATER: Files = {
+        'm.py': [
+          'from absent import Unres',
+          'from parts import Part',
+          'class A(Unres):',
+          '    def __init__(self):',
+          '        self.part = Part()',
+          '    def use(self):',
+          '        self.part.go()',
+          '',
+        ].join('\n'),
+        'parts.py': PARTS,
+      };
+      const GOES = '7 go `parts.py`/Part#go().';
+      /** LATER indexed; what the link asked to be asked again, and how many servers there were. */
+      async function looked(began: (server: SubprocessHandle) => Promise<void> = async () => {}) {
+        const again: string[] = [];
+        const servers: SubprocessHandle[] = [];
+        const inner = nodeProcessHost();
+        const host: ProcessHost = {
+          spawn(command, args, options) {
+            const handle = inner.spawn(command, args, options);
+            servers.push(handle);
+            return handle;
+          },
+        };
+        const { calls, report } = await indexed(LATER, host, undefined, (link) => ({
+          ...bound(link),
+          resolve: async (path, refs, ctx) => {
+            const batch = await link.resolve(path, refs, ctx);
+            again.push(...(batch.again ?? []).map((id) => `${path} ${id}`));
+            return batch;
+          },
+          nextRound: async () => {
+            await link.nextRound?.();
+            for (const server of servers.slice(-1)) await began(server);
+          },
+        }));
+        return { again, calls: calls('m.py'), servers: servers.length, warnings: report.warnings };
+      }
+
+      it('links what the first leaves, with one process for both', async () => {
+        const { again, calls, servers, warnings } = await looked();
+        expect(again).toEqual([expect.stringMatching(/^m\.py /)]);
+        expect(calls).toContain(GOES);
+        expect([servers, warnings]).toEqual([1, []]);
+      });
+
+      it('a server that dies as it begins is given its texts when it starts again', async () => {
+        const { calls, servers, warnings } = await looked(
+          (server) =>
+            new Promise((gone) => {
+              server.onExit(() => gone());
+              server.kill();
+            }),
+        );
+        expect(calls).toContain(GOES);
+        expect([servers, warnings]).toEqual([2, []]);
+      });
     });
 
     it('writes nothing in the project', async () => {

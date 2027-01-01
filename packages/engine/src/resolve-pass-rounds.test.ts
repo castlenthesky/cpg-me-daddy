@@ -65,8 +65,12 @@ const FILES = {
 const M = '`a.py`/K#m().';
 
 interface Script {
-  /** What the sites left open are in each later round; default: `m` is K's, if the lookup has it. */
+  /** What the sites left open are in the last round; default: `m` is K's, if the lookup has it. */
   readonly later?: (ref: RefSite, definitions: DefinitionLookup) => Resolution;
+  /** What a site is in the first round, if anything. */
+  readonly first?: (ref: RefSite) => Resolution | undefined;
+  /** The link's status once it has been told of a round. */
+  readonly status?: Partial<ReturnType<Resolver['status']>>;
   /** How many later rounds the link asks for; default 1. */
   readonly rounds?: number;
   readonly degraded?: (path: string, round: number) => boolean;
@@ -108,7 +112,8 @@ function inRounds(script: Script, log: string[]): Resolver {
       await new Promise((done) => setTimeout(done, 2));
       lookup.isIndexed(wp(markOf(filePath, round)));
       if (script.throws?.(filePath, round) === true) throw new Error(`${filePath} broke`);
-      const isLater = round > 0;
+      // A site is open until the last round: only then does the link name it.
+      const isLast = round > 0 && round >= (script.rounds ?? 1);
       const again = round < (script.rounds ?? 1) && open.length > 0 ? { again: open } : {};
       const named = (ref: RefSite): Resolution =>
         lookup.hasSymbol(M)
@@ -122,7 +127,9 @@ function inRounds(script: Script, log: string[]): Resolver {
           : unresolved(ref, 'ty', 'no-definition');
       return {
         resolutions: refs.map((ref) =>
-          isLater ? (script.later ?? named)(ref, lookup) : unresolved(ref, 'ty', 'no-resolver'),
+          isLast
+            ? (script.later ?? named)(ref, lookup)
+            : (script.first?.(ref) ?? unresolved(ref, 'ty', 'no-resolver')),
         ),
         diagnostics: {
           resolverId: 'ty',
@@ -141,7 +148,12 @@ function inRounds(script: Script, log: string[]): Resolver {
       if (definitions !== undefined) await script.next?.(definitions);
       round += 1;
     },
-    status: () => ({ resolverId: 'ty', state: 'ready', restarts: 0 }),
+    status: () => ({
+      resolverId: 'ty',
+      state: 'ready',
+      restarts: 0,
+      ...(round > 0 ? script.status : {}),
+    }),
     async close() {
       log.push('close');
     },
@@ -172,6 +184,11 @@ const callsOf = (outcome: ResolvePassOutcome, path: WorkspacePath): readonly str
   (resolved(outcome).files.get(path)?.resolved ?? [])
     .filter(({ type }) => type === 'CALLS')
     .map(({ to }) => to.key);
+/** Whether `hasSymbol` of `fqn` is among the reads recorded for `path`. */
+const asksFor = (outcome: ResolvePassOutcome, path: WorkspacePath, fqn: string): boolean =>
+  [...(resolved(outcome).reads?.get(path)?.values() ?? [])].some(
+    (query) => query.method === 'hasSymbol' && query.fqn === fqn,
+  );
 /** The marks in the reads recorded for `path`. */
 const marksOf = (outcome: ResolvePassOutcome, path: WorkspacePath): readonly string[] =>
   [...(resolved(outcome).reads?.get(path)?.values() ?? [])]
@@ -179,14 +196,18 @@ const marksOf = (outcome: ResolvePassOutcome, path: WorkspacePath): readonly str
     .toSorted();
 
 /** FILES resolved, then `saved` over them: the files that are asked, and the outcome. */
-async function save(saved: Readonly<Record<string, string>>, over: Partial<PassOptions> = {}) {
+async function save(
+  saved: Readonly<Record<string, string>>,
+  over: Partial<PassOptions> = {},
+  script: Script = {},
+) {
   const files = await extract(FILES);
   const first = resolved((await pass(files)).outcome);
   const now = await extract(saved);
   const asked = new Set<string>();
-  const { outcome } = await pass(
+  const { log, outcome } = await pass(
     files.map((file) => now.find(({ path }) => path === file.path) ?? file),
-    { asked: (path) => asked.add(path) },
+    { ...script, asked: (path) => asked.add(path) },
     {
       held: first.batches,
       resolve: new Set(now.map(({ path }) => path)),
@@ -201,7 +222,7 @@ async function save(saved: Readonly<Record<string, string>>, over: Partial<PassO
       ...over,
     },
   );
-  return { asked: [...asked], first, outcome: resolved(outcome) };
+  return { asked: [...asked], first, log, outcome: resolved(outcome) };
 }
 
 describe('runResolvePass: a link that answers in rounds', () => {
@@ -211,6 +232,10 @@ describe('runResolvePass: a link that answers in rounds', () => {
     expect(log).toEqual(['b.py 0', 'c.py 0', 'd.py 0', 'next', 'b.py 1 1', 'd.py 1 1', 'close']);
     expect(callsOf(outcome, B)).toContain(M);
     expect(callsOf(outcome, D)).toEqual([M]);
+    // What comes of them is in the order of the set, c.py with no later round between the two.
+    const { batches, reads } = resolved(outcome);
+    expect([...batches.keys()]).toEqual([A, B, C, D]);
+    expect([...(reads?.keys() ?? [])]).toEqual([A, B, C, D]);
   });
 
   it('goes on while the link asks for it', async () => {
@@ -252,6 +277,7 @@ describe('runResolvePass: a link that answers in rounds', () => {
     const { outcome } = await pass(files);
     expect(Object.values(resolved(outcome).batches.get(B)?.loads ?? {})).toEqual([[A]]);
     expect(callsOf(outcome, B)).toContain(M);
+    expect(asksFor(outcome, B, '`a.py`/')).toBe(true);
   });
 
   it('a batch the pass gives has no site left to ask, and one answer for each', async () => {
@@ -320,6 +346,21 @@ describe('runResolvePass: a link that answers in rounds', () => {
     expect(callsOf(outcome, D)).toEqual([M]);
   });
 
+  it('files that throw in different rounds are in the order of the set', async () => {
+    const { outcome } = await pass(await extract(FILES), {
+      throws: (path, round) => (path === D ? round === 0 : path === B && round === 1),
+    });
+    expect(resolved(outcome).failedFiles.map(({ path }) => path)).toEqual([B, D]);
+  });
+
+  it('the state of the links is read after the last round', async () => {
+    const { outcome } = await pass(await extract(FILES), {
+      status: { state: 'degraded', restarts: 3 },
+    });
+    const { summary } = resolved(outcome);
+    expect([summary.backend, summary.report.backendRestarts]).toEqual(['degraded', 3]);
+  });
+
   it('a link that cannot go on fails the pass, as one that cannot open does', async () => {
     const { log, outcome } = await pass(await extract(FILES), {
       next: () => Promise.reject(new Error('workspace-not-open')),
@@ -360,11 +401,31 @@ describe('runResolvePass: whose reads are those of a later round', () => {
         confidence: 1,
       }),
     });
-    const asked = (path: WorkspacePath): boolean =>
-      [...(resolved(outcome).reads?.get(path)?.values() ?? [])].some(
-        (query) => query.method === 'hasSymbol' && query.fqn === target,
-      );
-    expect([B, C, D].map(asked)).toEqual([true, false, true]);
+    expect([B, C, D].map((path) => asksFor(outcome, path, target))).toEqual([true, false, true]);
+  });
+
+  it('so are those of an answer of the first round that stands, in a file that is asked again', async () => {
+    const target = '`a.py`/K#';
+    const files = await extract({
+      ...FILES,
+      'b.py': 'def f(x):\n    x.m()\n    x.other()\n',
+    });
+    const { log, outcome } = await pass(files, {
+      // It names the class and reads nothing for it.
+      first: (ref) =>
+        ref.filePath === B && ref.nameParts.at(-1) === 'other'
+          ? {
+              refId: ref.id,
+              status: 'resolved',
+              target: { fqn: target },
+              resolvedBy: 'ty',
+              confidence: 1,
+            }
+          : undefined,
+    });
+    expect(log).toContain('b.py 1 1');
+    expect(callsOf(outcome, B).toSorted()).toEqual([target, M].toSorted());
+    expect([B, C, D].map((path) => asksFor(outcome, path, target))).toEqual([true, false, false]);
   });
 
   it('a save asks a file again for what its later round alone read', async () => {
@@ -394,6 +455,26 @@ describe('runResolvePass: whose reads are those of a later round', () => {
     expect(outcome.batches.get(B)).toEqual(first.batches.get(B));
   });
 
+  it('the files that are asked anew are in the order of the set, with a later round or none', async () => {
+    const { outcome } = await save(
+      { 'a.py': FILES['a.py'] },
+      { stale: new Set([B, C, D]) },
+      { later: (ref) => unresolved(ref, 'ty', 'no-definition') },
+    );
+    expect(outcome.cascade).toEqual([B, C, D]);
+    expect(outcome.dependents).toEqual([B, D]);
+  });
+
+  it('a file of the cascade that throws in its later round is no part of it', async () => {
+    const { outcome } = await save(
+      { 'a.py': FILES['a.py'] },
+      { stale: new Set([B]) },
+      { throws: (path, round) => path === B && round === 1 },
+    );
+    expect(outcome.failedFiles.map(({ path }) => path)).toEqual([B]);
+    expect([outcome.cascade, outcome.dependents]).toEqual([[], []]);
+  });
+
   it('which files are asked is settled before the first question: none joins after a round', async () => {
     const asked = new Set<string>();
     const script: Script = {
@@ -418,17 +499,22 @@ describe('runResolvePass: whose reads are those of a later round', () => {
   });
 
   it('the budget and a batch that arrives cut the first round alone: a file that was asked gets its later ones', async () => {
-    const { asked, outcome } = await save(
-      { 'a.py': FILES['a.py'].replace('def m', 'def n') },
-      { budget: { deadline: 0, now: () => 1, atLeast: 1 } },
+    // The time is up once b.py has been begun.
+    let looks = 0;
+    const now = (): number => {
+      looks += 1;
+      return looks === 1 ? 0 : 10;
+    };
+    const { first, log, outcome } = await save(
+      { 'a.py': FILES['a.py'].replace('return 1', 'return 2') },
+      { stale: new Set([B, D]), budget: { deadline: 5, now, atLeast: 0 } },
     );
-    expect(asked).toEqual([B]);
+    expect(log).toEqual(['b.py 0', 'next', 'b.py 1 1', 'close']);
     expect(outcome.cascade).toEqual([B]);
     expect(outcome.deferred).toEqual([D]);
-    // b.py has had its later round: the link K#m is gone from it. d.py keeps what was held.
-    expect(outcome.batches.get(B)?.resolutions.map(({ status }) => status)).not.toContain(
-      'resolved',
-    );
-    expect(outcome.batches.get(D)?.resolutions.map(({ status }) => status)).toContain('resolved');
+    // b.py says what it said before, which only its later round does.
+    expect(outcome.dependents).toEqual([]);
+    expect(callsOf(outcome, B)).toContain(M);
+    expect(outcome.batches.get(D)).toEqual(first.batches.get(D));
   });
 });

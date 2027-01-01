@@ -159,6 +159,7 @@ export async function runEngine(options: RunEngineOptions): Promise<EngineRun> {
 
   function createResolvers(pythonOptions: PythonPathOptions): readonly Resolver[] {
     return buildLinks(pythonOptions).map((link) => ({
+      ...(link.nextRound === undefined ? {} : { nextRound: async () => link.nextRound?.() }),
       id: link.id,
       precision: link.precision,
       capabilities: link.capabilities,

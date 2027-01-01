@@ -462,7 +462,9 @@ async function passOver(link: TyResolver, files: readonly Asked[]): Promise<Reso
     const { again, ...batch } = batches[i] ?? (await link.resolve(file, refs, ctx));
     if (again === undefined) continue;
     const open = refs.filter(({ id }) => again.includes(id));
-    const { diagnostics: later, resolutions } = await link.resolve(file, open, ctx);
+    const { again: more, diagnostics: later, resolutions } = await link.resolve(file, open, ctx);
+    // ty has two looks: asked for without end, a pass would have none.
+    if (more !== undefined) throw new Error(`asked again for ${more.join()}`);
     const answers = new Map(resolutions.map((answer) => [answer.refId, answer]));
     batches[i] = {
       resolutions: batch.resolutions.map((answer) => answers.get(answer.refId) ?? answer),
@@ -521,6 +523,14 @@ const bothLooks = (warnings: readonly string[]): readonly string[] =>
 
 const secondShortOf = (sites: number): unknown =>
   expect.stringMatching(new RegExp(`second look.* ${String(sites)} site\\(s\\)`));
+
+/** ty says that it is at work, as while it looks at a folder: what it has nothing for may be there yet. */
+async function warms(fake: ReturnType<typeof inLooks>['fake']): Promise<void> {
+  const value = { kind: 'begin' };
+  const params = { token: 1, value };
+  fake.servers[0]?.send({ jsonrpc: '2.0', method: '$/progress', params });
+  await settle();
+}
 
 // Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5, as amended by decision 809: the second look is
 // the same server's. Once every file has been asked, it is given the classes without the bases it does not know.
@@ -914,7 +924,7 @@ describe('the second look, at classes with a base ty does not know', () => {
       (method, params, look) => {
         if (look === 1 && method.startsWith('textDocument/')) atQuestion.push(counter.given());
         // b/up.py's base is one ty knows.
-        const isUp = JSON.stringify(params).includes('b/up.py');
+        const isUp = (JSON.stringify(params) ?? '').includes('b/up.py');
         return isUp && method === 'textDocument/hover'
           ? typed("<class 'Known'>")
           : base(method, params, look);
@@ -1180,7 +1190,7 @@ describe('the second look, at classes with a base ty does not know', () => {
       scope: 'f',
     };
     const members = [{ name: 'f', kind: 'def' as const, conditional: false, node: 'f' }];
-    const { fake, link, warnings } = await looked(
+    const { link, warnings } = await looked(
       (method, params, n) => {
         if (method === 'textDocument/hover')
           return placeOf(params) === BASE_AT ? typed("<class 'Unres'>") : hovered;
@@ -1192,8 +1202,9 @@ describe('the second look, at classes with a base ty does not know', () => {
         readText: async () => text,
       },
     );
-    const { resolutions, diagnostics } = await link.resolve(USE, [site]);
-    expect(fake.servers).toHaveLength(1);
+    const batch = await link.resolve(USE, [site]);
+    const { resolutions, diagnostics } = batch;
+    expect(batch).not.toHaveProperty('again');
     expect(resolutions.map((answer) => answer.status)).toEqual([status]);
     expect(diagnostics.degraded).toBe(status === 'unresolved');
     await link.close();
@@ -1218,7 +1229,7 @@ describe('the second look, at classes with a base ty does not know', () => {
     };
     const members = [{ name: 'f', kind: 'def' as const, conditional: false, node: 'f' }];
     const hovers: string[] = [];
-    const { fake, link } = await looked(
+    const { link } = await looked(
       (method, params, n) => {
         const place = placeOf(params);
         if (method === 'textDocument/hover') {
@@ -1234,20 +1245,84 @@ describe('the second look, at classes with a base ty does not know', () => {
         readText: async () => text,
       },
     );
-    const { resolutions } = await link.resolve(USE, [site]);
-    expect(fake.servers).toHaveLength(1);
+    const batch = await link.resolve(USE, [site]);
+    const { resolutions } = batch;
+    expect(batch).not.toHaveProperty('again');
     expect(hovers).toHaveLength(copies);
     expect(resolutions.map((answer) => answer.target?.fqn)).toEqual([expected]);
+    await link.close();
+  });
+
+  const UP: RefSite = {
+    ...go,
+    id: 'up',
+    position: { row: 1, column: 25 },
+    nameParts: ['go'],
+    computedReceiver: true,
+    scope: 'f',
+  };
+  const F = [{ name: 'f', kind: 'def' as const, conditional: false, node: 'f' }];
+  it('a file that ty has a copy for `super()` in is no reason for a second look', async () => {
+    const { given, link } = await looked(server("<class 'Unres'>", second), {
+      files: new Map([[USE, fileWith([baseSite, UP], [{ ...A, members: F }])]]),
+      readText: async () => 'class A(Unres):\n    def f(self): super().go()\n',
+    });
+    expect(String(given(0).at(-1)).split('\n').length).toBeGreaterThan(3);
+    expect(await link.resolve(USE, [go])).not.toHaveProperty('again');
+    await link.close();
+  });
+
+  // 8: the copies are gone with the text of the first look.
+  it('`super().go()` under an unknown base is asked in the second look at its own place, not at a copy', async () => {
+    const text = 'class A(Unres):\n    def f(self): super().go()\n';
+    const rows: number[] = [];
+    const base = server('Unknown', (place, look) =>
+      look === 1 && place === '1:25' ? PART : undefined,
+    );
+    const { link } = await looked(
+      (method, params, look) => {
+        if (look === 1 && method.startsWith('textDocument/'))
+          rows.push(Number(placeOf(params).split(':')[0]));
+        return base(method, params, look);
+      },
+      {
+        files: new Map([[USE, fileWith([baseSite, UP], [{ ...A, members: F }])]]),
+        readText: async () => text,
+      },
+    );
+    const { resolutions } = await askBoth(link, USE, [UP]);
+    expect(resolutions.map(({ target }) => target?.fqn)).toEqual([PART_GO]);
+    expect(rows).toContain(1);
+    expect(Math.max(...rows.filter((row) => row > 0))).toBeLessThan(text.split('\n').length);
+    await link.close();
+  });
+
+  it('a file that could be read only after the start has the second look’s text too', async () => {
+    let reads = 0;
+    const { given, link } = await looked(server('Unknown', second), {
+      files: new Map([
+        [USE, fileWith([baseSite], [A])],
+        [MORE, fileWith([{ ...baseSite, filePath: MORE }], [A])],
+      ]),
+      readText: async (path) => {
+        reads += path.endsWith('use.py') ? 1 : 0;
+        if (path.endsWith('use.py') && reads === 1) throw new Error('EBUSY');
+        return OPEN;
+      },
+    });
+    await askBoth(link, USE, [go]);
+    expect(given(0)).toEqual([OPEN]);
+    expect(given(1)).toEqual([OPEN.replace('Unres', '     ')]);
     await link.close();
   });
 
   const noType: Handler = (method, params, n) =>
     method === 'textDocument/hover' ? 'hang' : server('Unknown')(method, params, n);
   it('ty does not say what a base is: the sites left open are counted, with one warning', async () => {
-    const { fake, link, warnings } = await looked(noType, { budget: BUDGET });
-    const { diagnostics } = await link.resolve(USE, [go]);
-    expect(fake.servers).toHaveLength(1);
-    expect(diagnostics.degraded).toBe(true);
+    const { link, warnings } = await looked(noType, { budget: BUDGET });
+    const batch = await link.resolve(USE, [go]);
+    expect(batch).not.toHaveProperty('again');
+    expect(batch.diagnostics.degraded).toBe(true);
     await link.close();
     const said = warnings.filter((warning) => !warning.includes('standard library'));
     expect(said).toEqual([expect.stringMatching(/second look.* 1 site\(s\)/)]);
@@ -1315,6 +1390,100 @@ describe('the second look, at classes with a base ty does not know', () => {
       await link.resolve(MORE, [more]);
       await link.close();
       expect(bothLooks(warnings)).toEqual([secondShortOf(2)]);
+    });
+
+    it('a site that is still open after the second is asked no more, and nothing is missing', async () => {
+      const { link, warnings } = await looked(server('Unknown'));
+      const { diagnostics, resolutions } = await askBoth(link, USE, [go]);
+      expect(resolutions.map(({ status }) => status)).toEqual(['unresolved']);
+      expect(diagnostics.degraded).toBe(false);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([]);
+    });
+
+    it('a site that ty has nothing for while it warms is asked again, and not counted in the first', async () => {
+      const { fake, link, warnings } = await looked(server('Unknown', second), {
+        budget: { ...BUDGET, warmupMs: 5 },
+      });
+      await warms(fake);
+      const first = await link.resolve(USE, [go]);
+      expect(first.again).toEqual(['go']);
+      expect(first.diagnostics).toMatchObject({ degraded: false, timedOutSites: 0 });
+      await link.nextRound();
+      const { resolutions } = await link.resolve(USE, [go]);
+      expect(resolutions.map(({ status }) => status)).toEqual(['resolved']);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([]);
+    });
+
+    it('one that it has nothing for in the second while it warms is missing from that', async () => {
+      const { fake, link, warnings } = await looked(server('Unknown'), {
+        budget: { ...BUDGET, warmupMs: 5 },
+      });
+      await link.resolve(USE, [go]);
+      await link.nextRound();
+      await warms(fake);
+      const { diagnostics } = await link.resolve(USE, [go]);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('ty stops answering in the first look: it is not asked in the second, which says so', async () => {
+      const { askedIn, link, warnings } = await looked(
+        (method, params, look) =>
+          method === 'textDocument/definition' && JSON.stringify(params).includes('more.py')
+            ? 'hang'
+            : both(method, params, look),
+        { budget: { ...BUDGET, perSiteMs: 15 } },
+      );
+      await link.resolve(USE, [own, go]);
+      // As many as are in flight at once.
+      const silent = Array.from({ length: 12 }, (_, i) => ({ ...more, id: `more${String(i)}` }));
+      await link.resolve(MORE, silent);
+      await link.nextRound();
+      const { resolutions } = await link.resolve(USE, [go]);
+      expect(askedIn(1)).toEqual([]);
+      expect(resolutions.map(({ reason }) => reason)).toEqual(['backend-unavailable']);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([
+        expect.stringMatching(/^ty did not answer 12 site\(s\)/),
+        secondShortOf(1),
+      ]);
+    });
+
+    it('ty is ended in the first look since something moved: the round is held all the same, and both say so', async () => {
+      const moved = [false, true];
+      const { fake, link, warnings } = await looked(both, {
+        surroundings: {
+          differs: async () => undefined,
+          moved: async () => moved.shift() ?? false,
+        },
+      });
+      expect((await link.resolve(USE, [own, go])).again).toEqual(['go']);
+      fake.servers[0]?.exit(1);
+      await settle();
+      expect(await link.resolve(MORE, [more])).not.toHaveProperty('again');
+      await link.nextRound();
+      const { diagnostics } = await link.resolve(USE, [go]);
+      expect(diagnostics.degraded).toBe(true);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([
+        expect.stringMatching(/^ty was not asked 1 site\(s\).* changed while the workspace/),
+        secondShortOf(1),
+      ]);
+    });
+
+    it('a cancel leaves the sites that ty would have been asked, and no other', async () => {
+      const { link, warnings } = await looked(both);
+      const receiver: RefSite = { ...go, id: 'receiver', kind: 'receiver' };
+      const { diagnostics } = await link.resolve(USE, [go, receiver], cancelled);
+      expect(diagnostics.degraded).toBe(true);
+      expect((await link.resolve(USE, [receiver], cancelled)).diagnostics.degraded).toBe(false);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([
+        expect.stringMatching(/^ty was not asked 1 site\(s\).*cancelled/),
+      ]);
     });
 
     it('a pass that is cut in the first look: what was answered stands, the rest is said of each look', async () => {
@@ -1391,6 +1560,7 @@ describe('the second look, at classes with a base ty does not know', () => {
       expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
     });
 
+    // ty answers nothing any more: what is asked at a close, of its standard library, may not hold the end up.
     it('closed while it is asked in the second look: the question ends at once, and is counted once', async () => {
       const { fake, link, warnings } = await looked(
         server('Unknown', (_, look) => (look === 1 ? 'hang' : undefined)),
@@ -1406,6 +1576,18 @@ describe('the second look, at classes with a base ty does not know', () => {
       expect(diagnostics.degraded).toBe(true);
       expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
       expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+    });
+
+    it('opened again after a close, what was short before is not said again', async () => {
+      const { link, warnings } = await looked(server('Unknown'));
+      const also: RefSite = { ...go, id: 'also' };
+      await link.resolve(USE, [go, also]);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(2)]);
+      await link.open({ rootPath: '/ws', definitions });
+      expect((await link.resolve(MORE, [more])).again).toEqual(['go']);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(2), secondShortOf(1)]);
     });
 
     it('opened again after a close, it begins with the first look, and owes nothing of before', async () => {
@@ -1578,6 +1760,7 @@ describe('code that ty misjudges is shown to it another way', () => {
       const { given, link } = await shownOf(GENERIC, [T], (_, params) =>
         placeOf(params) === '0:17' ? typed(type) : undefined,
       );
+      expect('again' in (await link.resolve(USE, [go]))).toBe(second.length > 0);
       await askBoth(link, USE, [go]);
       expect(given(1)).toEqual(second);
       expect(given(0).every((text) => text === GENERIC.join('\n'))).toBe(true);
@@ -1620,6 +1803,22 @@ const standing = ({ diagnostics, resolutions }: ResolveBatch): readonly unknown[
   resolutions.map(({ reason, status }) => reason ?? status).join(),
   diagnostics.degraded,
 ];
+
+/** Whether the question is of `from typing import TypeVar`, in any document ty was given. */
+function asksTyping(fake: ReturnType<typeof fakeLsp> | undefined, params: unknown): boolean {
+  const document = isRecord(params) ? params['textDocument'] : undefined;
+  const uri = isRecord(document) ? document['uri'] : undefined;
+  const [row = 0, column = 0] = placeOf(params).split(':').map(Number);
+  return (fake?.notifications ?? []).some(({ params: sent }) => {
+    const given = isRecord(sent) ? sent['textDocument'] : undefined;
+    if (!isRecord(given) || given['uri'] !== uri) return false;
+    const line = String(given['text']).split('\n')[row] ?? '';
+    return (
+      line.startsWith('from typing import TypeVar') &&
+      /^(?:typing|TypeVar)\b/.test(line.slice(column))
+    );
+  });
+}
 
 // Loop 15 decision 770 and its point 4: ty lists the folders and reads its configuration itself. It is asked
 // only while both are what the walk found, from its start until it has resolved every import, once.
@@ -1689,20 +1888,9 @@ describe('what ty reads itself has to be what the walk found', () => {
         if (method === 'textDocument/hover') return typed(hover(placeOf(params)));
         if (method !== 'textDocument/definition') return HANDSHAKE(method, params, n);
         const place = placeOf(params);
-        if (JSON.stringify(params).includes('of-no-file')) {
-          // A document on no disk: the probe of ty's own standard library at close, or an import of `typing`.
-          const [text] = (holder.fake?.notifications ?? []).flatMap(({ params: sent }) =>
-            isRecord(sent) &&
-            isRecord(sent['textDocument']) &&
-            String(sent['textDocument']['uri']).includes('of-no-file') &&
-            typeof sent['textDocument']['text'] === 'string'
-              ? [sent['textDocument']['text']]
-              : [],
-          );
-          const at = text?.slice(Number(place.slice(2))) ?? '';
-          if (/^(?:typing|TypeVar)\b/.test(at)) order.push('typing');
-          return FOUND;
-        }
+        if (asksTyping(holder.fake, params)) order.push('typing');
+        // A document on no disk: the probe of ty's own standard library at close finds `len`.
+        if (JSON.stringify(params).includes('of-no-file')) return FOUND;
         if (place === IMPORT) order.push(`import ${String(n)}`);
         if (n === 0 && place !== SITE && first === 'hangs') return 'hang';
         if (n === 0 && place === IMPORT && first === 'dies') holder.fake?.servers[0]?.exit(1);
@@ -1850,7 +2038,15 @@ describe('what ty reads itself has to be what the walk found', () => {
     const { link, order, warnings } = await amongLooks();
     const [batch] = await passOver(link, [[USE, [call]]]);
     expect(batch && standing(batch)).toEqual(GOOD);
-    expect(order).toEqual(['differs', 'start 0', 'import 0', 'moved', 'site 0', 'site 0']);
+    // An import of `typing` may be asked too: what the second look adds (the next row).
+    expect(order.filter((what) => what !== 'typing')).toEqual([
+      'differs',
+      'start 0',
+      'import 0',
+      'moved',
+      'site 0',
+      'site 0',
+    ]);
     await link.close();
     expect(bothLooks(warnings)).toEqual([]);
   });

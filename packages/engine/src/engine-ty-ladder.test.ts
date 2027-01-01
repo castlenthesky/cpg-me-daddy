@@ -333,6 +333,7 @@ describe.skipIf(TY === '' && process.env['CI'] === undefined)(
               batches.push(batch);
               return batch;
             },
+            nextRound: async () => link.nextRound?.(),
             status: () => link.status(),
             close: () => link.close(),
           };
