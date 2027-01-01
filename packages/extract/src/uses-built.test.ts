@@ -11,7 +11,7 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { ElementBuilder } from './builder';
 import type { LanguageAdapter, RefSite } from './contract';
-import { createExtractor } from './extractor';
+import { createExtractor, extractFile } from './extractor';
 import { javaScriptAdapter } from './javascript';
 import { pythonAdapter } from './python';
 import { typeScriptAdapter } from './typescript';
@@ -60,14 +60,18 @@ const uses = (sites: readonly RefSite[]): string[] =>
     .map(nameOf)
     .toSorted();
 
+/** What the extractor is asked for a file. */
+function requestOf(path: string, grammarId: string, root: SyntaxNode, source: string) {
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const revision_id = createHash('sha256').update(source).digest('hex');
+  return { path, grammarId, root, revision_id, lineCount: source.split('\n').length };
+}
+
 /** The uses that were built for the file, and those that are in it. */
 async function madeAndKept(path: string, source: string): Promise<[string[], string[]]> {
-  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
   const added = vi.spyOn(ElementBuilder.prototype, 'addRefSite');
   const kept = await parsed(path, source, (root, grammarId) => {
-    const revision_id = createHash('sha256').update(source).digest('hex');
-    const lineCount = source.split('\n').length;
-    const outcome = createExtractor().extract({ path, grammarId, root, revision_id, lineCount });
+    const outcome = createExtractor().extract(requestOf(path, grammarId, root, source));
     if (outcome.kind !== 'ok') throw new Error(`expected ok, got ${outcome.kind}`);
     return uses(outcome.file.refSites);
   });
@@ -168,6 +172,41 @@ describe('a name that something else reads is not read as a value', () => {
         ['o.p.q', 'o.p.q', undefined],
         ['o.p', 'o.p', undefined],
         ['s', 's', undefined],
+      ]);
+    },
+  );
+
+  it.each([
+    ['TypeScript', 'm.ts', typeScriptAdapter],
+    ['JavaScript', 'm.js', javaScriptAdapter],
+    ['Python', 'm.py', pythonAdapter],
+  ] satisfies [string, string, LanguageAdapter][])(
+    '%s: the extractor says which names those are',
+    async (_, path, adapter) => {
+      const source = 'o.p.q(o.r)\n';
+      const told: (readonly [string, string | undefined])[] = [];
+      const noting = (own: LanguageAdapter): LanguageAdapter => ({
+        ...own,
+        readValue(node, unread) {
+          const value = own.readValue?.(node, unread);
+          if (/^[\w.]+$/.test(node.text)) told.push([node.text, value?.nameParts.join('.')]);
+          return value;
+        },
+        // JavaScript reads a file with an adapter made for it.
+        ...(own.forFile ? { forFile: (root) => noting(own.forFile?.(root) ?? own) } : {}),
+      });
+      await parsed(path, source, (root, grammarId) =>
+        extractFile(requestOf(path, grammarId, root, source), noting(adapter)),
+      );
+      // The call reads `q`; the object before it and the argument are values. `p`, `q` and `r` alone are no names.
+      expect(told.filter(([text]) => text.length > 1)).toEqual([
+        ['o.p.q', undefined],
+        ['o.p', 'o.p'],
+        ['o.r', 'o.r'],
+      ]);
+      expect(told.filter(([text, read]) => text.length === 1 && read !== undefined)).toEqual([
+        ['o', 'o'],
+        ['o', 'o'],
       ]);
     },
   );

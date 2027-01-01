@@ -140,12 +140,14 @@ describe('compileMatcher joins its patterns', () => {
 
   it('asks a path a few expressions, however many patterns there are', () => {
     const matcher = compileMatcher(DEFAULT_EXCLUDES);
-    const test = vi.spyOn(RegExp.prototype, 'test');
+    // `test`, `match` and `search` all go through `exec` (ECMA-262, RegExpExec), so this counts each of them.
+    const exec = vi.spyOn(RegExp.prototype, 'exec');
     expect(matcher.test('packages/engine/src/walker/glob.ts', false)).toBe(false);
-    const asks = test.mock.calls.length;
-    test.mockRestore();
+    const asks = exec.mock.calls.length;
+    exec.mockRestore();
     // The default list has more than 50 patterns, in either case or not.
     expect(DEFAULT_EXCLUDES.length).toBeGreaterThan(50);
+    expect(asks).toBeGreaterThan(0);
     expect(asks).toBeLessThanOrEqual(2);
   });
 });

@@ -220,6 +220,37 @@ describe('TypeScript: the names read as values', () => {
     expect(got).toEqual(want);
   });
 
+  it('a local name that is a class`s or a variable`s here, and no function`s, is no site', async () => {
+    const script = [
+      'class Box { size = 1; }',
+      'const width = 1;',
+      'let depth;',
+      'function f(Box, size, width) { const depth = 2; use(Box, size, width, depth); }',
+    ];
+    const typed = [
+      'interface Shape {}',
+      'enum Hue { Red }',
+      'type Id = string;',
+      'namespace Ns {}',
+    ];
+    const forms = [
+      await read('m.js', script),
+      await read('m.ts', script),
+      await read('m.ts', [
+        ...typed,
+        'function f(Shape, Hue, Red, Id, Ns) { use(Shape, Hue, Red, Id, Ns); }',
+      ]),
+      await read('m.py', [
+        'class Box:',
+        '    size = 1',
+        'width = 1',
+        'def f(Box, size, width):',
+        '    return [Box, size, width]',
+      ]),
+    ];
+    expect(forms.map(({ got }) => got)).toEqual([[], [], [], []]);
+  });
+
   it('a local name that is a function`s here is a site, linked or not', async () => {
     const { file, got, want } = await read('m.ts', [
       'export function outer(cb: any) {',
