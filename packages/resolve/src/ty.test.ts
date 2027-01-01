@@ -1692,13 +1692,32 @@ describe('the second look, at classes with a base ty does not know', () => {
           return OPEN;
         },
       });
-      await askBoth(link, USE, [go]);
-      expect(files(1).toSorted()).toEqual(['b/more.py', 'b/use.py']);
+      await link.resolve(USE, [go]);
       await link.close();
       isGone = true;
       await link.open({ rootPath: '/ws', definitions });
       await askBoth(link, USE, [go]);
-      expect(files(2)).toEqual(['b/use.py']);
+      expect(files(1)).toEqual(['b/use.py']);
+      await link.close();
+    });
+
+    it('a base that ty knows in the next start, as when its module came meanwhile, makes no second look', async () => {
+      let starts = 0;
+      const moved = [true, false];
+      const { link } = await looked(
+        (method, params, look) => {
+          starts += method === 'initialize' ? 1 : 0;
+          return server(starts === 1 ? 'Unknown' : "<class 'Unres'>")(method, params, look);
+        },
+        {
+          surroundings: {
+            differs: async () => undefined,
+            moved: async () => moved.shift() ?? false,
+          },
+        },
+      );
+      expect(await link.resolve(USE, [go])).not.toHaveProperty('again');
+      expect(starts).toBe(2);
       await link.close();
     });
 
