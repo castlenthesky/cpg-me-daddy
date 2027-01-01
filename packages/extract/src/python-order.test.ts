@@ -170,6 +170,49 @@ describe('what a name can reach', () => {
       '[2:6 T#]',
     ],
     ['the first name of a dotted read', 'import m as v\nv.go()\ndef v(): pass', 1, 'v', '[0:7 m.]'],
+    // Reference, 8.4: the name of an `except` clause is deleted when the handler ends.
+    [
+      'below the handler, what stands before it',
+      'from m import g\ntry:\n    f()\nexcept E as g:\n    pass\ng()',
+      5,
+      'g',
+      '[0:14 m.g]',
+    ],
+    [
+      'in the handler, the exception',
+      'from m import g\ntry:\n    f()\nexcept E as g:\n    g()',
+      4,
+      'g',
+      '[3:12]',
+    ],
+    [
+      'below the handler, not what it binds anew',
+      'from m import g\ntry:\n    f()\nexcept E as g:\n    g = 1\ng()',
+      5,
+      'g',
+      '[0:14 m.g]',
+    ],
+    [
+      'below `except*` too',
+      'from m import g\ntry:\n    f()\nexcept* E as g:\n    pass\ng()',
+      5,
+      'g',
+      '[0:14 m.g]',
+    ],
+    [
+      'in a def made above the handler, in a branch',
+      'from m import g\nif c:\n    def h(): return g()\n    try:\n        f()\n    except E as g:\n        pass',
+      2,
+      'g',
+      '[0:14 m.g]',
+    ],
+    [
+      'the builtin where `del` ran, though the wildcard hides it on the other way',
+      "if c:\n    from m import g as len\nif d:\n    def f(): return len('')\n    if e:\n        from n import *\n    else:\n        del len",
+      3,
+      'len',
+      '[1:18 m.g unless 5:22, 5:22 n.*, builtin]',
+    ],
     ...['setter', 'getter', 'deleter'].map((part): Row => [
       `\`@y.${part}\`: what stands above the def it decorates`,
       `class P:\n    y = property(f)\n    @y.${part}\n    def y(self): pass`,
@@ -205,6 +248,7 @@ describe('what a name can reach', () => {
       'g',
     ],
     ['a name of a def`s own', 'def f():\n    g()\n    def g(): pass', 1, 'g'],
+    ['two submodules of one package', 'import a.b\nimport a.c\na.b.f()', 2, 'a'],
     [
       'a private name in a class',
       'def __g(): pass\nclass K:\n    a = __g()\n    __g = 1',

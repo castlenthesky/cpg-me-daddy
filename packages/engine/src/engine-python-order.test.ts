@@ -331,6 +331,62 @@ const WORKSPACE: Readonly<Record<string, readonly string[]>> = {
     'class h: pass',
     'h()  #= CALLS tries/h#',
   ],
+  // `except ... as` deletes its name when the handler ends, whatever the handler bound it to (reference, 8.4).
+  'caught.py': [
+    'from flags import c',
+    'from m import g, other, wrap',
+    'try:',
+    '    if c: raise ValueError',
+    'except ValueError as g:',
+    // The exception, which is no def.
+    '    a = [g]  #=',
+    'g()  #= CALLS m/g().',
+    'def late(): return g()  #= CALLS m/g().',
+    'try:',
+    '    if c: raise ValueError',
+    'except ValueError as other:',
+    '    other = 1',
+    'other()  #= CALLS m/other().',
+    'try:',
+    "    if c: raise ExceptionGroup('', [ValueError()])",
+    'except* ValueError as wrap:',
+    '    pass',
+    'wrap(1)  #= CALLS m/wrap().',
+  ],
+  'has.py': ['class T:', '    def go(self): return 1'],
+  // What `self` inherits comes from the base that the class statement read.
+  'inherits.py': [
+    'from has import T',
+    'class B(T):',
+    '    def f(self): return self.go()  #= CALLS has/T#go().',
+    'class T:',
+    '    def go(self): return 2',
+  ],
+  // And so for a base of the library: `abc.ABC` has no `go`, so T's is the next.
+  'abstract.py': [
+    'from abc import ABC',
+    'from has import T',
+    'class A(ABC, T):',
+    '    def f(self): return self.go()  #= CALLS has/T#go().',
+    'class ABC: pass',
+  ],
+  // The def, or what the loop left there: that has no name to link to, so the def alone is not the answer.
+  'left.py': [
+    'from flags import c',
+    'def g(x): return 1',
+    'if c:',
+    '    for g in (len, len): pass',
+    "g('ab')  #=",
+  ],
+  // The class statement may not have run: then the class body reads the module's.
+  'own.py': [
+    'from flags import c',
+    'from m import T',
+    'class K:',
+    '    if c:',
+    '        class T: pass',
+    '    a = [T]  #= REFERENCES ?m/T# ?own/K#T#',
+  ],
 };
 
 const ROWS = Object.entries(WORKSPACE).flatMap(([path, lines]) =>
