@@ -397,6 +397,21 @@ describe('what ty names for a name, by what the name can reach there', () => {
   });
 });
 
+// After a `del` the name is nothing at all, whatever ty still says of the import it had.
+describe('what ty names for a name that can reach nothing', () => {
+  it.each([
+    ['the name in this file', rowOf('m.py', 10)],
+    ['the name in another file', rowOf('w.py', 10)],
+    ['what another file calls by another name', rowOf('w.py', 0)],
+  ])('not %s, and ty is asked nothing else', async (_, place) => {
+    const asked: string[] = [];
+    const ask = async (method: string) => void asked.push(method);
+    const ref = site('y', { kind: 'reference', reaches: [] });
+    expect(await withinReach(ref, [place], ctx, { ...sources(), ask })).toEqual([]);
+    expect(asked).toEqual([]);
+  });
+});
+
 // Decision 715 and C1: what `super().m()` is, asked at a copy of its class. ty prints `& Unknown` on what a
 // base it does not know may hide.
 describe('`super().m()`, from the copy of its class', () => {

@@ -387,6 +387,58 @@ const WORKSPACE: Readonly<Record<string, readonly string[]>> = {
     '        class T: pass',
     '    a = [T]  #= REFERENCES ?m/T# ?own/K#T#',
   ],
+  // What stands in for an import has one SYMBOL with every def of its name: it is certain where only they count.
+  'stands.py': [
+    'def h(): return 0',
+    'h()  #= CALLS stands/h().',
+    'try:',
+    '    from fastlib import h',
+    'except ImportError:',
+    '    def h(): return 1',
+    '    h()  #= CALLS stands/h().',
+    'h()  #= CALLS ?stands/h().',
+    'def late(): return h()  #= CALLS ?stands/h().',
+  ],
+  // The one above the loop, or the fallback: with the library, the loop ends at the `break`.
+  'looped.py': [
+    'def h(): return 0',
+    'for _ in (1,):',
+    '    try:',
+    '        from fastlib import h',
+    '    except ImportError:',
+    '        def h(): return 1',
+    '    else:',
+    '        break',
+    'else:',
+    '    h()  #= CALLS looped/h().',
+  ],
+  // And so for what a name is read through: the class it is, here.
+  'member.py': [
+    'class T:',
+    '    def go(self): return 0',
+    'T.go(1)  #= ~CALLS member/T#go().; REFERENCES member/T#',
+    'try:',
+    '    from fastlib import T',
+    'except ImportError:',
+    '    class T:',
+    '        def go(self): return 1',
+    '    T.go(1)  #= ~CALLS member/T#go().; REFERENCES member/T#',
+    'T.go(1)  #= ~CALLS ?member/T#go().; REFERENCES ?member/T#',
+  ],
+  // After a `del` nothing has the name, whatever file the import was from, and under whatever name.
+  'removed.py': [
+    'try:',
+    '    from m import g',
+    'except ImportError:',
+    '    def g(): return 1',
+    'del g',
+    'g()  #=',
+    'from m import g as h',
+    'del h',
+    'h()  #=',
+    'from n import g as h',
+    'h()  #= CALLS n/g().',
+  ],
 };
 
 const ROWS = Object.entries(WORKSPACE).flatMap(([path, lines]) =>
