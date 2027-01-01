@@ -1023,6 +1023,35 @@ describe('the second look, at classes with a base ty does not know', () => {
     await link.close();
   });
 
+  // Decision 764 beside 809: what an import gives is asked of the one server too, as it is before the second look.
+  it('a name whose import order alone leaves is asked there in the first look, of the first look’s text', async () => {
+    const binding = { module: 'm', relativeDepth: 0, imported: 'go', local: 'go' };
+    const plain: RefSite = {
+      ...go,
+      id: 'plain',
+      position: { row: 1, column: 2 },
+      nameParts: ['go'],
+      reaches: [{ position: { row: 0, column: 20 }, binding }],
+    };
+    // A def of the name further down in the same file: it cannot have run.
+    const LATER = { result: [loc('file:///ws/b/use.py', 6, 4)] };
+    const textAt: unknown[] = [];
+    const sent = { texts: (): unknown[] => [] };
+    const { askedIn, fake, link } = await looked(
+      server('Unknown', (place, n) => {
+        if (place === '0:20') textAt.push(sent.texts().at(-1));
+        return place === '1:2' ? LATER : place === '0:20' ? PART : second(place, n);
+      }),
+    );
+    sent.texts = () => textsOf(fake, 0);
+    const { resolutions } = await askBoth(link, USE, [plain, go]);
+    expect(resolutions.map(({ target }) => target?.fqn)).toEqual([PART_GO, PART_GO]);
+    expect(askedIn(0).toSorted()).toEqual(['0:20', '1:2', '1:24']);
+    expect(askedIn(1)).toEqual(['1:24']);
+    expect(textAt).toEqual([OPEN]);
+    await link.close();
+  });
+
   // Decision 715, strict for new links: what a value is in part only is a guess.
   it.each<readonly [string, string]>([
     ['bound method Part.go() -> Unknown', 'resolved'],
