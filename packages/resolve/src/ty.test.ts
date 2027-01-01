@@ -532,6 +532,12 @@ async function warms(fake: ReturnType<typeof inLooks>['fake']): Promise<void> {
   await settle();
 }
 
+/** `handling`, that much later. */
+const after = (ms: number, handling: Handling): Promise<Handling> =>
+  new Promise((done) => {
+    setTimeout(() => done(handling), ms);
+  });
+
 // Loop 15 item 2, decision 715 and C1's conditions 1, 2, 4 and 5, as amended by decision 809: the second look is
 // the same server's. Once every file has been asked, it is given the classes without the bases it does not know.
 describe('the second look, at classes with a base ty does not know', () => {
@@ -1297,6 +1303,27 @@ describe('the second look, at classes with a base ty does not know', () => {
     await link.close();
   });
 
+  it('nor is it when ty has nothing for it there either', async () => {
+    const text = 'class A(Unres):\n    def f(self): super().go()\n';
+    const rows: number[] = [];
+    const base = server('Unknown');
+    const { link } = await looked(
+      (method, params, look) => {
+        if (look === 1 && method.startsWith('textDocument/'))
+          rows.push(Number(placeOf(params).split(':')[0]));
+        return base(method, params, look);
+      },
+      {
+        files: new Map([[USE, fileWith([baseSite, UP], [{ ...A, members: F }])]]),
+        readText: async () => text,
+      },
+    );
+    await askBoth(link, USE, [UP]);
+    expect(rows).toContain(1);
+    expect(Math.max(...rows)).toBeLessThan(text.split('\n').length);
+    await link.close();
+  });
+
   it('a file that could be read only after the start has the second look’s text too', async () => {
     let reads = 0;
     const { given, link } = await looked(server('Unknown', second), {
@@ -1349,6 +1376,38 @@ describe('the second look, at classes with a base ty does not know', () => {
       expect(batch.diagnostics).toMatchObject({ degraded: true, timedOutSites: 1 });
       await link.close();
       expect(bothLooks(warnings)).toEqual([FIRST]);
+    });
+
+    it('nor is a `super()` whose copy is answered only after that', async () => {
+      const base = server('Unknown');
+      // Two at a time. The copy's hover comes when its site has run out of time, and before the last one has.
+      const { link } = await looked(
+        (method, params, look) => {
+          const place = placeOf(params);
+          if (method === 'textDocument/hover' && place !== BASE_AT)
+            return after(BUDGET.perSiteMs * 1.25, typed('Unknown'));
+          if (method === 'textDocument/definition' && place === '1:4')
+            return after(BUDGET.perSiteMs / 2, OTHER);
+          return method === 'textDocument/definition' && place === '1:24'
+            ? 'hang'
+            : base(method, params, look);
+        },
+        {
+          budget: BUDGET,
+          concurrency: 2,
+          files: new Map([[USE, fileWith([baseSite, UP], [{ ...A, members: F }])]]),
+          readText: async () => 'class A(Unres):\n    def f(self): super().go()\n',
+        },
+      );
+      const batch = await link.resolve(USE, [UP, own, go]);
+      expect(batch).not.toHaveProperty('again');
+      expect(batch.resolutions.map(({ reason, status }) => reason ?? status)).toEqual([
+        'timeout',
+        'resolved',
+        'timeout',
+      ]);
+      expect(batch.diagnostics).toMatchObject({ degraded: true, timedOutSites: 2 });
+      await link.close();
     });
 
     it('one that times out in the second is counted there', async () => {
@@ -1472,6 +1531,7 @@ describe('the second look, at classes with a base ty does not know', () => {
         expect.stringMatching(/^ty was not asked 1 site\(s\).* changed while the workspace/),
         secondShortOf(1),
       ]);
+      await expect(link.resolve(USE, [go])).rejects.toThrow('workspace-not-open');
     });
 
     it('a cancel leaves the sites that ty would have been asked, and no other', async () => {
@@ -1562,12 +1622,14 @@ describe('the second look, at classes with a base ty does not know', () => {
 
     // ty answers nothing any more: what is asked at a close, of its standard library, may not hold the end up.
     it('closed while it is asked in the second look: the question ends at once, and is counted once', async () => {
+      let hangs = false;
       const { fake, link, warnings } = await looked(
-        server('Unknown', (_, look) => (look === 1 ? 'hang' : undefined)),
+        server('Unknown', () => (hangs ? 'hang' : undefined)),
         { budget: { perSiteMs: 60_000, perFileMs: 60_000, warmupMs: 60_000 } },
       );
       await link.resolve(USE, [go]);
       await link.nextRound();
+      hangs = true;
       const question = link.resolve(USE, [go]);
       await settle();
       await link.close();
@@ -1576,6 +1638,15 @@ describe('the second look, at classes with a base ty does not know', () => {
       expect(diagnostics.degraded).toBe(true);
       expect(fake.servers.map(({ alive }) => alive())).toEqual([false]);
       expect(bothLooks(warnings)).toEqual([secondShortOf(1)]);
+      // Nor is it added to what the next run leaves.
+      hangs = false;
+      await link.open({ rootPath: '/ws', definitions });
+      await link.resolve(MORE, [
+        { ...more, id: 'one' },
+        { ...more, id: 'two' },
+      ]);
+      await link.close();
+      expect(bothLooks(warnings)).toEqual([secondShortOf(1), secondShortOf(2)]);
     });
 
     it('opened again after a close, what was short before is not said again', async () => {
@@ -1597,6 +1668,62 @@ describe('the second look, at classes with a base ty does not know', () => {
       await link.open({ rootPath: '/ws', definitions });
       expect(textsOf(fake, 1)).toEqual([OPEN]);
       await link.close();
+      expect(bothLooks(warnings)).toEqual([]);
+    });
+
+    it('opened again after both looks, it leaves a site for the second again', async () => {
+      const { link } = await looked(server('Unknown'));
+      await askBoth(link, USE, [go]);
+      await link.close();
+      await link.open({ rootPath: '/ws', definitions });
+      expect((await link.resolve(USE, [go])).again).toEqual(['go']);
+      await link.close();
+    });
+
+    it('opened again when a file cannot be read any more, its second look is not given that of before', async () => {
+      let isGone = false;
+      const { files, link } = await looked(server('Unknown'), {
+        files: new Map([
+          [USE, fileWith([baseSite], [A])],
+          [MORE, fileWith([{ ...baseSite, filePath: MORE }], [A])],
+        ]),
+        readText: async (path) => {
+          if (isGone && path.endsWith('more.py')) throw new Error('ENOENT');
+          return OPEN;
+        },
+      });
+      await askBoth(link, USE, [go]);
+      expect(files(1).toSorted()).toEqual(['b/more.py', 'b/use.py']);
+      await link.close();
+      isGone = true;
+      await link.open({ rootPath: '/ws', definitions });
+      await askBoth(link, USE, [go]);
+      expect(files(2)).toEqual(['b/use.py']);
+      await link.close();
+    });
+
+    it('a start that is thrown away since something moved leaves no base unsaid in the next', async () => {
+      let starts = 0;
+      const moved = [true, false];
+      const { link, warnings } = await looked(
+        (method, params, look) => {
+          starts += method === 'initialize' ? 1 : 0;
+          return starts === 1 && method === 'textDocument/hover'
+            ? 'hang'
+            : server('Unknown')(method, params, look);
+        },
+        {
+          budget: BUDGET,
+          surroundings: {
+            differs: async () => undefined,
+            moved: async () => moved.shift() ?? false,
+          },
+        },
+      );
+      const { diagnostics } = await askBoth(link, USE, [go]);
+      expect(diagnostics.degraded).toBe(false);
+      await link.close();
+      expect(starts).toBe(2);
       expect(bothLooks(warnings)).toEqual([]);
     });
   });

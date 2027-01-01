@@ -135,7 +135,7 @@ function inRounds(script: Script, log: string[]): Resolver {
           resolverId: 'ty',
           filePath,
           siteCount: refs.length,
-          backend: 'ready',
+          backend: (round > 0 ? script.status?.state : undefined) ?? 'ready',
           degraded: script.degraded?.(filePath, round) === true,
           elapsedMs: script.elapsed?.() ?? 0,
           timedOutSites: script.timedOut?.(filePath, round) ?? 0,
@@ -357,8 +357,13 @@ describe('runResolvePass: a link that answers in rounds', () => {
     const { outcome } = await pass(await extract(FILES), {
       status: { state: 'degraded', restarts: 3 },
     });
-    const { summary } = resolved(outcome);
+    const { batches, summary } = resolved(outcome);
     expect([summary.backend, summary.report.backendRestarts]).toEqual(['degraded', 3]);
+    // Each batch says it as of its own last round.
+    expect([B, C].map((path) => batches.get(path)?.diagnostics.backend)).toEqual([
+      'degraded',
+      'ready',
+    ]);
   });
 
   it('a link that cannot go on fails the pass, as one that cannot open does', async () => {

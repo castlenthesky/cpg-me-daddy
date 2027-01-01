@@ -36,10 +36,12 @@ function inRounds(id: string, script: readonly Round[], log: string[] = []): Res
     async resolve(filePath, refs) {
       log.push(`${id} ${filePath} ${refs.map((ref) => ref.id).join()}`);
       const { again, answers = {}, degraded = false, timedOutSites = 0 } = script[round] ?? {};
+      // What it has an answer for is in its batch, though it was not sent.
+      const ids = new Set([...refs.map((ref) => ref.id), ...Object.keys(answers)]);
       return {
-        resolutions: refs.map((ref) => ({
-          ...(answers[ref.id] ?? ans('unresolved', 'no-resolver')),
-          refId: ref.id,
+        resolutions: [...ids].map((refId) => ({
+          ...(answers[refId] ?? ans('unresolved', 'no-resolver')),
+          refId,
           resolvedBy: id,
         })),
         diagnostics: {
@@ -260,6 +262,36 @@ describe('ChainResolver: a link that asks to be asked again', () => {
     expect(log).toEqual(['ty next']);
     expect(await said(chain, [A])).toEqual(['a resolved ty -']);
     expect(await said(chain, [A], other)).toEqual(['a resolved ty -']);
+  });
+
+  // Found by sabotage: a link may say more than it was asked.
+  it('in a later round too, what a link says of a site it was not sent is not heard', async () => {
+    const chain = await opened(
+      inRounds('ty', [
+        { again: ['a'] },
+        { answers: { a: ans('resolved'), b: ans('resolved') }, again: ['b'] },
+      ]),
+      inRounds('ts', [{ again: ['b'] }, {}]),
+    );
+    await chain.resolve(FILE, [A, B]);
+    await chain.nextRound();
+    const { again, resolutions } = await chain.resolve(FILE, [A, B]);
+    expect(resolutions.map(({ status }) => status)).toEqual(['resolved', 'unresolved']);
+    expect(again).toBeUndefined();
+  });
+
+  it('a file that is asked anew after its later round is asked of every link', async () => {
+    const log: string[] = [];
+    const chain = await opened(
+      inRounds('first', [{}], log),
+      inRounds('ty', [{ again: ['a'] }, {}], log),
+    );
+    await chain.resolve(FILE, [A, B]);
+    await chain.nextRound();
+    await chain.resolve(FILE, [A]);
+    log.length = 0;
+    await chain.resolve(FILE, [A, B]);
+    expect(log).toEqual(['first m.py a,b', 'ty m.py a,b']);
   });
 
   it('the diagnostics of a later round are those of the links asked in it', async () => {
