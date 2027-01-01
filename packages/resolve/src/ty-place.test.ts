@@ -7,7 +7,14 @@ import { loc } from '../test/fake-lsp';
 import type { DefinitionLookup, LookupPythonClass, RefSite, Resolution } from './contract';
 import type { PlaceContext } from './lsp/link';
 import type { SuperAsk } from './ty-bases';
-import { isBehindSuper, placeBlanked, placeKnown, placeSuper, placeTy } from './ty-place';
+import {
+  isBehindSuper,
+  placeBlanked,
+  placeKnown,
+  placeSuper,
+  placeTy,
+  withinReach,
+} from './ty-place';
 
 const M = wsPath('m.py');
 const W = wsPath('w.py');
@@ -24,7 +31,7 @@ const DEFINERS: readonly string[] = [
   '',
   'P#y.',
   'P#y().',
-  'P#y().',
+  'Q#y().',
 ];
 const fqn = (name: string) => `\`m.py\`/${name}`;
 const VARIABLE = 50;
@@ -322,110 +329,86 @@ describe('in a file with a hidden wildcard import (decision 694)', () => {
 });
 
 const rowOf = (file: string, row: number) => loc(`file:///ws/${file}`, row, 4);
-type Member = LookupPythonClass['members'][number];
-/** `m.py` has a class with those members. */
-const definesY = (...members: readonly Member[]) => ({
-  pythonClasses: (file: string) =>
-    file === M
-      ? {
-          classes: [
-            {
-              name: 'P',
-              position: { row: 8, column: 6 },
-              container: 'module' as const,
-              decorators: [],
-              bases: [],
-              members,
-              writes: [],
-            },
-          ],
-          renames: [],
-        }
-      : undefined,
+const reach = (...rows: readonly number[]): Pick<RefSite, 'reaches'> => ({
+  reaches: rows.map((row) => ({ position: { row, column: 4 }, fqn: fqn(DEFINERS[row] ?? '') })),
 });
 
-// Loop 15 item 1. `y = property(f)` and then `@y.setter def y`: Python reads the `y` of the first line, and
-// ty names both. Rows 9 to 11 of `m.py`: that field, and two defs named `y`.
-describe('the name a decorator `@y.setter` reads', () => {
-  const member = (over: Partial<Member>): Member => ({
-    name: 'y',
-    kind: 'def',
-    conditional: false,
-    fqn: fqn('P#y().'),
-    ...over,
-  });
-  const SETTER = member({ decorators: [{ parts: ['y', 'setter'], call: false }] });
-  const at10 = { kind: 'reference' as const, position: { row: 10, column: 5 } };
+// ty names every binding of a name in its scope, wherever it stands; RefSite.reaches says which can have run.
+// Rows 9 to 11 of `m.py`: `y = property(f)` in P, a def `y` in P, a def `y` in Q.
+describe('what ty names for a name, by what the name can reach there', () => {
+  const imported = { module: 'w', relativeDepth: 0, imported: 'y', local: 'y' };
 
-  it.each<readonly [string, readonly unknown[], object, Partial<RefSite>, readonly string[]]>([
+  it.each<readonly [string, readonly unknown[], Partial<RefSite>, readonly string[]]>([
+    // Python runs a decorator before its def has the name: `@y.setter` reads the field, which is no function.
+    ['`@y.setter`: not the def it decorates', [rowOf('m.py', 9), rowOf('m.py', 10)], reach(9), []],
+    ['nor a def below that', [rowOf('m.py', 9), rowOf('m.py', 11)], reach(9), []],
+    ['but the getter above it', [rowOf('m.py', 10), rowOf('m.py', 11)], reach(10), ['P#y().']],
     [
-      'the def it decorates is not it',
-      [rowOf('m.py', 9), rowOf('m.py', 10)],
-      definesY(SETTER),
-      {},
-      [],
-    ],
-    ...['getter', 'deleter'].map(
-      (part) =>
-        [
-          `nor with \`@y.${part}\``,
-          [rowOf('m.py', 9), rowOf('m.py', 10)],
-          definesY(member({ decorators: [{ parts: ['y', part], call: false }] })),
-          {},
-          [],
-        ] as const,
-    ),
-    [
-      'nor is a later def of the name',
-      [rowOf('m.py', 9), rowOf('m.py', 11)],
-      definesY(SETTER),
-      {},
-      [],
-    ],
-    [
-      'the getter above it is',
+      'both where both can have run',
       [rowOf('m.py', 10), rowOf('m.py', 11)],
-      definesY(member({}), SETTER),
-      { position: { row: 11, column: 5 } },
-      [fqn('P#y().')],
+      reach(10, 11),
+      ['P#y().', 'Q#y().'],
     ],
     [
-      'a name that decorates nothing of its own name keeps the def',
-      [rowOf('m.py', 10)],
-      definesY(member({ decorators: [{ parts: ['cache'], call: false }] })),
+      'and all it names where order does not decide',
+      [rowOf('m.py', 10), rowOf('m.py', 11)],
       {},
-      [fqn('P#y().')],
+      ['P#y().', 'Q#y().'],
     ],
     [
-      'so does a decorator that is the bare name',
-      [rowOf('m.py', 10)],
-      definesY(member({ decorators: [{ parts: ['y'], call: false }] })),
-      {},
-      [fqn('P#y().')],
+      'a place in another file is no binding of this one',
+      [rowOf('w.py', 10)],
+      reach(9),
+      ['P#y().'],
     ],
+    ['nor is a place of another name', [rowOf('m.py', 0)], reach(9), ['one().']],
     [
-      'and a member read, `x.y`',
+      'a member, `x.y`, is not the name',
       [rowOf('m.py', 10)],
-      definesY(SETTER),
-      { nameParts: ['x', 'y'] },
-      [fqn('P#y().')],
+      { ...reach(9), nameParts: ['x', 'y'] },
+      ['P#y().'],
     ],
-    ['and a call', [rowOf('m.py', 10)], definesY(SETTER), { kind: 'call' }, [fqn('P#y().')]],
+    ['nothing for the builtin', [rowOf('m.py', 10)], { reaches: [{ builtin: true }] }, []],
+    // The loop variable may hold anything, so the def beside it is not the answer.
     [
-      'and a site of another file',
+      'nothing beside a loop variable',
       [rowOf('m.py', 10)],
-      definesY(SETTER),
-      { filePath: W },
-      [fqn('P#y().')],
+      { reaches: [...(reach(10).reaches ?? []), { position: { row: 12, column: 4 } }] },
+      [],
     ],
-  ])('%s', async (_, result, over, ref, expected) => {
-    const answer = await placeTy(
-      site('y', { ...at10, ...ref }),
-      result,
-      ctx,
-      sources(undefined, [], over),
-    );
-    expect(links(answer).slice(1)).toEqual(expected);
+    // ty left the import out: what it says at the import itself.
+    [
+      'what an import that is reached names',
+      [rowOf('m.py', 10)],
+      { reaches: [{ position: { row: 2, column: 14 }, binding: imported }] },
+      ['two().'],
+    ],
+  ])('%s', async (_, result, over, expected) => {
+    const ref = site('y', { kind: 'reference', ...over });
+    const given = {
+      ...sources(),
+      ask: async (method: string, position?: { row: number; column: number }) =>
+        method === 'textDocument/definition' && position?.row === 2 && position.column === 14
+          ? [rowOf('w.py', 1)]
+          : null,
+    };
+    const answer = await placeTy(ref, await withinReach(ref, result, ctx, given), ctx, given);
+    expect(links(answer).slice(1)).toEqual(expected.map(fqn));
+  });
+});
+
+// After a `del` the name is nothing at all, whatever ty still says of the import it had.
+describe('what ty names for a name that can reach nothing', () => {
+  it.each([
+    ['the name in this file', rowOf('m.py', 10)],
+    ['the name in another file', rowOf('w.py', 10)],
+    ['what another file calls by another name', rowOf('w.py', 0)],
+  ])('not %s, and ty is asked nothing else', async (_, place) => {
+    const asked: string[] = [];
+    const ask = async (method: string) => void asked.push(method);
+    const ref = site('y', { kind: 'reference', reaches: [] });
+    expect(await withinReach(ref, [place], ctx, { ...sources(), ask })).toEqual([]);
+    expect(asked).toEqual([]);
   });
 });
 

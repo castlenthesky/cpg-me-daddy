@@ -119,7 +119,7 @@ function callablesOf(hover: unknown): readonly Callable[] | undefined {
   return kinds.length > 0 && kinds.every((kind) => kind !== undefined) ? kinds.flat() : undefined;
 }
 
-const nameOf = ({ target }: Definer): string | undefined =>
+const nameOf = ({ target }: Pick<Definer, 'target'>): string | undefined =>
   /([^/#.`()]+)(?:\(\)\.|#|\.)$/.exec(target.fqn)?.[1];
 const isFunction = ({ target }: Definer): boolean => target.fqn.endsWith('().');
 const isClass = ({ target }: Definer): boolean => target.fqn.endsWith('#');
@@ -204,36 +204,6 @@ async function ofName(
   return own;
 }
 
-/**
- * `kept` without the def that the site decorates: in `y = property(f)` and then `@y.setter def y`, the
- * decorator reads the first `y`, and ty names both.
- */
-function beforeDecorated(
-  { filePath, kind, nameParts, position }: RefSite,
-  kept: readonly DefinitionSite[],
-  ctx: PlaceContext,
-  definitions: DefinitionLookup,
-): readonly DefinitionSite[] {
-  if (kind !== 'reference' || nameParts.length !== 1) return kept;
-  const [name] = nameParts;
-  const decorated = new Set(
-    (definitions.pythonClasses?.(filePath)?.classes ?? []).flatMap(({ members }) =>
-      members.flatMap(({ decorators = [], fqn, name: own }) =>
-        own === name && decorators.some(({ parts = [] }) => parts.length > 1 && parts[0] === name)
-          ? [fqn]
-          : [],
-      ),
-    ),
-  );
-  if (decorated.size === 0) return kept;
-  return kept.filter(
-    (at) =>
-      at.filePath !== filePath ||
-      at.position.row < position.row ||
-      !decorated.has(ctx.symbolAt(filePath, at.position.row, at.position.column)),
-  );
-}
-
 /** The answer of an ok definition result of ty's. */
 export async function placeTy(
   ref: RefSite,
@@ -243,8 +213,7 @@ export async function placeTy(
 ): Promise<Resolution> {
   const placed = await keptLocations(ref, result, ctx);
   if (placed.kept === undefined) return placed.answer;
-  const kept = beforeDecorated(ref, placed.kept, ctx, sources.definitions);
-  const { definers, isVariable } = definersAt(kept, ctx);
+  const { definers, isVariable } = definersAt(placed.kept, ctx);
   if (definers.some(({ target }) => isModuleTarget(target)))
     return ref.kind === 'import'
       ? unresolved(ref, ctx.resolvedBy, 'module-binding')
@@ -411,4 +380,43 @@ export async function placeBlanked(
   if (!isBranch) return answer;
   const types = typesOf(await sources.ask('textDocument/hover'));
   return types.length > 1 && types.includes('Unknown') ? missOf(ref, ctx) : answer;
+}
+
+/**
+ * `result` without the bindings of the site's name that no run has got to at the site, when order decides
+ * (RefSite.reaches): ty names every binding of a scope, wherever it stands. With none left, what ty says of
+ * the imports the name can reach. Where the name may also be a loop variable or the like, its type at the
+ * site decides: nothing of the name itself stays. A name that can reach nothing, as after a `del`, is not
+ * there: nothing stays, not even what an import gave it under another name.
+ */
+export async function withinReach(
+  { filePath, nameParts, reaches }: RefSite,
+  result: unknown,
+  { canonical, symbolAt }: PlaceContext,
+  { ask }: PlaceSources,
+): Promise<unknown> {
+  const locations =
+    reaches === undefined || nameParts.length > 1 ? undefined : parseLocations(result);
+  if (reaches === undefined || !locations?.length) return result;
+  if (reaches.length === 0) return [];
+  const isTold = reaches.every(({ fqn, binding, builtin }) => fqn ?? binding ?? builtin);
+  const left: unknown[] = [];
+  for (const [i, { uri, position }] of locations.entries()) {
+    const { row, column } = position;
+    const file = await canonical(uri);
+    const fqn = file && symbolAt(file, row, column);
+    const isReached =
+      fqn === undefined ||
+      nameOf({ target: { fqn } }) !== nameParts[0] ||
+      (isTold &&
+        (file !== filePath ||
+          reaches.some(({ position: at }) => at?.row === row && at.column === column)));
+    if (isReached) left.push(Array.isArray(result) ? result[i] : result);
+  }
+  if (left.length > 0 || !isTold) return left;
+  for (const { binding, position } of reaches) {
+    const behind = binding && (await ask('textDocument/definition', position));
+    left.push(...(Array.isArray(behind) ? behind : [behind ?? []]).flat());
+  }
+  return left;
 }

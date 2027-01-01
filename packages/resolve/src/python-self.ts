@@ -7,6 +7,7 @@ import type {
   LookupPythonClass,
   LookupPythonDecorator,
   LookupPythonMember,
+  LookupPythonReach,
   RefSite,
   Resolution,
   ResolutionTarget,
@@ -180,9 +181,14 @@ export interface PythonSelfHost {
    * `importBindings(filePath)` (in order, each carrying that binding) and nothing else. The base site
    * carries `builtin` only when `parts` has one element N that `filePath` binds nowhere at module level
    * (`symbolNamed(filePath, N)` is undefined and no non-wildcard element of `importBindings(filePath)`
-   * has local N): `'wildcard'` when some element is a wildcard (`imported` `*`), else `'certain'`.
+   * has local N): `'wildcard'` when some element is a wildcard (`imported` `*`), else `'certain'`. It
+   * carries `reaches` when given: what the first name can reach where the class stands.
    */
-  baseAnswer(filePath: WorkspacePath, parts: readonly string[]): Resolution;
+  baseAnswer(
+    filePath: WorkspacePath,
+    parts: readonly string[],
+    reaches?: readonly LookupPythonReach[],
+  ): Resolution;
   /** Whether python-path's FIND locates the absolute module `module` (dotted) from `filePath`. */
   moduleFound(filePath: WorkspacePath, module: string): boolean;
 }
@@ -649,15 +655,33 @@ export class PythonSelfRule {
     return this.definitions.importBindings(g).some((b) => b.local === name) ? undefined : name;
   }
 
-  /** The STDLIB name `module.name` (a module of STDLIB_MODULES) `parts` names in `g`. */
-  stdlibName(g: WorkspacePath, parts: readonly string[] | undefined): string | undefined {
+  /**
+   * The STDLIB name `module.name` (a module of STDLIB_MODULES) `parts` names in `g`; with `reaches`, when
+   * each thing its first name can reach is an import of a `name` of one of them, the last one's.
+   */
+  stdlibName(
+    g: WorkspacePath,
+    parts: readonly string[] | undefined,
+    reaches?: readonly LookupPythonReach[],
+  ): string | undefined {
     const [local, attribute] = parts ?? [];
     if (local === undefined || (parts?.length !== 1 && parts?.length !== 2)) return undefined;
+    if (reaches !== undefined) {
+      const names = reaches.map(({ binding }) => this.stdlibOf(g, binding, attribute));
+      const [last] =
+        new Set(names.map((name) => name?.split('.').pop())).size === 1 ? names.slice(-1) : [];
+      return last;
+    }
     if (!this.plain(g) || this.definitions.symbolNamed(g, local) !== undefined) return undefined;
-    const binding = this.definitions
-      .importBindings(g)
-      .filter((b) => b.local === local)
-      .pop();
+    const bindings = this.definitions.importBindings(g).filter((b) => b.local === local);
+    return this.stdlibOf(g, bindings.pop(), attribute);
+  }
+
+  private stdlibOf(
+    g: WorkspacePath,
+    binding: LookupImportBinding | undefined,
+    attribute: string | undefined,
+  ): string | undefined {
     if (
       binding === undefined ||
       binding.relativeDepth !== 0 ||
@@ -814,7 +838,7 @@ export class PythonSelfRule {
     if (y.entry.container !== 'module' || b.parts === undefined || b.boundLocally === true) {
       return opaque(false, b.parts);
     }
-    const x = this.host.baseAnswer(g, b.parts);
+    const x = this.host.baseAnswer(g, b.parts, b.reaches);
     const fqn = x.target?.fqn;
     const h = x.target?.filePath;
     if (x.status === 'resolved' && h !== undefined) {
@@ -832,7 +856,7 @@ export class PythonSelfRule {
       if (fqn === builtinTypeFqn('type') && !b.subscript) return TYPE;
       return opaque(true, b.parts);
     }
-    const stdlib = this.stdlibName(g, b.parts);
+    const stdlib = this.stdlibName(g, b.parts, b.reaches);
     const node = stdlib === undefined ? undefined : KNOWN_BY_STDLIB_NAME.get(stdlib);
     const plainOnly = stdlib === 'abc.ABC' || stdlib === 'abc.ABCMeta';
     return node !== undefined && (!b.subscript || !plainOnly) ? node : opaque(false, b.parts);

@@ -118,6 +118,18 @@ const ANNOTATIONS = ROWS_314.filter((r): r is AnnotationRow => r.kind === 'annot
  * sum` sends the lookup past outer's local to the module, which does not bind it).
  */
 const NO_SITE = new Set(['b08_base_func_local.py base 2:12']);
+/**
+ * Files whose one row order decides (loop 15 decision 764), by hand: the oracle's verdicts do not look at
+ * where a name is bound (347f Q1 A), and RefSite.reaches does. Each call reaches the builtin.
+ */
+const BY_ORDER: ReadonlySet<string> = new Set([
+  's13_except.py', // `except E as sum`: the handler deletes its name when it ends
+  's25_del.py', // `del sum` raises NameError, so no run gets to the call; the rule has the name unbound there
+  's28_type_checking.py', // the import runs for a type checker alone
+  's34_class_body_before.py', // the class binds it below the call
+  's35_class_self_rebind.py', // `type = type(a)`: the call runs before the name is bound
+  's38_module_call_before.py', // the import is below the call
+]);
 const rowKey = (r: UseRow): string => `${r.file} ${r.kind} ${String(r.line)}:${String(r.col)}`;
 
 const carrierOf = (v: Verdict): RefSite['builtin'] =>
@@ -331,12 +343,16 @@ describe('Pass B: the carrier, the edge and the SYMBOL follow the reach (decisio
   );
 
   it.each(FILES.map((f) => [f] as const))(
-    '%s: the builtin SYMBOLs are exactly those of its builtin and wildcard rows',
+    '%s: the builtin SYMBOLs are exactly those of its builtin, wildcard and BY_ORDER rows',
     async (path) => {
       const { file } = await extracted(path);
       const expected = new Set(
         withSite
-          .filter((r) => r.file === path && (r.verdict === 'builtin' || r.verdict === 'wildcard'))
+          .filter(
+            (r) =>
+              r.file === path &&
+              (r.verdict === 'builtin' || r.verdict === 'wildcard' || BY_ORDER.has(path)),
+          )
           .map(builtinFqn),
       );
       const minted = file.symbols.filter((s) => s.origin === 'builtin').map((s) => s.fqn);
