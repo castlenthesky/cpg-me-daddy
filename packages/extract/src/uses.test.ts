@@ -676,6 +676,42 @@ describe('Python: a name written as a type is a `type` site', () => {
     expect(typeSites(file)).toEqual([`${marked(lines)[0] ?? '?'} file:m.py:TYPE_DECL:H TYPE_DECL`]);
   });
 
+  // PEP 695: the parameters of a def or an alias are bound in a scope of their own around it, before the
+  // file's names. Checked under CPython 3.12: `__annotations__`, and the alias's `__value__`.
+  it('a name that a def`s or an alias`s own type parameters bind is no type of the file', async () => {
+    const lines = [
+      'class T: ...',
+      'def own[T](x: T, *more: list[T]) -> dict[T, «Box]: ...',
+      'def held[T: int, *U](x: T, *y: *U) -> «Box: ...',
+      'def spec[**P](*a: P.args, **k: P.kwargs) -> «T: ...',
+      'def dotted[T](x: lib.«T, y: T) -> T: ...',
+      '@dec',
+      'def told[T](x: T) -> «Box: ...',
+      'type L[T] = list[T | «Box]',
+      'type M = dict[str, «T]',
+      'async def later[T](x: T) -> «Box: ...',
+      // The def's own parameters alone: the class's U is a site as before, `boundLocally` (decision 350d).
+      'class Two[U]:',
+      '    def m[T](self, x: T, y: «U) -> «Box: ...',
+      'class Tree: ...',
+      'def near[T](x: «Tree) -> T: ...',
+      'def plain(x: «T) -> «Box: ...',
+    ];
+    const file = await extract('m.py', lines);
+    expect(file.refSites.filter((s) => s.kind === 'type').map(rowOf)).toEqual(marked(lines));
+  });
+
+  // CPython evaluates both before the scope of the parameters: `f.__defaults__[0]` is the file's T.
+  it('a default and a decorator of a def with type parameters read the file`s names', async () => {
+    const { got, want } = await read('m.py', [
+      'class T: ...',
+      'def dec(x): return lambda f: f',
+      '@dec(«T)',
+      'def f[T](x=«T, *, y: T = «T) -> T: ...',
+    ]);
+    expect(got.filter((name) => name.endsWith(' T'))).toEqual(want);
+  });
+
   it('a builtin a star import may hide is a site, carrying its carrier', async () => {
     const file = await extract('m.py', ['from lib import *', 'def h(a: list, b: int): ...']);
     expect(typeSites(file)).toEqual(

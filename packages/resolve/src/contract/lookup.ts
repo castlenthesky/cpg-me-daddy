@@ -94,6 +94,18 @@ export interface DefinitionLookup {
    */
   fallbackNamed?(filePath: WorkspacePath, name: string): string | undefined;
   /**
+   * The SYMBOLs of the file's IMPORT FALLBACKS (loop 15 decision 736, an additive member): that of each def
+   * and class, at any depth, whose `import_fallback` is `true`, unless a def or class without the mark and
+   * with the same SYMBOL stands after it; each once, in node order. Given `reader`, a place in that file,
+   * without the SYMBOLs of those whose statement holds the place: what runs there runs because the import
+   * failed. `[]` when the set does not hold the file.
+   * A name that the arms of an `if`/`else` bind differently is not marked, so it is not here, certain or not.
+   */
+  importFallbacks?(
+    filePath: WorkspacePath,
+    reader?: { readonly row: number; readonly column: number },
+  ): readonly string[];
+  /**
    * The member declarations named `name` that the type whose SYMBOL is `typeFqn` declares itself
    * (BMO-229 R1a, controller decisions 378 and 379, an additive member): every entry of every
    * file's `typeMembers` channel (C-EXTRACT) whose `typeFqn` is `typeFqn` and whose `name` is

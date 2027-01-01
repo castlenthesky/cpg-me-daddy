@@ -197,6 +197,16 @@ describe('modulesBesideScripts: what a script in a package reads of its own fold
       ['d/main.py kit d/kit/__init__.py', 'd/kit/part.py store d/store.py'],
     ],
     [
+      '`__main__` is the script itself, not the file of that name beside it (loop 15 decision 736)',
+      {
+        'd/__init__.py': [],
+        'd/main.py!': ['from __main__ import task', 'from store import Store'],
+        'd/__main__.py': [],
+        'd/store.py': [],
+      },
+      ['d/main.py store d/store.py'],
+    ],
+    [
       'the script’s folder is no package, that of the module it reads is',
       {
         'd/main.py!': ['from kit.part import Part'],

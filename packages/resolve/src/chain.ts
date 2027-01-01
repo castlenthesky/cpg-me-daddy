@@ -3,6 +3,7 @@
 import type { WorkspacePath } from '@cpg/model';
 import type {
   BackendState,
+  DefinitionLookup,
   ModuleQuestion,
   RefSite,
   Resolution,
@@ -13,7 +14,7 @@ import type {
   ResolverStatus,
   ResolverWorkspace,
 } from './contract';
-import { statusRank, unresolved } from './resolution';
+import { statusRank, unresolved, weighFallback } from './resolution';
 
 const STATE_RANK = { ready: 0, warming: 1, starting: 2, stopped: 3, degraded: 4 } as const;
 const worse = (a: BackendState, b: BackendState) => (STATE_RANK[b] > STATE_RANK[a] ? b : a);
@@ -54,7 +55,8 @@ const isNoResolver = (answer: Resolution): boolean =>
  *   reason (decision 122 stays in applyResolutions).
  * - Result: exactly one Resolution per ref, in ref order (INV-1): the kept answer, else
  *   `unresolved` from this chain's id with reason `cancelled` if the loop stopped on cancellation,
- *   else `no-resolver`.
+ *   else `no-resolver`. A kept `resolved` answer that names an import's fallback is `ambiguous`
+ *   (`weighFallback`, loop 15 decision 736): this is the one place every link's answers pass.
  * - Diagnostics, over the batches of the links asked: resolverId this chain's id, the file,
  *   siteCount refs.length, degraded if any was, elapsedMs and timedOutSites summed, and backend the
  *   worst under ready < warming < starting < stopped < degraded (`ready` when no link was asked).
@@ -68,7 +70,7 @@ export class ChainResolver implements Resolver {
   readonly precision: Resolver['precision'];
   readonly capabilities: ResolverCapabilities;
   private readonly links: readonly Resolver[];
-  private opened = false;
+  private definitions: DefinitionLookup | undefined;
 
   constructor(links: readonly Resolver[]) {
     this.links = [...links];
@@ -93,7 +95,7 @@ export class ChainResolver implements Resolver {
 
   async open(workspace: ResolverWorkspace): Promise<void> {
     for (const link of this.links) await link.open(workspace);
-    this.opened = true;
+    this.definitions = workspace.definitions;
   }
 
   async fileChanged(filePath: WorkspacePath, text: string | null): Promise<void> {
@@ -105,7 +107,8 @@ export class ChainResolver implements Resolver {
     refs: readonly RefSite[],
     ctx?: ResolveContext,
   ): Promise<ResolveBatch> {
-    if (!this.opened) throw new Error('workspace-not-open');
+    const { definitions } = this;
+    if (definitions === undefined) throw new Error('workspace-not-open');
     const kept = new Map<string, Resolution>();
     const diagnostics = {
       resolverId: this.id,
@@ -147,7 +150,12 @@ export class ChainResolver implements Resolver {
 
     const reason = cancelled ? 'cancelled' : 'no-resolver';
     return {
-      resolutions: refs.map((ref) => kept.get(ref.id) ?? unresolved(ref, this.id, reason)),
+      resolutions: refs.map((ref) => {
+        const answer = kept.get(ref.id);
+        return answer === undefined
+          ? unresolved(ref, this.id, reason)
+          : weighFallback(ref, answer, definitions);
+      }),
       diagnostics,
     };
   }
@@ -165,7 +173,7 @@ export class ChainResolver implements Resolver {
     questions: readonly ModuleQuestion[],
     ctx?: ResolveContext,
   ): Promise<ReadonlyMap<string, readonly WorkspacePath[]>> {
-    if (!this.opened) throw new Error('workspace-not-open');
+    if (this.definitions === undefined) throw new Error('workspace-not-open');
     const slash = filePath.lastIndexOf('/');
     const dot = filePath.lastIndexOf('.');
     if (dot <= slash) return new Map();
@@ -190,7 +198,7 @@ export class ChainResolver implements Resolver {
   }
 
   async close(): Promise<void> {
-    this.opened = false;
+    this.definitions = undefined;
     for (const link of this.links) await link.close();
   }
 }

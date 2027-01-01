@@ -177,6 +177,8 @@ function answersOf(lookup: Lookup): Record<string, readonly unknown[]> {
     holdsFunction: PATHS.flatMap((path) => FQNS.map((fqn) => lookup.holdsFunction?.(path, fqn))),
     symbolsNamed: byName((path, name) => lookup.symbolsNamed?.(path, name)),
     fallbackNamed: byName((path, name) => lookup.fallbackNamed?.(path, name)),
+    importFallbacks: byPath((path) => lookup.importFallbacks?.(path)),
+    importFallbacksFrom: byPath((path) => lookup.importFallbacks?.(path, { row: 1, column: 0 })),
     typeMembers: TYPES.flatMap((type) => NAMES.map((name) => lookup.typeMembers?.(type, name))),
     declaredReturns: FQNS.map((fqn) => lookup.declaredReturns?.(fqn)),
     typeBases: TYPES.map((type) => lookup.typeBases?.(type)),
