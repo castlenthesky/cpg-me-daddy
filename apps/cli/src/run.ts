@@ -905,8 +905,9 @@ function analyzeFailure(caught: unknown): Fail {
 
 /**
  * The graph of `config`'s workspace: one write session that indexes it, then one read session that
- * reads it back (`engine.inspect`), each closed after use. The index's warnings go to stderr; an
- * interrupted index is `interrupted`, and a throw is `failure` of what was thrown.
+ * reads it back, each closed after use. The index's warnings go to stderr; an interrupted index is
+ * `interrupted`, and a throw is `failure` of what was thrown. The graph is the store's own where the engine
+ * can give it (`inspectShared`), since a copy takes as much memory again: the caller must change nothing in it.
  */
 async function indexedGraph(
   engine: CpgEngine,
@@ -935,7 +936,8 @@ async function indexedGraph(
 
   const readSession = await connectStore(engine, target, true);
   try {
-    return await engine.inspect(readSession, config);
+    return await (engine.inspectShared?.(readSession, config) ??
+      engine.inspect(readSession, config));
   } catch (e: unknown) {
     throw failure(e);
   } finally {
@@ -951,8 +953,8 @@ async function indexedGraph(
  *    naming it (exit 1), before any engine is built;
  * 3. verify's in-memory path (157e): one engine built with the resolved switches, one write session
  *    that indexes the workspace, then one read session that reads the graph back
- *    (`engine.inspect`), each closed after use; the index's warnings go to stderr as
- *    `cpg: warning: <w>`, and an interrupted index is `interrupted` (130);
+ *    (`indexedGraph`: the store's own graph, which nothing here changes), each closed after use; the
+ *    index's warnings go to stderr as `cpg: warning: <w>`, and an interrupted index is `interrupted` (130);
  * 4. `analyzeWorkspace(payload, config.analyze, root, ..)` (@cpg/engine): every enabled rule (157e), with what
  *    the files the graph holds no code of say of the exported functions (loop 14 decision 665);
  * 5. stdout: `--format=text` (the default) `analyzeTextLines`; `json` one `cpg.analyze.report`
