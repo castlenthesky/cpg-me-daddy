@@ -182,6 +182,29 @@ describe.each(PATHS)('a function with something around it, bound to a name (%s)'
     const file = await extract('export default ((a) => g(a));', path);
     expect(names(file, 'METHOD')).toEqual(['default']);
     expect(calls(file)).toEqual(['default > g/1']);
+    expect(file.exports?.entries).toEqual([{ name: 'default', local: 'default' }]);
+  });
+
+  it.each([
+    // A function has a `this` of its own, an arrow that of the method (ECMA-262, FunctionEnvironmentRecord).
+    [
+      'class C { m() { const f = (function () { this.n(); }); f(); } n() {} }',
+      'class C { m() { const f =  function () { this.n(); } ; f(); } n() {} }',
+    ],
+    [
+      'class C { m() { const f = (() => { this.n(); }); f(); } n() {} }',
+      'class C { m() { const f =  () => { this.n(); } ; f(); } n() {} }',
+    ],
+    // A `let` can get another value: a MEMBER, in parentheses or not.
+    ['let f = ((a) => g(a)); f = h;', 'let f =  (a) => g(a) ; f = h;'],
+    ['var f = ((a) => g(a)); f = h;', 'var f =  (a) => g(a) ; f = h;'],
+  ])('and is what it is without: %s', async (written, plain) => {
+    expect(told(await extract(written, path))).toEqual(told(await extract(plain, path)));
+  });
+
+  it('a `let` is no METHOD', async () => {
+    const file = await extract('let f = ((a) => g(a)); f = h;', path);
+    expect([names(file, 'METHOD'), names(file, 'MEMBER')]).toEqual([[], ['f']]);
   });
 
   it('a function in its code is one too (hono`s defineHandler)', async () => {
@@ -217,6 +240,35 @@ describe.each(TYPED)('a function under a cast that `export default` gives (%s)',
     expect(names(file, 'METHOD')).toEqual(['default']);
     expect(calls(file)).toEqual(['default > g/1']);
   });
+});
+
+// What f() answers is what the type of f says: under `as T` what T says, and under `!` and `satisfies` its own (tsc's
+// checker, 5.9.3). `any` says nothing, as for a callee (typescript-views.ts, CALLEES).
+describe.each(TYPED)(
+  'the declared return type of a function with something around it (%s)',
+  (path) => {
+    it.each([
+      ['((): B => g())', 'B'],
+      ['((): B => g())!', 'B'],
+      ['((): B => g()) satisfies T', 'B'],
+      ['((): B => g()) as any', 'B'],
+      ['((): B => g()) as T', undefined],
+      ['((): B => g()) as unknown as () => C', undefined],
+      ['(((): B => g()) as T)!', undefined],
+      ['((): string => g()) as T', undefined],
+    ])('%s', async (value, type) => {
+      const file = await extract(`const f = ${value};`, path);
+      expect(names(file, 'METHOD')).toEqual(['f']);
+      expect(file.returnTypes).toEqual([
+        { fqn: `\`${path}\`/f().`, ...(type === undefined ? {} : { returnType: type }) },
+      ]);
+    });
+  },
+);
+
+it('the declared return type is not read under the old assertion', async () => {
+  const file = await extract('const f = <T>((): B => g());', 'a.ts');
+  expect(file.returnTypes).toEqual([{ fqn: '`a.ts`/f().' }]);
 });
 
 it('a function under the old assertion is one in a .ts file', async () => {

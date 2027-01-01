@@ -81,6 +81,7 @@ const KINDS: ReadonlyMap<ts.SyntaxKind, string> = new Map([
   [ts.SyntaxKind.VoidExpression, 'unary_expression'],
   [ts.SyntaxKind.DeleteExpression, 'unary_expression'],
   [ts.SyntaxKind.AwaitExpression, 'await_expression'],
+  [ts.SyntaxKind.YieldExpression, 'yield_expression'],
   [ts.SyntaxKind.PostfixUnaryExpression, 'update_expression'],
   [ts.SyntaxKind.ConditionalExpression, 'ternary_expression'],
 ]);
@@ -147,6 +148,7 @@ const MISREAD = [
   '===',
   '!==',
   '<',
+  '>',
   '<=',
   '>=',
   'in',
@@ -208,6 +210,8 @@ const MORE_MISREAD = [
   'a && b! in c',
   'a ?? b!.c ?? d',
   'a * b! ** c ** d',
+  'a == b! > c',
+  'a << b! > c',
   'a && typeof b!.c === "x"',
   // where an expression can stand
   'x = a && b!',
@@ -240,12 +244,35 @@ const MORE_MISREAD = [
   '!await f() as T',
   'a && await f() as T || b',
   'a + await f() as T',
-  'a && b! + await f!() as T < c',
+  'a && b! + await f!() as T === c',
   'a - await c as T * d',
   'a + b * await c as T',
   'typeof await b!.c as T === c',
   'a ?? await b as T ?? c',
   'f(await a as T, b || c! as U)',
+  'a || [b] as const',
+  'await f() as const',
+  // `**` is the one operator that the grammar binds looser than a cast
+  'a ** b as T',
+  'a * b ** c satisfies T',
+  'a ** b as T ** c',
+  'a ** b ** c as T && d',
+  'a ** b! as T',
+  // `yield` takes all that follows
+  'yield a && b!.c()',
+  'yield* a || b!',
+  'yield a || b as T',
+  // the grammar has the operator before a generic call in its callee
+  'await g<T>(x)!',
+  '!g<T>(x)!.c()',
+  'a && await g<T>(x)![0]',
+  '-g<T>(x)!.c<U>()!',
+  // in what an expression read again holds
+  'a && b!.map((x) => x || c!.d(x))',
+  'new B!.C(a && b!.c())',
+  'a || b![c && d!]',
+  'a && b!`${c || d!}`',
+  'a && ((x = c || d!) => x)!(e)',
 ];
 
 /** Forms it reads as tsc does. */
@@ -273,6 +300,9 @@ const AS_IT_IS = [
   'a + b as T',
   'a < b as T',
   '!a as T',
+  'a ** (b as T)',
+  'yield a!',
+  'yield a as T',
   'yield_(a!)',
   '`!${a}!`',
   '"b!.c"',
@@ -281,7 +311,7 @@ const AS_IT_IS = [
 ];
 
 const inAsync = (code: string): string =>
-  `async function f() {\n  return ${code.startsWith('{') ? `(${code})` : code};\n}\n`;
+  `async function* f() {\n  return ${code.startsWith('{') ? `(${code})` : code};\n}\n`;
 
 describe.each(PATHS)('the tree of an expression is the compiler`s (%s)', (path) => {
   it.each([...MISREAD, ...MORE_MISREAD])('%s', async (code) => {
@@ -327,11 +357,19 @@ function randomOf(seed: number): () => number {
   };
 }
 
+/** Whether tsc has a syntax error for `source` (a program would say it too, and takes 3 seconds more here). */
+function isRefused(source: string, path: string): boolean {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest);
+  const errors: unknown = Reflect.get(file, 'parseDiagnostics');
+  if (!Array.isArray(errors)) throw new Error('no parseDiagnostics');
+  return errors.length > 0;
+}
+
 /** Expressions of every operator above, in and out of brackets. */
 function expressionsOf(random: () => number): () => string {
   const pick = (from: readonly string[]): string => from[Math.floor(random() * from.length)] ?? '';
   const upTo = (n: number): readonly number[] => [...Array(Math.floor(random() * n)).keys()];
-  const OPERATORS = ['&&', '||', '|', '^', '&', '===', '<=', 'in', 'instanceof', '<<', '+', '*'];
+  const OPERATORS = '&& || | ^ & === > <= in instanceof << + * **'.split(' ');
   const atom = (depth: number): string =>
     random() < 0.2 && depth < 3
       ? `(${expression(depth + 1)})`
@@ -355,8 +393,7 @@ function expressionsOf(random: () => number): () => string {
       .join('')
       .replace(/^ (?:[|&]|<<) /, ' + ') +
     cast();
-  // `new B?.c` is no TypeScript.
-  return () => expression(0).replaceAll(/(?<=new B(?!!?\()[^ (]*)\?\./g, '.');
+  return () => expression(0);
 }
 
 describe.each(PATHS)('any expression (%s)', (path) => {
@@ -368,7 +405,8 @@ describe.each(PATHS)('any expression (%s)', (path) => {
       const source = inAsync(next());
       await onTree(source, path, (root) => {
         const read = rebindOperators(root);
-        if (root.hasError === true) return;
+        // `-a ** b` and `new B?.c` are no TypeScript.
+        if (root.hasError === true || isRefused(source, path)) return;
         if (read !== root) changed += 1;
         const [got, want] = [byGrammar(read, source), byCompiler(source, path)];
         if (got.join('\n') !== want.join('\n')) wrong.push({ source, got, want });
@@ -428,6 +466,78 @@ describe('a node of the new tree', () => {
   });
 });
 
+const FIELDS = [
+  'left',
+  'right',
+  'operator',
+  'argument',
+  'object',
+  'property',
+  'index',
+  'function',
+  'constructor',
+  'arguments',
+  'type_arguments',
+  'optional_chain',
+];
+
+/** All of `node` but its place. */
+const whole = (node: SyntaxNode): unknown => [
+  node.type,
+  node.text,
+  FIELDS.map((name) => [name, field(node, name)?.type, field(node, name)?.text]),
+  node.namedChildren.map(whole),
+];
+
+/** The first node with the text `code` under `root`, the outermost. */
+function nodeOf(root: SyntaxNode, code: string): SyntaxNode | undefined {
+  if (root.text === code && root.type !== 'expression_statement') return root;
+  for (const child of root.namedChildren) {
+    const found = nodeOf(child, code);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+describe.each(PATHS)(
+  'is the node that the grammar makes of its code in parentheses (%s)',
+  (path) => {
+    it.each([
+      'b!.c<T>(d)',
+      'b!?.c',
+      'b!.#c',
+      'b![0]',
+      'b!?.[0]',
+      'b!?.(d)',
+      'b!`t`',
+      'b!++',
+      'b!.c--',
+      'b /* x */ ! /* y */ .c(/* z */ d)',
+      'new B!.C<T>(x)',
+      'new B!.C(/* x */ d)',
+      'new B!',
+      'typeof b!.c',
+      'await b!.c',
+      '++b!.c',
+      'b as T',
+      'b satisfies T<U>',
+      '[b] as const',
+      'b! as /* x */ T',
+    ])('%s', async (code) => {
+      const [read, plain] = await Promise.all(
+        [`a || ${code};`, `a || (${code});`].map((source) =>
+          onTree(source, path, (root) => {
+            const node = nodeOf(rebindOperators(root), code);
+            return node === undefined ? undefined : whole(node);
+          }),
+        ),
+      );
+      expect(read).toBeDefined();
+      expect(read).toEqual(plain);
+    });
+  },
+);
+
 // ── What an extract tells ──
 
 /** Each CALL as `<kind> <receiver>.<callee> <range>`, in order of place. */
@@ -453,10 +563,18 @@ describe.each(PATHS)('a call after an operator (%s)', (path) => {
     ['new a.B!.C(x).d();', 'call new a.B!.C(x).d 1:0-1:17', 'new a.B!.C 1:0-1:13'],
     ['a || f!`x`;', 'call f 1:5-1:10'],
     ['a && b![0]!();'],
+    ['a && b!.map((x) => x || c!.d(x));', 'call b!.map 1:5-1:32', 'call c!.d 1:24-1:31'],
+    ['new B!.C(a && b!.c());', 'call b!.c 1:14-1:20', 'new B!.C 1:0-1:21'],
   ])('%s', async (source, ...want) => {
     const file = await extract(source, path);
     expect(calls(file)).toEqual(want);
     expect(file.syntaxError).toBeUndefined();
+  });
+
+  it('the same in a file that is damaged elsewhere', async () => {
+    const file = await extract('a && b!.c();\nlet x = ;\n', path);
+    expect(calls(file)).toEqual(['call b!.c 1:5-1:11']);
+    expect(file.syntaxError).toBeDefined();
   });
 
   it.each([
@@ -467,6 +585,22 @@ describe.each(PATHS)('a call after an operator (%s)', (path) => {
   ])('an awaited call is one under a cast: %s', async (code, want) => {
     expect(calls(await extract(`async function h() { return ${code}; }`, path))).toEqual([want]);
   });
+});
+
+it('a call after an operator in JSX', async () => {
+  const file = await extract('const q = <p x={a && b!.c()}>{d || e!.f()}</p>;', 'a.tsx');
+  expect(calls(file)).toEqual(['call b!.c 1:21-1:27', 'call e!.f 1:35-1:41']);
+});
+
+it('a comment before the operand is none of the digest (body-hash.ts)', async () => {
+  const [read, plain] = await Promise.all(
+    ['/* x */', '       '].map(async (gap) => {
+      const file = await extract(`function f() { return a && ${gap} b!; }`, 'a.ts');
+      return file.nodes.find((n) => n.label === 'METHOD')?.properties['body_hash'];
+    }),
+  );
+  expect(read).toBeDefined();
+  expect(read).toBe(plain);
 });
 
 /** What differs for the text alone: digests, and a receiver as written. */
