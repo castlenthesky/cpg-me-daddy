@@ -91,6 +91,15 @@ const e = (
   properties: Properties = {},
 ): EdgeRow => ({ type, fromLabel, fromKey, toLabel, toKey, properties });
 type ReplaceOp = Extract<WriteOp, { kind: 'replace-file' }>;
+/** An IMPORT of a.py with any list of names. */
+const listRow = (rev: string, imported: readonly unknown[]): NodeRow => {
+  const properties = { file: 'a.py', revision_id: rev, range: RANGE };
+  return {
+    label: 'IMPORT',
+    key: 'file:a.py:IMPORT:$root:0',
+    properties: Object.assign(properties, { imported_names: imported }),
+  };
+};
 const replace = (
   file: string,
   seq: number,
@@ -551,6 +560,27 @@ describe('MemoryStore replace-file', () => {
     names.push('sep');
     const written = (await store.readFile(wp('a.py'))).nodes.find((n) => n.label === 'IMPORT');
     expect(written?.properties['imported_names']).toEqual(['path']);
+  });
+
+  it('a list is copied whatever it holds, and one that cannot be copied refuses the write', async () => {
+    const store = await opened();
+    await store.write(TREE);
+    const inner = ['x'];
+    const given = ['a', 1, true, null, inner];
+    const op = replace('a.py', 1, REV_A, [...aRows(REV_A), listRow(REV_A, given)], A_EDGES);
+    expect((await store.write(op)).applied).toBe(true);
+    inner.push('y');
+    given.push('late');
+    const held = async () =>
+      (await store.readFile(wp('a.py'))).nodes.find((n) => n.label === 'IMPORT')?.properties[
+        'imported_names'
+      ];
+    expect(await held()).toEqual(['a', 1, true, null, ['x']]);
+    const refused = [...aRows(REV_A2), listRow(REV_A2, ['a', () => 1])];
+    await expect(store.write(replace('a.py', 2, REV_A2, refused, A_EDGES))).rejects.toMatchObject({
+      name: 'DataCloneError',
+    });
+    expect(await held()).toEqual(['a', 1, true, null, ['x']]);
   });
 
   it('deletes unknown-label nodes of the file, and no other label that carries a file', async () => {

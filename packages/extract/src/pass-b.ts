@@ -110,6 +110,8 @@ export interface PassBInput {
    * walkFile is the only caller and never asks an ERROR root.
    */
   readonly importFallbacks: readonly ImportFallback[];
+  /** The name of each METHOD of the file, at any depth. */
+  readonly functionNames: ReadonlySet<string>;
   /** The start of each name a compound statement split into `children` writes (loop 13 decision 596). */
   readonly unread?: ReadonlySet<number>;
   /**
@@ -336,17 +338,26 @@ function dropClassBody(frames: readonly ScopeFrame[]): readonly ScopeFrame[] {
   return frames.filter((frame) => frame.classBody !== true);
 }
 
-/** `site` is the site's ref scope: an import another scope made is a closure local there. */
-function isBoundLocally(frames: readonly ScopeFrame[], name: string, site: string): boolean {
+/**
+ * The frame that binds `name` as a local one, if any. `site` is the site's ref scope: an import another scope
+ * made is a closure local there.
+ */
+function localFrame(
+  frames: readonly ScopeFrame[],
+  name: string,
+  site: string,
+): ScopeFrame | undefined {
   for (let i = frames.length - 1; i >= 0; i -= 1) {
     const frame = frames[i];
     if (frame === undefined) continue;
-    if (frame.declaredGlobal?.has(name) === true) return false;
-    if (frame.bound.has(name)) return true;
-    if (frame.imported.has(name)) return frame.owner !== undefined && frame.owner !== site;
-    if (frame.allNames?.has(name) === true) return false;
+    if (frame.declaredGlobal?.has(name) === true) return undefined;
+    if (frame.bound.has(name)) return frame;
+    if (frame.imported.has(name)) {
+      return frame.owner !== undefined && frame.owner !== site ? frame : undefined;
+    }
+    if (frame.allNames?.has(name) === true) return undefined;
   }
-  return false;
+  return undefined;
 }
 
 /** Whether an import binds `name` where the site stands: it calls that import, never a def of the module. */
@@ -859,21 +870,38 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       firstPart !== undefined &&
       info.nameNode !== undefined &&
       dottedBound(info.nameNode, firstPart);
-    const boundLocally =
-      dottedLocally ||
-      (home === undefined &&
-        candidate !== undefined &&
-        (adapter.boundLocallyByFirstPart !== true ||
-          (candidate !== 'this' && candidate !== 'super')) &&
-        isBoundLocally(region.frames, candidate, siteScope(region)));
-    return { boundLocally, computedReceiver, nameParts, thisClass };
+    const mayBind =
+      home === undefined &&
+      candidate !== undefined &&
+      (adapter.boundLocallyByFirstPart !== true || (candidate !== 'this' && candidate !== 'super'));
+    const frame = mayBind ? localFrame(region.frames, candidate, siteScope(region)) : undefined;
+    const boundLocally = dottedLocally || frame !== undefined;
+    return {
+      boundLocally,
+      isOfClassBody: frame?.classBody === true,
+      computedReceiver,
+      nameParts,
+      thisClass,
+    };
   }
 
-  /** The ref site of a name or a member access read as a value (loop 13 decision 596). */
+  /**
+   * The ref site of a name or a member access read as a value (loop 13 decision 596). None for the bare name of
+   * a local variable or a parameter when no function of the file has that name: it names no function. One that
+   * may is kept, and counted when it is untold. So is one that a class body binds: it may be the module's too,
+   * which only python-order.ts tells (`usesOf` in extractor.ts drops the rest).
+   */
   function emitUse(node: SyntaxNode, info: CallInfo, region: Region): void {
     const { nameNode } = info;
     if (nameNode === undefined) return;
-    const { boundLocally, computedReceiver, nameParts, thisClass } = readSite(node, info, region);
+    const { boundLocally, isOfClassBody, computedReceiver, nameParts, thisClass } = readSite(
+      node,
+      info,
+      region,
+    );
+    const [name = ''] = nameParts;
+    const isLocal = boundLocally && !isOfClassBody && nameParts.length === 1;
+    if (isLocal && !input.functionNames.has(name)) return;
     const { builtin } = info;
     const carrier =
       boundLocally || builtin === undefined || targets.has(info.calleeName)
@@ -1121,10 +1149,8 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
 
   /** Emits the use `node` is, and notes the names in it that are read by nothing. */
   function readUse(node: SyntaxNode, region: Region): void {
-    const use = adapter.readValue?.(node);
-    if (use?.nameNode !== undefined && !unread.has(use.nameNode.startIndex)) {
-      emitUse(node, use, region);
-    }
+    const use = adapter.readValue?.(node, unread);
+    if (use !== undefined) emitUse(node, use, region);
     const typed = adapter.typeNames?.(node);
     if (typed !== undefined && typed.length > 0) emitTypes(typed, region, typeHolderOf(region));
     for (const token of adapter.unreadNames?.(node) ?? []) unread.add(token.startIndex);

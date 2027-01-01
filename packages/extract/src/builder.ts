@@ -2,7 +2,7 @@
 // before they leave extract. Ported from archive f18ee71:packages/engine/src/extract/delta.ts
 // (DeltaBuilder): the output is now ExtractedFile's four arrays, not a GraphDelta of rows.
 
-import { makeNodeId, type WorkspacePath } from '@cpg/model';
+import { isRecord, makeNodeId, type WorkspacePath } from '@cpg/model';
 import type {
   EdgeElement,
   EndpointRef,
@@ -46,11 +46,10 @@ function symbolsEqual(a: SymbolElement, b: SymbolElement): boolean {
 
 function containsNul(value: unknown): boolean {
   if (typeof value === 'string') return value.includes(NUL);
-  if (value === null || typeof value !== 'object') return false;
   if (Array.isArray(value)) return value.some(containsNul);
-  for (const [key, entry] of Object.entries(value)) {
-    if (key.includes(NUL) || containsNul(entry)) return true;
-  }
+  if (!isRecord(value)) return false;
+  // Without a list of the entries: a file has one such object for each node, edge, site and position.
+  for (const key in value) if (key.includes(NUL) || containsNul(value[key])) return true;
   return false;
 }
 
@@ -155,14 +154,14 @@ export class ElementBuilder {
   }
 
   /**
-   * Gives the node added under `id` the property `key`, after its others (or in its place when it has
-   * one already). `false`, and nothing changes, when no node has that id.
+   * Gives the node added under `id` each of `more`, in its order, after its others (or in the place of one it
+   * has already). `false`, and nothing changes, when no node has that id.
    */
-  setNodeProperty(id: string, key: string, value: PropertyValue): boolean {
+  setNodeProperties(id: string, more: Readonly<Record<string, PropertyValue>>): boolean {
     const index = this.nodeIndex.get(id);
     const node = index === undefined ? undefined : this.nodes[index];
     if (index === undefined || node === undefined) return false;
-    this.nodes[index] = { ...node, properties: { ...node.properties, [key]: value } };
+    this.nodes[index] = { ...node, properties: { ...node.properties, ...more } };
     return true;
   }
 

@@ -213,6 +213,42 @@ describe('what a name can reach', () => {
       'len',
       '[1:18 m.g unless 5:22, 5:22 n.*, builtin]',
     ],
+    // A name that the class body binds too is a local one for Pass B, and is kept for what it can reach.
+    [
+      'read as a value above the class body`s own binding, the module`s',
+      'from m import T\nclass K:\n    a = [T]\n    T = 1',
+      2,
+      'T',
+      '[0:14 m.T]',
+    ],
+    [
+      'read as a value where the class body may not have bound it, both',
+      'from m import T\nclass K:\n    if c:\n        T = 1\n    a = [T]',
+      4,
+      'T',
+      '[0:14 m.T, 3:8 K#T.]',
+    ],
+    [
+      'as a default of the class body`s def',
+      'from m import T\nclass K:\n    def f(self, x=T): pass\n    T = 1',
+      2,
+      'T',
+      '[0:14 m.T]',
+    ],
+    [
+      'as what a comprehension in the class body goes over',
+      'from m import T\nclass K:\n    a = [x for x in T]\n    T = 1',
+      2,
+      'T',
+      '[0:14 m.T]',
+    ],
+    [
+      'as what a comprehension goes over whose own variable has the name',
+      'from m import T\nfrom n import T\na = [T for T in T]',
+      2,
+      'T',
+      '[1:14 n.T]',
+    ],
     ...['setter', 'getter', 'deleter'].map((part): Row => [
       `\`@y.${part}\`: what stands above the def it decorates`,
       `class P:\n    y = property(f)\n    @y.${part}\n    def y(self): pass`,
@@ -259,6 +295,21 @@ describe('what a name can reach', () => {
   ])('absent: %s', async (_title, source, row, name) => {
     expect(told(await extract(source), row, name)).toBe('absent');
   });
+
+  it.each([
+    ['a class body`s own, bound above', 'from m import T\nclass K:\n    T = 1\n    a = [T]', 3],
+    ['a function`s own', 'from m import T\nfrom n import T\ndef f(T):\n    return [T]', 3],
+    [
+      'a function`s own, in a class',
+      'class T: pass\nclass K:\n    def f(self, T): return [T]\n    T = 1',
+      2,
+    ],
+  ])(
+    'no site for a local name read as a value of which order says nothing: %s',
+    async (_title, source, row) => {
+      expect(told(await extract(source), row, 'T')).toBe('');
+    },
+  );
 
   it('a class`s base says what its base site says', async () => {
     const { pythonClasses, ...file } = await extract(

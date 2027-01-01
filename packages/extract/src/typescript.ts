@@ -2258,22 +2258,25 @@ function readCallee(
 }
 
 /** REAL: `LanguageAdapter.readValue`: `node` read as the callee of `node()` (loop 13 decision 596). */
-export function readValue(node: SyntaxNode): CallInfo | undefined {
-  if (standsForClass(node)) return undefined;
-  if (node.type === 'shorthand_property_identifier' && node.text !== '') {
-    return {
-      emits: 'CALL',
-      kind: 'call',
-      calleeName: node.text,
-      nameParts: [node.text],
-      nameNode: node,
-      args: [],
-    };
-  }
+export function readValue(node: SyntaxNode, unread?: ReadonlySet<number>): CallInfo | undefined {
+  const { type } = node;
   // `import r = o.f` is `var r = o.f` to JavaScript, and its `o.f` a nested_identifier here.
-  return ['identifier', 'member_expression', 'nested_identifier'].includes(node.type)
-    ? readCallee(node, 'call', [])
-    : undefined;
+  const isMember = type === 'member_expression' || type === 'nested_identifier';
+  const isShorthand = type === 'shorthand_property_identifier';
+  if (!isMember && !isShorthand && type !== 'identifier') return undefined;
+  const token = isMember ? node.childForFieldName('property') : node;
+  if (token === null || unread?.has(token.startIndex) === true) return undefined;
+  if (standsForClass(node)) return undefined;
+  if (!isShorthand) return readCallee(node, 'call', []);
+  if (node.text === '') return undefined;
+  return {
+    emits: 'CALL',
+    kind: 'call',
+    calleeName: node.text,
+    nameParts: [node.text],
+    nameNode: node,
+    args: [],
+  };
 }
 
 /** True when the callee's path, before unwrapping `!`, holds an ERROR or a zero-width named child. */
@@ -3318,8 +3321,8 @@ interface NestedWalk {
    * own, not the returner's.
    */
   readonly inFunction: boolean;
-  /** What the node's value is called (`givenName`), through parentheses, `as` and `satisfies`; or `''`. */
-  readonly given: string;
+  /** The node whose `givenName` the node's value is called by, through parentheses, `as` and `satisfies`. */
+  readonly given: SyntaxNode;
 }
 
 /**
@@ -3413,7 +3416,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
     if (child.type === 'class') {
       const type = isDamaged(childStatement)
         ? undefined
-        : classifyTypeDeclaration(child, 'class', false, given || '$class');
+        : classifyTypeDeclaration(child, 'class', false, givenName(given) || '$class');
       const assigned = value?.kind === 'assign' ? { assigned: value } : {};
       if (type !== undefined)
         found.push({ node: child, ...(rebound ? { thisRebound: true } : {}), type, ...assigned });
@@ -3436,7 +3439,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
       statement: childStatement,
       slot: childSlot,
       inFunction: inFunction || entersFunction,
-      given: VALUE_WRAPPER_TYPES.has(child.type) ? given : givenName(child),
+      given: VALUE_WRAPPER_TYPES.has(child.type) ? given : child,
     };
     for (const grandchild of child.namedChildren) {
       step(grandchild, child, valueSlot(grandchild, child, value), below);
@@ -3450,7 +3453,7 @@ export function nestedDeclarations(node: SyntaxNode): readonly NestedDeclaration
     statement: node,
     slot: undefined,
     inFunction: false,
-    given: givenName(node),
+    given: node,
   };
   if (FUNCTION_EXPRESSION_TYPES.has(node.type) || node.type === 'class') {
     step(node, node, { kind: 'return' }, { ...top, anchor: NO_ANCHOR });

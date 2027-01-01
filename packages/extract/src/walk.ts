@@ -534,6 +534,8 @@ export function walkFile(
     return walkContainer(info.body?.namedChildren ?? [], inside);
   }
 
+  const functionNames = new Set<string>();
+
   /**
    * `anchor` (A1, decision 415): an inline member's segments between `ctx.scope` and its name.
    */
@@ -550,6 +552,7 @@ export function walkFile(
       ...ctx.descriptors,
       { kind: 'method', name: segment },
     ];
+    functionNames.add(info.name);
     const repeat = idCounts.get(makeNodeId({ form: 'scoped', path, kind: 'METHOD', scope })) ?? 0;
     const id = mintId('METHOD', scope);
 
@@ -1047,6 +1050,7 @@ export function walkFile(
       adapter,
       moduleId,
       children: visited,
+      functionNames,
       unread,
       importFallbacks,
       exportedNames,

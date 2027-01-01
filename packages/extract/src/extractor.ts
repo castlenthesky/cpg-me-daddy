@@ -3,7 +3,7 @@
 // is synchronous and does no I/O (I2).
 
 import { errorMessage, isWorkspacePath } from '@cpg/model';
-import { ElementBuilder } from './builder';
+import { type BuiltElements, ElementBuilder } from './builder';
 import type {
   ExtractErrorCode,
   ExtractedFile,
@@ -13,7 +13,6 @@ import type {
   GrammarId,
   LanguageAdapter,
   NodeElement,
-  RefSite,
 } from './contract';
 import { interfaceHash } from './digest';
 import {
@@ -43,15 +42,15 @@ import { EXTRACT_CONTRACT_VERSION } from './version';
 import { walkFile } from './walk';
 
 /**
- * `sites` less each use that is the bare name of a local variable or a parameter, when no function of
- * the file has that name: it names no function. One that may is kept, and counted when it is untold; so
- * is one whose bindings are known (`reaches`): a name of a class body.
+ * `built` of a Python file less each use that is the bare name of a class body, when no function of the file has
+ * that name: it names no function. One that may is kept, and counted when it is untold; so is one whose bindings
+ * are known (`reaches`). Pass B makes no site for the name of a function's own variable.
  */
-function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): readonly RefSite[] {
+function usesOf(built: BuiltElements): BuiltElements {
   const functions = new Set(
-    nodes.flatMap((node) => (node.label === 'METHOD' ? [node.properties['name']] : [])),
+    built.nodes.flatMap((node) => (node.label === 'METHOD' ? [node.properties['name']] : [])),
   );
-  return sites.filter(
+  const refSites = built.refSites.filter(
     (site) =>
       site.kind !== 'reference' ||
       site.nameParts.length !== 1 ||
@@ -59,6 +58,7 @@ function usesOf(sites: readonly RefSite[], nodes: readonly NodeElement[]): reado
       site.reaches !== undefined ||
       functions.has(site.nameParts[0] ?? ''),
   );
+  return { ...built, refSites };
 }
 
 /** `node` with what `unread` says of it: METHOD.name_unread, MODULE.private_names. */
@@ -171,8 +171,8 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     );
     const unordered = builder.build();
     const walked =
-      request.grammarId === 'python' && tree.type !== 'ERROR'
-        ? pythonOrderOf(tree, unordered)
+      request.grammarId === 'python'
+        ? usesOf(tree.type === 'ERROR' ? unordered : pythonOrderOf(tree, unordered))
         : unordered;
     const typedSites =
       isTs && tree.type !== 'ERROR'
@@ -252,7 +252,7 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? ofClasses
         : ofClasses.map((site, i) => readFrom(site, made.thisAt.get(i)));
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
-    const placed =
+    const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, thisSites)
         : request.grammarId === 'python'
@@ -263,7 +263,6 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
               receivers?.refSites ?? typedSites,
             )
           : typedSites;
-    const refSites = usesOf(placed, built.nodes);
     const declaredMembers =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeMembersOf(tree, built.nodes, built.edges, isJs, assigned?.functionAt, aliases)
