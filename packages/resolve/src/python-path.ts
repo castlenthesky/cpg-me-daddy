@@ -8,9 +8,11 @@ import type {
   DefinitionLookup,
   ImportBindingRef,
   LookupImportBinding,
+  LookupPythonReach,
   ModuleQuestion,
   RefSite,
   Resolution,
+  ResolutionTarget,
   ResolveBatch,
   ResolveContext,
   Resolver,
@@ -178,6 +180,13 @@ export interface PythonPathOptions {
 /** The import of the site `r`, as a reader of the name it binds needs it. */
 const bindingOf = (r: RefSite): LookupImportBinding | undefined =>
   r.importBinding && { ...r.importBinding, ...(r.aliased === true ? { aliased: true } : {}) };
+
+/** The `import` site at `site`'s place that binds what `binding` says. */
+const importSite = (site: Omit<RefSite, 'nameParts'>, binding: LookupImportBinding): RefSite => {
+  const { aliased, ...importBinding } = binding;
+  const nameParts = [importBinding.imported ?? importBinding.local];
+  return { ...site, nameParts, importBinding, ...(aliased === true ? { aliased } : {}) };
+};
 
 /**
  * Resolves Python import, call and base sites through the DefinitionLookup alone: no type checker,
@@ -442,11 +451,11 @@ export class PythonPathResolver implements Resolver {
 
     const baseMemo = new Map<string, Resolution>();
     const host: PythonSelfHost = {
-      baseAnswer: (g, parts) => {
-        const key = JSON.stringify([g, parts]);
+      baseAnswer: (g, parts, reaches) => {
+        const key = JSON.stringify([g, parts, reaches]);
         let answer = baseMemo.get(key);
         if (answer === undefined) {
-          answer = this.answerBase(g, parts, definitions);
+          answer = this.answerBase(g, parts, definitions, undefined, reaches);
           baseMemo.set(key, answer);
         }
         return answer;
@@ -551,13 +560,15 @@ export class PythonPathResolver implements Resolver {
 
   /**
    * The answer to a `base` site of scope `$root` named `parts` in `filePath`, in the batch PythonSelfHost
-   * describes (without the self rule); with `local`, `parts` is written in a function that binds it.
+   * describes (without the self rule); with `local`, `parts` is written in a function that binds it; with
+   * `reaches`, where its first name can reach those alone.
    */
   private answerBase(
     filePath: WorkspacePath,
     parts: readonly string[],
     definitions: DefinitionLookup,
     local?: LookupImportBinding,
+    reaches?: readonly LookupPythonReach[],
   ): Resolution {
     // Only a name of three parts or more reads an import of another name (the dotted rule's reach set).
     const bindings = definitions
@@ -580,27 +591,16 @@ export class PythonPathResolver implements Resolver {
     const builtin = bindings.some((b) => b.imported === '*')
       ? ('wildcard' as const)
       : ('certain' as const);
-    const imports = bindings.map(({ aliased, ...importBinding }, i): RefSite => ({
-      ...site(`i${i}`, 'import'),
-      nameParts: [importBinding.imported ?? importBinding.local],
-      importBinding,
-      ...(aliased === true ? { aliased } : {}),
-    }));
+    const imports = bindings.map((b, i) => importSite(site(`i${i}`, 'import'), b));
     if (local !== undefined) {
-      const { aliased, ...importBinding } = local;
-      imports.push({
-        ...site('local', 'import'),
-        scope: '$local',
-        nameParts: [importBinding.imported ?? importBinding.local],
-        importBinding,
-        ...(aliased === true ? { aliased } : {}),
-      });
+      imports.push(importSite({ ...site('local', 'import'), scope: '$local' }, local));
     }
     const base: RefSite = {
       ...site('base', 'base'),
       ...(local !== undefined ? { scope: '$local' } : {}),
       nameParts: parts,
       ...(unbound && local === undefined ? { builtin } : {}),
+      ...(reaches !== undefined ? { reaches } : {}),
     };
     return (
       this.answerBatch(filePath, [...imports, base], definitions)[imports.length] ??
@@ -854,8 +854,14 @@ export class PythonPathResolver implements Resolver {
     const [head, ...rest] = ref.nameParts;
     const last = rest.pop();
     if (head === undefined || last === undefined) return unknown;
+    // The imports it can reach where the code runs, when order decides (RefSite.reaches): nothing else will do.
+    const reached = ref.reaches?.map(({ binding }) => binding);
+    if (reached?.length === 0 || reached?.some((b) => !b || b.imported === '*')) return unknown;
     // (1)
-    if (ref.boundLocally === true || definitions.symbolNamed(filePath, head) !== undefined) {
+    if (
+      reached === undefined &&
+      (ref.boundLocally === true || definitions.symbolNamed(filePath, head) !== undefined)
+    ) {
       return unknown;
     }
     // (2) the import sites binding H in the site's scope when it has any, else in $root.
@@ -867,7 +873,10 @@ export class PythonPathResolver implements Resolver {
         return b !== undefined && b.imported !== '*' && b.local === head;
       });
     let scope: string = ref.scope;
-    let found = binders(scope);
+    let found =
+      reached?.flatMap((b) =>
+        b === undefined ? [] : [importSite({ ...ref, kind: 'import' }, b)],
+      ) ?? binders(scope);
     if (found.length === 0) {
       scope = MODULE_SCOPE;
       found = binders(scope);
@@ -877,7 +886,7 @@ export class PythonPathResolver implements Resolver {
     }
     const first = found[0];
     if (first === undefined) return unknown;
-    for (const r of importsIn(scope)) {
+    for (const r of reached === undefined ? importsIn(scope) : []) {
       const b = r.importBinding;
       if (b?.imported !== '*') continue;
       const wildcardFile = this.findModule(filePath, b.module, b.relativeDepth, definitions);
@@ -911,7 +920,14 @@ export class PythonPathResolver implements Resolver {
       !found.every(wholeModule) &&
       !this.sameTarget(filePath, found, head, definitions)
     ) {
-      return ofValue(found.flatMap((r) => bindingOf(r) ?? []));
+      const value = ofValue(found.flatMap((r) => bindingOf(r) ?? []));
+      if (ref.reaches === undefined || value.target !== undefined) return value;
+      // Several modules, one by one (RefSite.reaches): what the name is through each.
+      const through = (binding: LookupImportBinding): ResolutionTarget | undefined =>
+        this.resolveDotted(filePath, { ...ref, reaches: [{ binding }] }, refs, definitions, typed)
+          .target;
+      const joined = this.resolveReached(filePath, ref, ref.reaches, definitions, through);
+      return joined.target === undefined ? value : joined;
     }
 
     // (3) the module H denotes.
@@ -1036,6 +1052,8 @@ export class PythonPathResolver implements Resolver {
     if (ref.computedReceiver === true) return unresolved(ref, this.id, 'receiver-unknown');
     const name = ref.nameParts[0];
     if (name === undefined) return unresolved(ref, this.id, 'no-definition');
+    if (ref.reaches !== undefined)
+      return this.resolveReached(filePath, ref, ref.reaches, definitions);
     if (ref.boundLocally === true) {
       const fqn = ref.kind === 'call' ? ref.localFunction : undefined;
       if (fqn !== undefined && definitions.hasSymbol(fqn)) {
@@ -1095,6 +1113,76 @@ export class PythonPathResolver implements Resolver {
     return this.wildcardsExclude(filePath, name, refs, definitions)
       ? this.builtinAnswer(ref, name, definitions)
       : unresolved(ref, this.id, 'wildcard');
+  }
+
+  /**
+   * ORDER (RefSite.reaches): the one target of the workspace that the name can reach is `resolved`; one of
+   * several, or beside something outside it (a builtin, a module that is not found), is `ambiguous`; a
+   * builtin alone is `external`; beside a loop variable or the like it is unresolved, a type checker's to
+   * tell. A wildcard counts when its module binds the name, and when that module is not found: it may.
+   * `imported`: what an import gives, for a dotted name what the name is through it.
+   */
+  private resolveReached(
+    filePath: WorkspacePath,
+    ref: RefSite,
+    reaches: readonly LookupPythonReach[],
+    definitions: DefinitionLookup,
+    imported = (binding: LookupImportBinding): ResolutionTarget | undefined =>
+      this.resolveBinding(filePath, ref, binding, definitions, 0).target,
+  ): Resolution {
+    const [name = ''] = ref.nameParts;
+    const tried = reaches.flatMap(({ binding, fallback }) =>
+      fallback === true || binding === undefined || binding.imported === '*' ? [] : [binding],
+    );
+    const isFound = tried.length > 0 && tried.every((binding) => imported(binding) !== undefined);
+    /** The files whose wildcard gives the name; undefined: a module that is not found. */
+    const given = reaches.map(({ binding }): WorkspacePath | false | undefined => {
+      if (binding?.imported !== '*') return false;
+      const file = this.findModule(filePath, binding.module, binding.relativeDepth, definitions);
+      if (file === undefined) return undefined;
+      const isGiven =
+        nameVisible(file, name, definitions) &&
+        this.moduleBinds(file, name, definitions, new Set());
+      return isGiven && file;
+    });
+    const isHidden = ({ unless = [] }: LookupPythonReach): boolean =>
+      unless.some((at) =>
+        reaches.some(
+          ({ position }, i) =>
+            given[i] && position?.row === at.row && position.column === at.column,
+        ),
+      );
+    const counted = reaches.filter(
+      (reach, i) =>
+        !(reach.fallback === true && isFound) &&
+        !isHidden(reach) &&
+        !(reach.binding?.imported === '*' && given[i] === false),
+    );
+    const targets = counted.map((reach): ResolutionTarget | undefined => {
+      const { fqn, binding } = reach;
+      if (fqn !== undefined) return { fqn, filePath };
+      if (binding?.imported !== '*') return binding && imported(binding);
+      const file = given[reaches.indexOf(reach)];
+      return file ? this.resolveName(file, name, ref, definitions, 0).target : undefined;
+    });
+    const [only] = targets;
+    const said = { refId: ref.id, resolvedBy: this.id };
+    if (only !== undefined && targets.every((target) => target?.fqn === only.fqn)) {
+      const confidence = counted.every(({ fqn }) => fqn !== undefined) ? 0.9 : 0.8;
+      return { ...said, status: 'resolved', target: only, confidence };
+    }
+    if (counted.length > 0 && counted.every(({ builtin }) => builtin === true)) {
+      const minted = this.builtinAnswer(ref, name, definitions);
+      const plain = { ...said, status: 'external', reason: 'builtin', confidence: 1 } as const;
+      return minted.status === 'external' ? minted : plain;
+    }
+    const isUntold = counted.some((reach) => !reach.fqn && !reach.binding && !reach.builtin);
+    const [first, ...others] = targets.flatMap((target) =>
+      target === undefined || isModuleTarget(target) ? [] : [target],
+    );
+    return first === undefined || isUntold
+      ? unresolved(ref, this.id, 'no-definition')
+      : ambiguous(ref, this.id, first, others);
   }
 
   /** The builtin SYMBOL of the site's form, when some file minted it. */

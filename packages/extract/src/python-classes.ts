@@ -565,6 +565,7 @@ function readClass(
         ...base,
         ...(site !== undefined ? { site: site.id } : {}),
         ...(site?.boundLocally === true ? { boundLocally: true as const } : {}),
+        ...(site?.reaches !== undefined ? { reaches: site.reaches } : {}),
       });
     }
   }
