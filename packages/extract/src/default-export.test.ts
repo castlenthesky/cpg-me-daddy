@@ -380,7 +380,7 @@ describe('the gap row says what stays: a function that an operator gives', () =>
     const row = adapter.coverage().gaps?.find((g) => g.construct === 'anonymous default export');
     expect(row?.nodeTypes).toEqual(['export_statement']);
     expect(row?.reason).toBe(
-      'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248, sprint 15N), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
+      'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
     );
   });
 });
