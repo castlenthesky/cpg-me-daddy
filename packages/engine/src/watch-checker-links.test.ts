@@ -601,6 +601,17 @@ const TYPESCRIPT: readonly Case[] = [
     names: ['app.ts', 'low.ts'],
   },
   {
+    // A Python import asks about the folder too; this one asks about the file alone.
+    what: '13j: the folder of a module between them is deleted',
+    files: {
+      ...TS,
+      'pkg/mid.ts': makesTs('X').replace('./t', '../t'),
+      'lib.ts': "export { make } from './pkg/mid';\n",
+    },
+    save: { 'pkg/': null },
+    names: ['app.ts', 'lib.ts'],
+  },
+  {
     what: '13d: a file is given a global declaration',
     files: { ...TS, 'g.ts': 'export {};\n' },
     save: { 'g.ts': "import type { X } from './t';\ndeclare global {\n  function make(): X;\n}\n" },
