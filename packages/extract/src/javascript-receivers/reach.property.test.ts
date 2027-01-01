@@ -639,13 +639,13 @@ describe('reachOf: a change that comes late', () => {
       [
         'const h = { go: function () { this.go(); c = this; } };',
         'const t = {}, y = {}, z = {};',
-        'let c, l3, l2, l1, m8, m7, m6, m5, m4, m3, m2, m1;',
+        'let c, d, l3, l2, l1, m8, m7, m6, m5, m4, m3, m2, m1;',
         'h.go.call(t);',
         'l3 = l2; l2 = l1; l1 = t;',
         'm8 = m7; m7 = m6; m6 = m5; m5 = m4; m4 = m3; m3 = m2; m2 = m1; m1 = z;',
-        'c = m8;',
+        'd = c; d = m8;',
         'Object.setPrototypeOf(y, l3);',
-        'let e = c;',
+        'let e = d;',
       ],
     ],
     [
@@ -711,8 +711,8 @@ describe('reachOf: a change that comes late', () => {
       ],
     ],
     [
-      'an object given away by another than the function that made and returned it',
-      ['function make() { const o = {}; zz.p = o; return o; }', 'q(zz.p);'],
+      'an object with no name of its own, returned by the function that makes it, then given away',
+      ['function make() { let o; o = {}; if (k) return o; q(o); }'],
     ],
   ])('tells the same after it: %s', async (_, source) => {
     const { before, now } = answersTo(await readingIn(source.join('\n')));
