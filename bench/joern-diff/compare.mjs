@@ -157,6 +157,12 @@ const SYNTHETIC_CALL = (c) =>
   c.name === 'require' ||
   c.name === 'import' ||
   ((c.name === '__iter__' || c.name === '__next__') && !c.code.includes(`.${c.name}(`));
+/**
+ * `x.m!()` is a call of `m`, and cpg names it so; Joern names it by its text, `x.m!`. A callee that has
+ * no name keeps what Joern gives it: `waiters.shift()!()` calls a result, `releases[0]!()` an element.
+ */
+const calleeName = (name) =>
+  /(?:^|\.)(#?[\p{ID_Start}$_][\p{ID_Continue}$]*)!+$/u.exec(name)?.[1] ?? name;
 joern.syntheticCalls = {};
 for await (const c of rows('joern-calls.jsonl')) {
   if (SYNTHETIC_CALL(c)) {
@@ -176,7 +182,7 @@ for await (const c of rows('joern-calls.jsonl')) {
     );
     continue;
   }
-  joern.calls.push({ ...c, file: relPath(c.file) });
+  joern.calls.push({ ...c, name: calleeName(c.name), file: relPath(c.file) });
 }
 for await (const _ of rows('joern-imports.jsonl')) joern.imports++;
 
