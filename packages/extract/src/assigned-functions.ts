@@ -1354,8 +1354,13 @@ export function assignedFunctionsOf(
   const classAt = new Map(classes.map(({ at, typeFqn }) => [at, typeFqn]));
   const classFqns = new Set(classAt.values());
   const prefix = makeSymbolFqn({ form: 'local', path, descriptors: [] });
-  const segment = (kind: SymbolDescriptorKind, name: string): string =>
-    makeSymbolFqn({ form: 'local', path, descriptors: [{ kind, name }] }).slice(prefix.length);
+  /** A key may be any string (ECMA-262 13.2.5.1), a SYMBOL's name neither empty nor with U+0000: it is as spelled. */
+  const segment = (kind: SymbolDescriptorKind, key: string): string => {
+    const name = key === '' ? "''" : key.replaceAll('\0', String.raw`\0`);
+    return makeSymbolFqn({ form: 'local', path, descriptors: [{ kind, name }] }).slice(
+      prefix.length,
+    );
+  };
   /** The name `name` of the module, `A/v` that of a namespace (opened-scopes.ts). */
   const ownPath = (name: string): string => {
     const around = name.split('/');
