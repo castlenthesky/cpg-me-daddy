@@ -4,7 +4,9 @@
 // Usage: node aggregate.mjs <runs-root>/<date> [out-dir=<runs-root>/<date>/_report]
 // Reads, per project: run.json, cmp-summary.json (and cmp-summary.v2.json when present),
 // samples/index.json, graded/*.jsonl, audit-graded/*.jsonl. Writes:
-//   projects.csv      one row per project: sizes, timings, memory, definition and call buckets
+//   projects.csv      one row per project: sizes, timings, memory, definition and call buckets.
+//                     *PeakTreeMB is the memory of all the tool's processes at once, empty in a run from
+//                     before tree-mem.py; *MaxRssMB is that of the largest single process
 //   graded.csv        one row per graded sample (project, bucket, verdicts, pattern, evidence)
 //   buckets.csv       one row per project x bucket: population, graded n, verdict counts per tool,
 //                     rates with Wilson 95% intervals
@@ -124,12 +126,14 @@ for (const name of names) {
     filesBoth: cmp?.files.both,
     cpgWallS: run.cpg.time?.wallS,
     cpgCpuS: run.cpg.time?.cpuS,
+    cpgPeakTreeMB: run.cpg.mem?.peakMB,
     cpgMaxRssMB: run.cpg.time?.maxRssMB,
     cpgIndexMs: run.cpg.phases?.indexMs,
     cpgNodes: run.cpg.phases?.nodes,
     cpgEdges: run.cpg.phases?.edges,
     joernParseWallS: jp?.wallS,
     joernParseCpuS: jp?.cpuS,
+    joernParsePeakTreeMB: run.joern.parse.mem?.peakMB,
     joernParseMaxRssMB: jp?.maxRssMB,
     joernExportWallS: je?.wallS,
     joernNodes: run.joern.meta?.totalNodes,
