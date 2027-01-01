@@ -209,8 +209,8 @@ const UNREADABLE: GraphPayload = {
 /** Round two (review 7): what fails, and how. */
 const FAILS = {
   index: { index: () => Promise.reject(new Error('disk on fire')) },
-  inspect: { inspect: () => Promise.reject(new Error('disk on fire')) },
-  analyze: { inspect: () => Promise.resolve(UNREADABLE) },
+  inspect: { inspectShared: () => Promise.reject(new Error('disk on fire')) },
+  analyze: { inspectShared: () => Promise.resolve(UNREADABLE) },
 } as const;
 
 /** The flow rules' counts, none found here (L5a). */
@@ -601,9 +601,10 @@ describe('cpg analyze: what it reads and where it writes', () => {
             used.index = req.session;
             return real.index(req, onProgress, signal);
           },
-          inspect: (session, cfg) => {
+          // The store's own graph, never a copy of it (sprint 15L).
+          inspectShared: async (session, cfg) => {
             used.inspect = session;
-            return real.inspect(session, cfg);
+            return (await real.inspectShared?.(session, cfg)) ?? real.inspect(session, cfg);
           },
         },
         opened,
