@@ -39,6 +39,7 @@ import { isWorkspacePath } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile } from './contract';
+import { elementDigest } from './digest';
 import { createExtractor } from './extractor';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
@@ -821,8 +822,8 @@ describe('JavaScript nested bodies: identity and the rules the twins pin (decisi
       const a = await extract(twin.source, twin.js);
       const b = await extract(twin.source, twin.js);
       methods += ids(a, 'METHOD').length;
-      const first = JSON.stringify([a.nodes, a.symbols, a.edges, a.refSites, a.elementDigest]);
-      const second = JSON.stringify([b.nodes, b.symbols, b.edges, b.refSites, b.elementDigest]);
+      const first = JSON.stringify([a.nodes, a.symbols, a.edges, a.refSites, elementDigest(a)]);
+      const second = JSON.stringify([b.nodes, b.symbols, b.edges, b.refSites, elementDigest(b)]);
       if (first !== second) problems.push(`${twin.name}: the second extraction differs`);
       const seen = new Set<string>();
       for (const n of a.nodes) {

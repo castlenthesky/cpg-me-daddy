@@ -187,19 +187,18 @@ describe('the extractor and its outcomes', () => {
     assertType<ExtractRequest['tiers']>(undefined);
   });
 
-  it('elements carry their tier, endpoints and the file-level digests', () => {
+  it('elements carry their tier and endpoints, the file its revision and its interface hash', () => {
     expectTypeOf<NodeElement['tier']>().toEqualTypeOf<Tier>();
     expectTypeOf<Tier>().toEqualTypeOf<'structural' | 'cfg' | 'expression'>();
     expectTypeOf<ExtractedFile['edges']>().toEqualTypeOf<readonly EdgeElement[]>();
     expectTypeOf<EdgeElement['type']>().toEqualTypeOf<EdgeType>();
     expectTypeOf<EdgeElement['from']>().toEqualTypeOf<EndpointRef>();
-    expectTypeOf<
-      Pick<ExtractedFile, 'revision_id' | 'elementDigest' | 'interfaceHash'>
-    >().toEqualTypeOf<{
+    expectTypeOf<Pick<ExtractedFile, 'revision_id' | 'interfaceHash'>>().toEqualTypeOf<{
       readonly revision_id: string;
-      readonly elementDigest: string;
       readonly interfaceHash: string;
     }>();
+    // Loop 15 decision 817: the digest of the elements is a function the tests call, not a field.
+    expectTypeOf<ExtractedFile>().not.toHaveProperty('elementDigest');
     expectTypeOf<keyof ExtractedFile['stats']>().toEqualTypeOf<
       'astNodesVisited' | 'structuralNodes' | 'expressionNodes' | 'lineCount'
     >();

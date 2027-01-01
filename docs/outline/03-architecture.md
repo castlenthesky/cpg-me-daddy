@@ -54,7 +54,7 @@ Why this and not a lint exemption: an invariant with an exemption list is how th
 |---|---|---|---|---|
 | WATCH | `watch` (+ the walker in `engine` for a cold index) | filesystem events (or a directory walk) | `ChangeBatch { seq, cause, changes[], clock }` with workspace-relative POSIX paths and the file's `revision_id` | C-WATCH |
 | PARSE | `parse` | `ParseRequest { key, text, language? }` | `ParseHandle` over a live `SyntaxNode` tree; diagnostics; explicit release | C-PARSE |
-| EXTRACT | `extract` | `ExtractRequest { path, grammarId, root, contentDigest, lineCount }` | `ExtractedFile { nodes, symbols, edges, refSites, stats, elementDigest, interface_hash }` per file, zero cross-file knowledge | C-EXTRACT |
+| EXTRACT | `extract` | `ExtractRequest { path, grammarId, root, contentDigest, lineCount }` | `ExtractedFile { nodes, symbols, edges, refSites, stats, interface_hash }` per file, zero cross-file knowledge | C-EXTRACT |
 | RESOLVE | `resolve` | a sealed `ExtractedFileSet` and per-file `RefSite[]` | `ResolveBatch` per file: one `Resolution` per site, in order, plus diagnostics; `ResolveReport` for the run | C-RESOLVE |
 | SINK | `sink` | `Envelope { kind: snapshot|delta, seq, cause, payload|delta, files }` | fan-out to every enabled `GraphSink`; `confirmedSeq` (min over durable sinks), `renderedSeq` (ephemeral sinks) | C-SINK |
 | STORE | `store` | `WriteOp { replace-file | filesystem }` built by `toWriteOp(file)` | one atomic statement per file; `WriteReceipt { statementCount, ... }` | C-STORE |
@@ -70,7 +70,7 @@ This table is the deliverable of DQ-03. It exists because nine contracts once de
 |---|---|---|---|
 | **WATCH** | `path` (WorkspacePath), `size`, `mtime`, change kind, **`revision_id` = sha256 of the raw bytes**, batch `clock` (T1 first event, T2 settled) | the filesystem, the admission predicate shared with the walker | anything graph-shaped; file contents beyond hashing; parsing |
 | **PARSE** | the syntax tree, `language`, parse diagnostics, tree lifetime | the text it is handed plus `revision_id` (never the disk) | node identity, graph structure, any graph label |
-| **EXTRACT** | declarations, `kind`, `name`, `range`, **node ids**, per-file `SYMBOL` mints, `refSites` (unanswered), `elementDigest`, **`interface_hash`** | the tree | anything cross-file; any resolution; any I/O |
+| **EXTRACT** | declarations, `kind`, `name`, `range`, **node ids**, per-file `SYMBOL` mints, `refSites` (unanswered), **`interface_hash`** | the tree | anything cross-file; any resolution; any I/O |
 | **RESOLVE** | edge targets, `status`, `reason`, `resolvedBy`, `confidence`; `applyResolutions(set, batches) → edges`; the `ResolveReport` | declarations across files through `DefinitionLookup` | node identity; node properties; minting or renaming a symbol |
 | **SINK** | **`seq`** (the one allocator), delivery, retry, `confirmedSeq`, `renderedSeq`, degradation reports | the delta envelope | the delta's contents |
 | **STORE** | persistence, ownership-class dispatch, the atomic per-file replace, `toWriteOp(file: ExtractedFile): WriteOp`, `WriteReceipt` | the delta and the schema registry | deriving anything new |

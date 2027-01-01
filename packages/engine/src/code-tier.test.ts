@@ -245,7 +245,6 @@ const EXTRACTED = (path: string): ExtractedFile => ({
   edges: [],
   refSites: [],
   stats: { astNodesVisited: 1, structuralNodes: 0, expressionNodes: 0, lineCount: 1 },
-  elementDigest: 'd',
   interfaceHash: 'h',
 });
 
