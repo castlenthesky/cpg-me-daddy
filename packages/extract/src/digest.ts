@@ -1,4 +1,5 @@
-// ExtractedFile's two hashes and the sealed set (controller decision 94; C-EXTRACT I18, Q7, ND-9).
+// elementDigest, which only tests call (loop 15 decision 817), ExtractedFile's interfaceHash and the
+// sealed set (controller decision 94; C-EXTRACT I18, Q7, ND-9).
 // Pure and synchronous. `node:crypto`'s createHash is in-memory hashing, not I/O: the I2 trap
 // (src/purity.test.ts) allows exactly that one builtin, which goes beyond the contract's text.
 
@@ -100,8 +101,10 @@ function fnv1a32Lines(lines: readonly string[]): string {
 }
 
 /**
- * `fnv1a32:<8 lowercase hex>`, the content anchor. A pure function of the four arrays that ignores
- * `revision_id` (I18) and the order inside each array (decision 94: a sorted projection):
+ * `fnv1a32:<8 lowercase hex>`, the content anchor of the tests: they call it on an ExtractedFile, of
+ * which it reads the four arrays and no other key. No program code calls it, and a file does not carry
+ * it (loop 15 decision 817). A pure function of the four arrays that ignores `revision_id` (I18) and
+ * the order inside each array (decision 94: a sorted projection):
  * - each element becomes one line: `N:` + canonical(node without its `revision_id` field), `S:` +
  *   canonical(symbol), `E:` + canonical(edge), `R:` + canonical(ref site);
  * - canonical(v) is JSON with no whitespace, every object's keys sorted by UTF-16 code unit, arrays

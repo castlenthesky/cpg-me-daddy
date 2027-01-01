@@ -94,7 +94,6 @@ export function extracted(path: string, parts: FileParts): ExtractedFile {
     edges: parts.edges ?? [],
     refSites: parts.refSites ?? [],
     stats: { astNodesVisited: 0, structuralNodes: 0, expressionNodes: 0, lineCount: 0 },
-    elementDigest: 'e'.repeat(64),
     interfaceHash: 'f'.repeat(64),
   };
 }

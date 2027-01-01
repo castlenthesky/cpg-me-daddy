@@ -1855,7 +1855,6 @@ describe('toWriteOp into MemoryStore', () => {
     ],
     refSites: [],
     stats: { astNodesVisited: 1, structuralNodes: 1, expressionNodes: 0, lineCount: 0 },
-    elementDigest: 'fnv1a32:00c0ffee',
     interfaceHash: 'e5'.repeat(32),
   };
 

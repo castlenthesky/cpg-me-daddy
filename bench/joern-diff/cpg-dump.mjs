@@ -4,7 +4,8 @@
 // Usage: node cpg-dump.mjs <cpg-repo> <workspace> <out-dir> [-- extra cpg analyze args]
 //
 // Runs `cpg analyze --format=json <workspace>` in-process with the built CLI's run(), wrapping
-// createEngine so the GraphPayload that engine.inspect returns is captured. Writes:
+// createEngine so the GraphPayload that cpg reads (engine.inspectShared or engine.inspect) is captured. A run
+// that read none exits 1 and says so. Writes:
 //   <out-dir>/cpg-nodes.jsonl   one GraphNode per line
 //   <out-dir>/cpg-edges.jsonl   one GraphEdge per line
 //   <out-dir>/cpg-analyze.json  the cpg.analyze.report document (findings)
@@ -94,7 +95,7 @@ function wrap(engine) {
           return r;
         };
       }
-      if (prop === 'inspect') {
+      if ((prop === 'inspect' || prop === 'inspectShared') && typeof value === 'function') {
         return async (...args) => {
           const s = performance.now();
           const r = await value.apply(target, args);
@@ -178,5 +179,11 @@ if (payload !== undefined) {
 }
 phases.totalMs = Math.round(performance.now() - t0);
 writeFileSync(join(outDir, 'cpg-phases.json'), `${JSON.stringify(phases, null, 2)}\n`);
-// exit 3 means "findings at warning or above", which is a normal outcome for a dump.
-process.exitCode = payload === undefined ? 1 : 0;
+// A dump succeeds whatever cpg exits with (3 means "findings at warning or above"), if there was a graph.
+if (payload === undefined) {
+  const said = ['', ...phases.warnings.slice(-5)].join('\n  ');
+  process.stderr.write(
+    `cpg-dump.mjs: no graph: cpg exited ${code} without reading one through engine.inspectShared or engine.inspect${said}\n`,
+  );
+  process.exitCode = 1;
+}
