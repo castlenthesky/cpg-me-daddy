@@ -250,7 +250,7 @@ const TS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'anonymous default export',
     ['export_statement'],
-    'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248, sprint 15N), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
+    'A default function that an operator gives (`a || function () {}`) emits no declaration (no name to emit); an anonymous default function, generator or arrow, in parentheses or under a cast too, is METHOD `default` (BMO-248), and an anonymous default class TYPE_DECL `default` (loop 13 decision 617)',
   ),
   gap(
     'destructuring variable declarator',
