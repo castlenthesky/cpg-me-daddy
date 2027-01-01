@@ -394,8 +394,8 @@ describe('RefSite.receiverType: scope rules (post-implementation, BMO-229 R1a)',
 });
 
 // Post-implementation (sabotage A#25): C-EXTRACT's elementDigest is over the elements the file
-// carries, receiverType included (it hashes every ref site), so it is computed after receiverTypesOf.
-describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => {
+// carries, receiverType included (it hashes every ref site), so the file's own ref sites are its input.
+describe('elementDigest covers receiverType (BMO-229 R1a)', () => {
   it('equals the digest of the carried elements, and differs from it without receiverType', async () => {
     const src = `${IMPORT_REF}export function f(s: Store) { s.put('k'); }\n`;
     const file = await extract(src);
@@ -403,8 +403,8 @@ describe('ExtractedFile.elementDigest covers receiverType (BMO-229 R1a)', () => 
     const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
     const bare = file.refSites.map(({ receiverType: _t, ...site }) => site);
     expect([
-      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
-      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: file.refSites }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: bare }),
     ]).toEqual([true, false]);
   });
 });
@@ -1091,8 +1091,8 @@ describe('RefSite.receiverCall and the new receiver form (BMO-229 R1c)', () => {
     const carried = { nodes: file.nodes, symbols: file.symbols, edges: file.edges };
     const bare = file.refSites.map(({ receiverCall: _c, ...site }) => site);
     expect([
-      file.elementDigest === elementDigest({ ...carried, refSites: file.refSites }),
-      file.elementDigest === elementDigest({ ...carried, refSites: bare }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: file.refSites }),
+      elementDigest(file) === elementDigest({ ...carried, refSites: bare }),
     ]).toEqual([true, false]);
   });
 });

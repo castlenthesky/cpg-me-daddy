@@ -80,7 +80,6 @@ export interface HeldFile {
   readonly grammarId: GrammarId;
   readonly revision_id: string;
   readonly stats: ExtractedFile['stats'];
-  readonly elementDigest: string;
   readonly interfaceHash: string;
   /** The extraction's `symbols`, the same array. */
   readonly symbols: readonly SymbolElement[];
@@ -257,7 +256,6 @@ export function compactFile(file: ExtractedFile): HeldFile {
     grammarId: file.grammarId,
     revision_id: file.revision_id,
     stats: file.stats,
-    elementDigest: file.elementDigest,
     interfaceHash: file.interfaceHash,
     symbols: file.symbols,
     refSites: file.refSites,
@@ -278,8 +276,8 @@ export function compactFile(file: ExtractedFile): HeldFile {
 
 /**
  * The extraction the resolve pass seals for a held file: built afresh for each pass and never held.
- * - `path`, `grammarId`, `revision_id`, `stats`, `elementDigest`, `interfaceHash`, `symbols` and
- *   `refSites`: the held file's; `exports` the held file's when it has one, else no `exports` key;
+ * - `path`, `grammarId`, `revision_id`, `stats`, `interfaceHash`, `symbols` and `refSites`: the held
+ *   file's; `exports` the held file's when it has one, else no `exports` key;
  *   `syntaxError` the held file's when it has one, else no `syntaxError` key (L5f); `unextracted`
  *   alike (loop 13 decision 630); `typeMembers`
  *   the held file's when it has one, else no `typeMembers` key (BMO-229 R1a); `returnTypes`
@@ -353,7 +351,6 @@ export function lookupFile(held: HeldFile): ExtractedFile {
     grammarId: held.grammarId,
     revision_id: held.revision_id,
     stats: held.stats,
-    elementDigest: held.elementDigest,
     interfaceHash: held.interfaceHash,
     nodes,
     edges,
@@ -531,7 +528,6 @@ export function rebuildReplaceFile(
       grammarId: held.grammarId,
       revision_id: held.revision_id,
       stats: held.stats,
-      elementDigest: held.elementDigest,
       interfaceHash: held.interfaceHash,
       nodes: [],
       edges: keptCallEdges,

@@ -439,7 +439,6 @@ const fileAt = (path: string, siteIds: readonly string[] = []): ExtractedFile =>
   edges: [],
   refSites: siteIds.map((id) => site(id, { filePath: wsPath(path) })),
   stats: { astNodesVisited: 1, structuralNodes: 0, expressionNodes: 0, lineCount: 0 },
-  elementDigest: 'fnv1a32:811c9dc5',
   interfaceHash: SHA_OF_EMPTY_LIST,
 });
 
