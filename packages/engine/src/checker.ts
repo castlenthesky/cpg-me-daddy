@@ -80,6 +80,9 @@ export interface TyLinkOptions extends CheckerLinkOptions {
   readonly surroundings?: TySurroundings;
 }
 
+/** What a link reads that no walk gave its texts. */
+const textOnDisk = (path: string): Promise<string> => readFile(path, 'utf8');
+
 /** A checker link; `warm`, where it has one, starts its server for a root before it is opened. */
 export type WarmResolver = Resolver & { readonly warm?: (rootPath: string) => void };
 
@@ -134,7 +137,7 @@ export function createTy(options: TyLinkOptions): Resolver {
   return new TyResolver({
     host: options.host,
     command: [options.command, 'server'],
-    readText: options.readText ?? ((p) => readFile(p, 'utf8')),
+    readText: options.readText ?? textOnDisk,
     realpath: (p) => realpath(p),
     budget: options.budget,
     search: options.search,
@@ -265,7 +268,7 @@ export function createTsChecker(options: CheckerLinkOptions): WarmResolver {
   return new TsCheckerResolver({
     host: options.host,
     command: [process.execPath, '-e', TS_CHECKER_SOURCE, options.command],
-    readText: options.readText ?? ((p) => readFile(p, 'utf8')),
+    readText: options.readText ?? textOnDisk,
     ...(options.indexed === undefined ? {} : { indexed: options.indexed }),
     realpath: (p) => realpath(p),
     budget: options.budget,
