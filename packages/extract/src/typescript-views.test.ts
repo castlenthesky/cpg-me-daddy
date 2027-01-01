@@ -18,6 +18,7 @@ import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { ExtractedFile, ExtractOutcome, ExtractRequest } from './contract';
 import { createExtractor } from './extractor';
+import { unwrapValues } from './typescript-views';
 
 const WASM_DIR = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
 const registry = createLanguageRegistry();
@@ -152,6 +153,11 @@ const BOUND: readonly Bound[] = [
   ['const f = ((a) => g(a)) satisfies T;', 'const f =  (a) => g(a)             ;', true],
   ['const f = ((a) => g(a))!;', 'const f =  (a) => g(a)  ;', true],
   ['const f = function (a) { g(a); } as T;', 'const f = function (a) { g(a); }     ;', true],
+  [
+    'const f = async function (a) { g(a); } as T;',
+    'const f = async function (a) { g(a); }     ;',
+    true,
+  ],
 ];
 
 describe.each(PATHS)('a function with something around it, bound to a name (%s)', (path) => {
@@ -216,6 +222,26 @@ describe.each(PATHS)('a function with something around it, bound to a name (%s)'
     expect(calls(file)).toEqual(['f.run > g/1', 'f > run/0']);
   });
 
+  it('and so is one in it that has something around it too', async () => {
+    const file = await extract('const f = ((a) => { const h = ((b) => g(b)); h(a); });', path);
+    expect(names(file, 'METHOD')).toEqual(['f', 'f.h']);
+    expect(calls(file)).toEqual(['f.h > g/1', 'f > h/1']);
+  });
+
+  it.each(['const f = (a) => g(a);', 'const f = function (a) { g(a); };', 'let x = (a);'])(
+    'the tree itself when there is nothing to take away: %s',
+    async (source) => {
+      if (!isWorkspacePath(path)) throw new Error(path);
+      const parsed = await service.parse({ key: path, text: source });
+      if (!parsed.ok) throw new Error(parsed.error.message);
+      try {
+        expect(unwrapValues(parsed.handle.root)).toBe(parsed.handle.root);
+      } finally {
+        parsed.handle.release();
+      }
+    },
+  );
+
   it.each([
     'const f = (0, () => g(1));',
     'const f = (c ? () => g(1) : h);',
@@ -254,6 +280,8 @@ describe.each(TYPED)(
       ['((): B => g()) as any', 'B'],
       ['((): B => g()) as T', undefined],
       ['((): B => g()) as unknown as () => C', undefined],
+      ['((): B => g()) as any as T', undefined],
+      ['((): B => g()) as T as any', undefined],
       ['(((): B => g()) as T)!', undefined],
       ['((): string => g()) as T', undefined],
     ])('%s', async (value, type) => {

@@ -571,6 +571,15 @@ describe.each(PATHS)('a call after an operator (%s)', (path) => {
     expect(file.syntaxError).toBeUndefined();
   });
 
+  it('the same below blank lines, where the tree begins after them', async () => {
+    const file = await extract(`${'\n'.repeat(40)}a && b!.c!();`, path);
+    expect(calls(file)).toEqual(['call b!.c 41:5-41:12']);
+  });
+
+  it('after a `!` on a type, which is no TypeScript, nothing is lost', async () => {
+    expect(calls(await extract('a || b as T! && c.d();', path))).toEqual(['call c.d 1:16-1:21']);
+  });
+
   it('the same in a file that is damaged elsewhere', async () => {
     const file = await extract('a && b!.c();\nlet x = ;\n', path);
     expect(calls(file)).toEqual(['call b!.c 1:5-1:11']);
