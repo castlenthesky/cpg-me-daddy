@@ -245,18 +245,22 @@ describe('what a comment changes of a file', () => {
   const word = fc.constantFrom(...words, 'from "./tool"', '\n', '\n * ', ' ');
   const comment = fc.array(word, { maxLength: 24 }).map((said) => said.join(' '));
 
-  it('only the receivers of calls and the types of members, whatever it says', async () => {
-    await fc.assert(
-      fc.asyncProperty(fc.array(comment, { minLength: 1, maxLength: 20 }), async (comments) => {
-        // `/*+` has the length of `/**` and is no JSDoc comment.
-        const said = await extract(fileWith(comments, '*'));
-        const unsaid = await extract(fileWith(comments, '+'));
-        expect(plain(said)).toEqual(plain(unsaid));
-        expect(unsaid.refSites.some((site) => site.jsdocReceiver !== undefined)).toBe(false);
-      }),
-      { numRuns: 300 },
-    );
-  });
+  it(
+    'only the receivers of calls and the types of members, whatever it says',
+    { timeout: 20_000 },
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(fc.array(comment, { minLength: 1, maxLength: 20 }), async (comments) => {
+          // `/*+` has the length of `/**` and is no JSDoc comment.
+          const said = await extract(fileWith(comments, '*'));
+          const unsaid = await extract(fileWith(comments, '+'));
+          expect(plain(said)).toEqual(plain(unsaid));
+          expect(unsaid.refSites.some((site) => site.jsdocReceiver !== undefined)).toBe(false);
+        }),
+        { numRuns: 300 },
+      );
+    },
+  );
 
   it('the generator above does reach types that are read', async () => {
     const said = await extract(

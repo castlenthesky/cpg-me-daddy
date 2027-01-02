@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { type GraphEdge, type GraphNode, readNodeLocation } from '@cpg/model';
+import { type GraphNode, type GraphPayload, readNodeLocation } from '@cpg/model';
 import { createMemoryStore } from '@cpg/sink';
 import type { RawWatchEvent, WatchBackend } from '@cpg/watch';
 import type { createEngine } from '../../src/engine';
@@ -13,11 +13,6 @@ const HEADLESS = { inspect: false, store: 'memory', vscode: false } as const;
 
 /** The text of each file, by its path in the workspace. */
 export type Files = Readonly<Record<string, string>>;
-export interface Graph {
-  readonly nodes: readonly GraphNode[];
-  readonly edges: readonly GraphEdge[];
-}
-
 const roots: string[] = [];
 const watches: { readonly stop: AbortController; readonly done: Promise<void> }[] = [];
 
@@ -60,7 +55,7 @@ const inOrder = (rows: readonly Row[]): readonly string[] =>
 
 /** Each node of `type` in `file`, with its place. */
 function placed(
-  { nodes }: Graph,
+  { nodes }: GraphPayload,
   file: string,
   type: string,
 ): readonly (Pick<Row, 'at'> & { node: GraphNode })[] {
@@ -75,7 +70,7 @@ function placed(
  * `<line> <callee> -> <functions>` of each call in `file`, by place, the outer of two that start together first;
  * ` ~` after a function the link is not certain of; `? <reason>` for none.
  */
-export function callRows(graph: Graph, file: string): readonly string[] {
+export function callRows(graph: GraphPayload, file: string): readonly string[] {
   return inOrder(
     placed(graph, file, 'CALL').map(({ node: { id, data }, at }) => {
       const runs = graph.edges
@@ -91,7 +86,7 @@ export function callRows(graph: Graph, file: string): readonly string[] {
 }
 
 /** `<line> <module>[ late] -> <file>` of each import in `file`, by place; `? <reason>` where no file is known. */
-export function importRows(graph: Graph, file: string): readonly string[] {
+export function importRows(graph: GraphPayload, file: string): readonly string[] {
   return inOrder(
     placed(graph, file, 'IMPORT').map(({ node: { id, data }, at }) => {
       const files = graph.edges
@@ -136,7 +131,7 @@ export interface Watching {
 
 /** What a test asks of an engine that `create` makes; `createEngine` is the test file's to call. */
 export function jsWorkspaces(create: typeof createEngine) {
-  async function indexOf(root: string): Promise<Graph> {
+  async function indexOf(root: string): Promise<GraphPayload> {
     const memory = createMemoryStore();
     const engine = create({ version: '0', consumers: HEADLESS }, { memoryStore: memory });
     const session = await engine.connect(TARGET, { readOnly: false });
@@ -149,7 +144,7 @@ export function jsWorkspaces(create: typeof createEngine) {
     return memory.readAll();
   }
 
-  const graphOf = async (files: Files): Promise<Graph> => indexOf(await workspaceOf(files));
+  const graphOf = async (files: Files): Promise<GraphPayload> => indexOf(await workspaceOf(files));
   const callsIn = async (files: Files, file: string): Promise<readonly string[]> =>
     callRows(await graphOf(files), file);
 
@@ -191,7 +186,7 @@ export function jsWorkspaces(create: typeof createEngine) {
       );
     };
     const agreed = async (
-      rows: (graph: Graph, file: string) => readonly string[],
+      rows: (graph: GraphPayload, file: string) => readonly string[],
       file: string,
     ): Promise<readonly string[]> => {
       const fresh = rows(await indexOf(root), file);

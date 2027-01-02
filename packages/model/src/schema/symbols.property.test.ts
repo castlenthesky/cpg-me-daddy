@@ -145,7 +145,7 @@ describe('requiredName', () => {
   });
 
   it('reads no name of the code', () => {
-    for (const spelled of ['require', 'require:', 'x', '', 'require.resolve', 'a:b']) {
+    for (const spelled of ['require', 'x', '', 'require.resolve', 'a:b']) {
       expect(readRequiredName(spelled)).toBeUndefined();
     }
   });

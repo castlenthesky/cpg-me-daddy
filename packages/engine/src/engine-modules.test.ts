@@ -180,13 +180,9 @@ describe('calls across JavaScript modules', () => {
       'bin/run.js:17 go -> ? unresolved receiver-unknown',
       'bin/run.js:17 require -> ? unresolved no-definition',
     ]);
-    expect(calls.filter((line) => !line.startsWith('bin/'))).toEqual(
-      [
-        'lib/app.js:04 require -> ? unresolved no-definition',
-        'lib/app.js:05 create -> `lib/app.js`/create(). 0.9',
-        'index.js:01 require -> ? unresolved no-definition',
-        'lib/app.js:03 require -> ? unresolved no-definition',
-      ].toSorted(),
-    );
+    // Every `require` of these files is an IMPORT (issue 126).
+    expect(calls.filter((line) => !line.startsWith('bin/'))).toEqual([
+      'lib/app.js:05 create -> `lib/app.js`/create(). 0.9',
+    ]);
   });
 });

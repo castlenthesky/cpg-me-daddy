@@ -616,6 +616,15 @@ describe('RE-EXPORTS (530b)', () => {
     ],
     ['its own class, the value kept', 'class C {} const K = (module.exports = C);', ['C#new -']],
     ['its own class', 'class C {} module.exports = { C }; exports.D = C;', []],
+    // Issue 126: each is an IMPORT that names nothing, and only some give the module away.
+    ['a module given away', "q(require('./c'));", ['*new/c * by ./c']],
+    ['a module beside an export, its value dropped', "exports.f = q; if (q) require('./c');", []],
+    ['a module some code returns', "exports.f = () => require('./c');", ['*new/c * by ./c']],
+    [
+      'two names of a module, one written again',
+      "function g() { let { A, B } = require('./c'); B = q; new A(o); new B(o); }",
+      ['*new/c * by ./c', '*new/c A(0) ? by require:%2e;%2f;c:A'],
+    ],
     ['its own class as the module', 'class C {} module.exports = exports.C = C;', []],
     ['another object is an ESCAPE', 'class C {} q.exports.C = C;', ['C#new -']],
     ['exports as a parameter', 'class C {} function g(exports) { exports.C = C; }', ['C#new -']],

@@ -150,6 +150,8 @@ interface UseWalk extends UseNames {
   /** The expressions that are only READ, the calls the export table lists, the classes a decorator is given. */
   readonly read: Set<string>;
   readonly listed: Set<string>;
+  /** The places of the `require` calls that were read. */
+  readonly loaded: Set<string>;
   readonly decorated: Set<number>;
   /** The local variables that hold some object's `constructor`, and all with a use that is no READ. */
   readonly holders: Set<number>;
@@ -357,6 +359,7 @@ function readCall(ctx: UseWalk, node: SyntaxNode): void {
     give(ctx, { owner: `${fqn}super`, name: '' }, args);
   if (called === 'eval') escapeAll(ctx);
   // Any function given a file's specifier may load it (`module.require`, a variable given `require`).
+  if (called === 'require') ctx.loaded.add(placeOf(node));
   const isLoad =
     called === 'require' ? !ctx.listed.has(spanKey(node)) : /^\.\.?\//.test(module ?? '');
   if (module !== undefined && isLoad) escapeModule(ctx, module);
@@ -616,14 +619,20 @@ export function constructorUsesOf(
     found: new Map(),
     read: new Set(),
     listed: new Set(),
+    loaded: new Set(),
     decorated: new Set(),
     holders: new Set(),
     used: new Set(),
     here: {},
   };
-  for (const { importBinding: binding } of refSites) {
-    if (binding?.local === '') escapeModule(ctx, binding.module);
-  }
+  // An IMPORT that names nothing may give its module to any code. A `require` is read where it stands, if it is read.
+  const dynamic = new Set(
+    nodes.flatMap(({ id, properties }) => (properties['is_dynamic'] === true ? [id] : [])),
+  );
+  const unnamed = refSites.flatMap(({ importBinding: b, nodeId }) =>
+    b?.local === '' ? [{ by: b.module, nodeId }] : [],
+  );
+  for (const { by, nodeId } of unnamed) if (dynamic.has(nodeId)) escapeModule(ctx, by);
   return {
     enter: (node) => {
       const before = ctx.here;
@@ -634,6 +643,9 @@ export function constructorUsesOf(
       ctx.here = place;
     },
     uses: () => {
+      for (const { by, nodeId } of unnamed) {
+        if (!ctx.loaded.has(placeById.get(nodeId) ?? '')) escapeModule(ctx, by);
+      }
       if ([...ctx.holders].some((at) => ctx.used.has(at))) add(ctx, ANY_CLASS);
       const all = [...ctx.found.values()];
       const escaped = new Set(
@@ -655,8 +667,9 @@ export function reexportsOf(
     ...refSites.flatMap(({ importBinding: b }) =>
       b?.reexport === true ? [{ by: b.module, imported: b.imported, type: b.local }] : [],
     ),
-    ...(table?.entries ?? []).flatMap(({ name: type, local = '', module, imported }) => {
-      const from = module === undefined ? imports.get(local) : { module, imported };
+    ...(table?.entries ?? []).flatMap(({ name: type, local, module, imported }) => {
+      const named = local === undefined ? undefined : imports.get(local);
+      const from = module === undefined ? named : { module, imported };
       return from === undefined ? [] : [{ by: from.module, imported: from.imported, type }];
     }),
   ];
