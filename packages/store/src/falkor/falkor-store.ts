@@ -53,6 +53,7 @@ import {
   planFileOutcome,
   WHOLE_GRAPH_CONFIRM,
 } from './cypher';
+import { KEY_PROPS } from './key-props';
 import {
   assertUnderCap,
   checkReadAll,
@@ -98,10 +99,19 @@ const STATS =
 const READ_FILE_NODES =
   'MATCH (n:FILE {path: $file}) RETURN collect({labels: labels(n), props: properties(n)}) AS rows ' +
   'UNION ALL MATCH (n:CPG {file: $file}) RETURN collect({labels: labels(n), props: properties(n)}) AS rows';
+type EdgeEnd = 'from' | 'to';
+/** The column an edge read holds key property `prop` of one end in: fromId, toPurl. */
+const endColumn = (end: EdgeEnd, prop: string): string =>
+  `${end}${prop.charAt(0).toUpperCase()}${prop.slice(1)}`;
+/** What an edge read returns of one end: its labels and whatever they may be keyed on (`endOf` reads it). */
+const endColumns = (end: EdgeEnd, node: string): string =>
+  [
+    `${end}Labels: labels(${node})`,
+    ...KEY_PROPS.map((prop) => `${endColumn(end, prop)}: ${node}.${prop}`),
+  ].join(', ');
 const EDGE_RETURN =
-  'RETURN collect({fromLabels: labels(n), fromId: n.id, fromPath: n.path, type: type(r), ' +
-  'props: properties(r), toLabels: labels(m), toId: m.id, toFqn: m.fqn, toPath: m.path, ' +
-  'toName: m.name}) AS rows';
+  `RETURN collect({${endColumns('from', 'n')}, type: type(r), props: properties(r), ` +
+  `${endColumns('to', 'm')}}) AS rows`;
 const READ_FILE_EDGES =
   `MATCH (n:FILE {path: $file})-[r]->(m) WHERE type(r) <> 'HAS_ENTRY' ${EDGE_RETURN} ` +
   `UNION ALL MATCH (n:CPG {file: $file})-[r]->(m) WHERE type(r) <> 'HAS_ENTRY' ${EDGE_RETURN}`;
@@ -114,11 +124,7 @@ const READ_ALL_CEILING = 'MATCH (n) RETURN max(ID(n)) AS top';
 const READ_ALL_NODES =
   'MATCH (n) WHERE ID(n) >= $from AND ID(n) < $to ' +
   'RETURN collect({labels: labels(n), props: properties(n)}) AS rows';
-const READ_ALL_EDGES =
-  'MATCH (n)-[r]->(m) WHERE ID(n) >= $from AND ID(n) < $to ' +
-  'RETURN collect({fromLabels: labels(n), fromId: n.id, fromPath: n.path, fromFqn: n.fqn, ' +
-  'fromName: n.name, type: type(r), props: properties(r), toLabels: labels(m), toId: m.id, ' +
-  'toPath: m.path, toFqn: m.fqn, toName: m.name}) AS rows';
+const READ_ALL_EDGES = `MATCH (n)-[r]->(m) WHERE ID(n) >= $from AND ID(n) < $to ${EDGE_RETURN}`;
 
 type Row = Readonly<Record<string, unknown>>;
 type FileOp = Extract<WriteOp, { readonly kind: 'replace-file' | 'delete-file' }>;
@@ -133,20 +139,26 @@ function labelOf(labels: unknown): NodeLabel | undefined {
   return undefined;
 }
 
-/** The value of `label`'s declared key among `columns` (id, fqn, path or name). */
-function keyOf(label: NodeLabel, columns: Readonly<Record<string, unknown>>): string | undefined {
+/** The value of `label`'s declared key among `props`. */
+function keyOf(label: NodeLabel, props: Readonly<Record<string, unknown>>): string | undefined {
   const keyProp = NODE_SPEC_BY_LABEL.get(label)?.key[0];
-  const value = keyProp === undefined ? undefined : columns[keyProp];
+  const value = keyProp === undefined ? undefined : props[keyProp];
   return typeof value === 'string' ? value : undefined;
 }
 
+/** One end of an edge read's row; undefined when it has no schema label or no key. */
+function endOf(
+  row: Row,
+  end: EdgeEnd,
+): { readonly label: NodeLabel; readonly key: string } | undefined {
+  const label = labelOf(row[`${end}Labels`]);
+  const keyProp = label === undefined ? undefined : NODE_SPEC_BY_LABEL.get(label)?.key[0];
+  const key = keyProp === undefined ? undefined : row[endColumn(end, keyProp)];
+  return label === undefined || typeof key !== 'string' ? undefined : { label, key };
+}
+
 /** Node id in GraphPayload form: makeNodeId for FILE/DIRECTORY, else the label's declared key. */
-function nodeIdOf(
-  label: NodeLabel,
-  columns: Readonly<Record<string, unknown>>,
-): string | undefined {
-  const key = keyOf(label, columns);
-  if (key === undefined) return undefined;
+function nodeIdOf(label: NodeLabel, key: string): string | undefined {
   if (label === 'DIRECTORY' || label === 'FILE') {
     if (!isWorkspacePath(key) || (label === 'FILE' && key === WORKSPACE_ROOT)) {
       return undefined;
@@ -170,7 +182,8 @@ function mapReadAllNode(row: Row): GraphNode | undefined {
       `readAll: invalid node row (${describeNodeRow(row['labels'], props)})`,
     );
   }
-  const id = nodeIdOf(label, props);
+  const key = keyOf(label, props);
+  const id = key === undefined ? undefined : nodeIdOf(label, key);
   if (id === undefined) {
     throw storeError(
       'SCHEMA_INVALID',
@@ -195,26 +208,9 @@ function mapReadAllEdge(row: Row): ReadAllEdge {
   if (type === undefined) {
     throw storeError('SCHEMA_INVALID', `readAll: unknown edge type ${JSON.stringify(rawType)}`);
   }
-  const fromLabel = labelOf(row['fromLabels']);
-  const toLabel = labelOf(row['toLabels']);
-  const source =
-    fromLabel === undefined
-      ? undefined
-      : nodeIdOf(fromLabel, {
-          id: row['fromId'],
-          path: row['fromPath'],
-          fqn: row['fromFqn'],
-          name: row['fromName'],
-        });
-  const target =
-    toLabel === undefined
-      ? undefined
-      : nodeIdOf(toLabel, {
-          id: row['toId'],
-          path: row['toPath'],
-          fqn: row['toFqn'],
-          name: row['toName'],
-        });
+  const [from, to] = [endOf(row, 'from'), endOf(row, 'to')];
+  const source = from === undefined ? undefined : nodeIdOf(from.label, from.key);
+  const target = to === undefined ? undefined : nodeIdOf(to.label, to.key);
   if (source === undefined || target === undefined) {
     throw storeError(
       'SCHEMA_INVALID',
@@ -716,26 +712,18 @@ export function createFalkorStore(options: FalkorStoreOptions): FalkorStore {
       );
       for (const row of edgeElements) {
         if (!isRecord(row)) continue;
-        const fromLabel = labelOf(row['fromLabels']);
-        const toLabel = labelOf(row['toLabels']);
+        const from = endOf(row, 'from');
+        const to = endOf(row, 'to');
         const rawType = row['type'];
         const type = typeof rawType === 'string' ? EDGE_TYPE_BY_NAME.get(rawType) : undefined;
-        if (fromLabel === undefined || toLabel === undefined || type === undefined) continue;
-        const fromKey = keyOf(fromLabel, { id: row['fromId'], path: row['fromPath'] });
-        const toKey = keyOf(toLabel, {
-          id: row['toId'],
-          fqn: row['toFqn'],
-          path: row['toPath'],
-          name: row['toName'],
-        });
-        if (fromKey === undefined || toKey === undefined) continue;
+        if (from === undefined || to === undefined || type === undefined) continue;
         const props = row['props'];
         edges.push({
           type,
-          fromLabel,
-          fromKey,
-          toLabel,
-          toKey,
+          fromLabel: from.label,
+          fromKey: from.key,
+          toLabel: to.label,
+          toKey: to.key,
           properties: isRecord(props) ? { ...props } : {},
         });
       }

@@ -17,8 +17,14 @@ verifySchemaRoundTrip(
       ...(await falkorStoreHarness(graph)),
       // Labels, types and key names here are the schema's own; values travel as parameters.
       async writeOverlay(nodes, edges): Promise<void> {
-        for (const { label, properties } of nodes) {
-          await graph.client.query(`CREATE (n:${label}) SET n = $properties`, { properties });
+        for (const { label, key, properties } of nodes) {
+          await graph.client.query(
+            `CREATE (n:${label} {${keyOf(label)}: $key}) SET n += $properties`,
+            {
+              key,
+              properties,
+            },
+          );
         }
         for (const { type, fromLabel, fromKey, toLabel, toKey, properties } of edges) {
           await graph.client.query(

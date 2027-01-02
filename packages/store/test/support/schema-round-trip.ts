@@ -48,17 +48,15 @@ function rowsOf(label: NodeLabel): readonly NodeRow[] {
   if (label === 'FILE') return [FILE, 'pkg/b.py'].map((key) => ({ label, key, properties: {} }));
   if (label === 'DIRECTORY') return ['.', 'pkg'].map((key) => ({ label, key, properties: {} }));
   const fileOwned = spec.ownership === 'file-owned';
+  // An id travels in the row's key alone; any other key is a property too (FalkorStore.readAll's contract).
+  const values = valuesOf(spec.properties.filter((property) => property.name !== 'id'));
   return [0, 1].map((n) => {
     const key = fileOwned ? `file:${FILE}:${label}:x${n}` : `the ${label} ${n}`;
-    if (!fileOwned) {
-      return { label, key, properties: { ...valuesOf(spec.properties), [keyProp]: key } };
-    }
-    // A file-owned row's id travels in its key alone.
-    const rest = spec.properties.filter((property) => property.name !== keyProp);
+    const own = fileOwned ? { file: FILE, revision_id: f.REV_A } : {};
     return {
       label,
       key,
-      properties: { ...valuesOf(rest), file: FILE, revision_id: f.REV_A },
+      properties: { ...values, ...own, ...(keyProp === 'id' ? {} : { [keyProp]: key }) },
     };
   });
 }

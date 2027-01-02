@@ -54,15 +54,16 @@ async function payloadOf(
       'MATCH (n) RETURN labels(n) AS labels, properties(n) AS p',
     )
   ).data.map(({ labels, p }) => ({
-    // A node's key (CPG_SCHEMA): id, path (DIRECTORY, FILE), fqn (SYMBOL) or name (TAG).
-    id: String(p['id'] ?? p['path'] ?? p['fqn'] ?? p['name']),
+    // A node's key (CPG_SCHEMA): id, path (DIRECTORY, FILE), fqn (SYMBOL), purl (PACKAGE) or name (TAG).
+    id: String(p['id'] ?? p['path'] ?? p['fqn'] ?? p['purl'] ?? p['name']),
     type: labels.find((l) => l !== 'CPG') ?? labels[0] ?? '',
     data: p,
   }));
   const edges = (
     await client.roQuery<{ t: string; p: Record<string, unknown>; s: unknown; d: unknown }>(
       'MATCH (a)-[r]->(b) RETURN type(r) AS t, properties(r) AS p, ' +
-        'coalesce(a.id, a.path, a.fqn, a.name) AS s, coalesce(b.id, b.path, b.fqn, b.name) AS d',
+        'coalesce(a.id, a.path, a.fqn, a.purl, a.name) AS s, ' +
+        'coalesce(b.id, b.path, b.fqn, b.purl, b.name) AS d',
     )
   ).data.map(({ t, p, s, d }) => ({ type: t, source: String(s), target: String(d), data: p }));
   return { nodes, edges };
