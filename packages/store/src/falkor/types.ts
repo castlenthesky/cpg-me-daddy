@@ -169,7 +169,7 @@ export interface FalkorStore extends GraphStore {
    *
    * Shape: seq -1 (no snapshot or delta reaches this sink). A node is `{ id, type, name?, data }`:
    * type its schema label (never CPG); id makeNodeId's file or directory form of a FILE's or
-   * DIRECTORY's path, else the label's declared key (id, fqn or name); data its properties less the
+   * DIRECTORY's path, else the label's declared key (NodeLabelSpec.key); data its properties less the
    * store's bookkeeping (the `id` property of a label keyed on id, FILE's code_seq and
    * code_revision_id); name data.name when that is a string. The keyless META_DATA singleton is not
    * a node of the payload. An edge is `{ source, target, type, data? }`, endpoints as node ids, data
