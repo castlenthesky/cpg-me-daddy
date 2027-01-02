@@ -435,6 +435,23 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
   );
 });
 
+// Issue 125: a call on what a `require` gives is on a name that `requiredName` spells, which no code can.
+describe('a call on a require itself', () => {
+  it('at the top of the file, in a function, and on a member', async () => {
+    const file = await extract(
+      "require('./a').f(); function g() { require('./a').f(); new (require('./b').C)().m(); }",
+    );
+    const sites = file.refSites.filter(({ kind }) => kind === 'call');
+    const a = requiredName({ module: './a' });
+    expect(sites.map(({ nameParts }) => nameParts)).toEqual([
+      [a, 'f'],
+      [a, 'f'],
+      ['m'],
+      [requiredName({ module: './b' }), 'C'],
+    ]);
+  });
+});
+
 describe('a shadowed `require` records nothing (C1.1: the file binds the name)', () => {
   it.each([
     ['a parameter', "function f(require) {\n  require('m');\n}\nrequire('n');"],

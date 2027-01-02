@@ -225,11 +225,10 @@ export function propertyTypesOf(
   root: SyntaxNode,
 ): (object: SyntaxNode) => readonly (readonly [SyntaxNode, TypeFields])[] {
   const { scope, imported } = moduleBindings(root);
-  const env: MemberTypeEnv = {
-    typeParams: new Set(),
-    bound: (name) => imported.has(name) || scope.values.has(name) || scope.types.has(name),
-    typeOnly: () => false,
-  };
+  const bound = (name: string): boolean =>
+    imported.has(name) || scope.values.has(name) || scope.types.has(name);
+  // `typeOnly` is asked of what a field starts with, which no property of a type has.
+  const env: MemberTypeEnv = { typeParams: new Set(), bound, typeOnly: bound };
   return (object) =>
     object.namedChildren.flatMap((property) => {
       const name = property.childForFieldName('name');

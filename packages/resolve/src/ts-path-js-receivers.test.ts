@@ -10,11 +10,13 @@
 //   constructor last (15.7.14, 13.3.7.1);
 // - Node runs a file as a module of its own, CommonJS or ES (modules.html "The module wrapper", esm.md
 //   "Enabling"), so its top-level names are its alone, with or without an import or export.
+import { requiredName } from '@cpg/model';
 import { describe, expect, it } from 'vitest';
 import { wsPath } from '../test/chain-contract';
 import type {
   DefinitionLookup,
   ImportBindingRef,
+  JsdocReceiver,
   LookupTypeBases,
   LookupTypeMember,
   ModuleExport,
@@ -33,7 +35,8 @@ interface FileSpec {
   /** `<local> = <module>` for the whole module, `<local> = <module> <imported>` for one name of it. */
   readonly imports?: readonly string[];
   /**
-   * `<owner> [static ]<method|accessor|field|own> <name>[: <type>][ -> <SYMBOL>]`, and a FIELD VALUE:
+   * `<owner> [static ]<method|accessor|field|own|said> <name>[: <type>][ -> <SYMBOL>]` (`said`: by a comment), and a
+   * FIELD VALUE:
    * `<owner>= holds <name>: <type, ? or null>[ certain][ settled]`.
    */
   readonly members?: readonly string[];
@@ -57,7 +60,7 @@ function bindingOf(text: string): ImportBindingRef {
 }
 
 const MEMBER =
-  /^(\S+) (static )?(method|accessor|field|own|holds) (\S+?)(?:: (\S+))?( certain)?( settled)?(?: -> (\S+))?$/;
+  /^(\S+) (static )?(method|accessor|field|own|said|holds) (\S+?)(?:: (\S+))?( certain)?( settled)?(?: -> (\S+))?$/;
 
 function memberOf(file: string, text: string): { owner: string; member: LookupTypeMember } {
   const [, owner = '', isStatic, kind = '', name = '', type, certain, settled, target] =
@@ -632,5 +635,101 @@ describe('a file with no import or export answers its own names (520c, amending 
       'unresolved no-definition',
       'unresolved no-definition',
     ]);
+  });
+});
+
+/** What a comment calls `imported` of `src/x.js`. */
+const inX = (imported: string): string => requiredName({ module: './x.js', imported });
+const saying = (...members: string[]): Files => ({
+  [A]: { imports: USES },
+  'src/x.js': { ...LIB, members: [...(LIB.members ?? []), ...members] },
+});
+
+/**
+ * Issue 125, as the contract has it: a reader takes the values first, and asks `jsdocReceiver` only where they give no
+ * target (`receiver-unknown` or `no-definition`); a type a comment gives a field is that of the nearest class with one.
+ */
+describe('what a JSDoc comment says the call is on: `jsdocReceiver` (issue 125)', () => {
+  const X = 'resolved src/x.js/X#m(). 0.8';
+  const Y = 'resolved src/x.js/Y#m(). 0.8';
+
+  it.each<readonly [string, Extra, string]>([
+    ['the code tells nothing', { jsdocReceiver: { receiverType: 'X' } }, X],
+    ['the code tells a class', { receiverType: 'Y', jsdocReceiver: { receiverType: 'X' } }, Y],
+    [
+      'the code tells a class with no such method',
+      { receiverType: 'Gone', receiverPath: ['f'], jsdocReceiver: { receiverType: 'X' } },
+      X,
+    ],
+    ['the comment names nothing', { jsdocReceiver: { receiverType: 'Gone' } }, REFUSED],
+    ['a class a comment imports', { jsdocReceiver: { receiverType: inX('X') } }, X],
+    ['a name its file has not', { jsdocReceiver: { receiverType: inX('Gone') } }, REFUSED],
+  ])('%s', async (_what, extra, want) => {
+    expect(await answer(saying(), A, 't.m', { boundLocally: true, ...extra })).toBe(want);
+  });
+
+  it.each<readonly [string, readonly string[], Extra, string]>([
+    ['its class', ['X#: said tool: Y'], { receiverType: 'X' }, Y],
+    ['the class it extends', ['X#: said tool: Y'], { receiverType: 'Z' }, Y],
+    ['the nearest of two', ['X#: said tool: X', 'Z#: said tool: Y'], { receiverType: 'Z' }, Y],
+    [
+      'a nearer class stores what nobody tells',
+      ['X#: said tool: Y', 'Z#= holds tool: ? certain'],
+      { receiverType: 'Z' },
+      REFUSED,
+    ],
+    [
+      'the code tests it',
+      ['X#: said tool: Y'],
+      { receiverType: 'X', jsdocReceiver: { narrowed: true } },
+      REFUSED,
+    ],
+    ['no comment', [], { receiverType: 'X' }, REFUSED],
+  ])('the type of a field: %s', async (_what, members, extra, want) => {
+    const site: Extra = { boundLocally: true, receiverPath: ['tool'], ...extra };
+    expect(await answer(saying(...members), A, 't.tool.m', site)).toBe(want);
+  });
+
+  it.each<readonly [string, readonly string[], JsdocReceiver, string]>([
+    ['a property', ['Box: said tool: Y'], { receiverType: inX('Box'), receiverPath: ['tool'] }, Y],
+    [
+      'a property of a property',
+      [`Box: said in: ${requiredName({ module: '', imported: 'Box/in' })}`, 'Box/in: said tool: Y'],
+      { receiverType: inX('Box'), receiverPath: ['in', 'tool'] },
+      Y,
+    ],
+    [
+      'another name of an object',
+      [`Same: said =: ${requiredName({ module: '', imported: 'Box' })}`, 'Box: said tool: Y'],
+      { receiverType: inX('Same'), receiverPath: ['tool'] },
+      Y,
+    ],
+    [
+      'two that name each other',
+      [
+        `One: said =: ${requiredName({ module: '', imported: 'Two' })}`,
+        `Two: said =: ${requiredName({ module: '', imported: 'One' })}`,
+      ],
+      { receiverType: inX('One'), receiverPath: ['tool'] },
+      REFUSED,
+    ],
+    [
+      'a property it has not',
+      ['Box: said tool: Y'],
+      { receiverType: inX('Box'), receiverPath: ['gone'] },
+      REFUSED,
+    ],
+    [
+      'a file that is not there',
+      ['Box: said tool: Y'],
+      {
+        receiverType: requiredName({ module: './gone.js', imported: 'Box' }),
+        receiverPath: ['tool'],
+      },
+      REFUSED,
+    ],
+  ])('a @typedef of another file: %s', async (_what, members, jsdocReceiver, want) => {
+    const site: Extra = { boundLocally: true, jsdocReceiver };
+    expect(await answer(saying(...members), A, 't.m', site)).toBe(want);
   });
 });
