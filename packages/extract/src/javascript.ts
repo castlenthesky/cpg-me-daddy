@@ -3,11 +3,11 @@
 // I5). It reads declarations, ESM imports, `export ... from` and calls by the TypeScript adapter's
 // rules where the grammars agree (typescript.ts, whose additive branches key on shapes only the
 // javascript grammar produces), and adds what is JavaScript's alone: require() imports under the
-// file's require names (`forFile`; javascript-requires.ts, with those in a function or a block), the
-// CommonJS exports rule, its own MODULE name, language and CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267). Not given to a
-// JavaScript file (gap rows, trackingId BMO-170): types, JSDoc, ES5 class patterns, `using`
-// declarations. Its statement tier is TypeScript's (typescript-statements.ts `javascriptStatements`,
-// loop 13 decision 589).
+// file's require names (`forFile`; javascript-requires.ts), the CommonJS exports rule, its own MODULE
+// name, language and CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267).
+// Not given to a JavaScript file (gap rows, trackingId BMO-170): types, ES5 class patterns, `using`
+// declarations, and JSDoc but for what it says of a call's receiver (jsdoc-facts.ts, issue 125). Its
+// statement tier is TypeScript's (typescript-statements.ts `javascriptStatements`, loop 13 decision 589).
 import type { WorkspacePath } from '@cpg/model';
 import type { ConstructGap, CoverageManifest, LanguageAdapter, SyntaxNode } from './contract';
 import { type ClassReader, liftClasses } from './class-expressions';
@@ -242,7 +242,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'type annotation',
     ['comment'],
-    'JSDoc types (@param {T}, @returns, @type, @template) are comments: no type_text, no return type',
+    'JSDoc types (@param {T}, @returns, @type, @template) are comments: no type_text, no return type in the graph. What a @param, a @type or a @returns says of a receiver is read (issue 125, jsdoc-view.ts)',
     'BMO-170',
   ),
   gap(
@@ -272,7 +272,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'require call outside the import forms',
     ['call_expression'],
-    'A require() of no form that stands outside every function, block and class field (`module.exports = require(m)`, `f(require(m))`, `require(m).p()`) is a CALL; and so is one anywhere with a second argument, a module that is no fixed string, or `?.`',
+    'A require() with a second argument, a module that is no fixed string, or `?.` is a CALL. What a variable holds that is given a require in any way but the forms is not known, though the require is an IMPORT (`T = require(m)`, `const T = x ? require(m) : require(n)`). One in the value a class extends, or in the default of a top-level F2 pattern, is not read, as no call there is',
     'BMO-170',
   ),
   gap(
@@ -435,8 +435,8 @@ function makeAdapter(facts: RequireFacts): LanguageAdapter {
  * - `classify`: the TypeScript adapter's, except a module-level require statement (F1, F2 or F4 below,
  *   container `MODULE`), which declares nothing (its names are its IMPORT's bindings).
  * - `classifyExpression`: an F1, F2 or F4 module-level require statement, an F3 statement at any depth,
- *   and a require call that a function, a block or a class field holds (javascript-requires.ts, LATE
- *   REQUIRES) is its `ImportInfo` (never descended, so its require() is no CALL); anything else is
+ *   and any other require call (javascript-requires.ts, OTHER REQUIRES) is its `ImportInfo` (never
+ *   descended, so its require() is no CALL); anything else is
  *   `classifyExpression` (typescript.ts). An `import()` that is an operand of `<` or `>` through
  *   member accesses or `typeof` stays an IMPORT (owner decision 385); the TypeScript adapter gives
  *   nothing.

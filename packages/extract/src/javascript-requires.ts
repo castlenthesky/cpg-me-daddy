@@ -1,8 +1,9 @@
 // What a JavaScript file's `require` calls import (issues 125 and 126; the forms are javascript.ts's doc's).
 //
-// LATE REQUIRES. Every require call that a function, a block or a class field holds is an IMPORT of its own, at the
-// call, or at the statement that is no more than it. One a function or an instance's field holds is marked late
-// (`ImportInfo.late`): it loads when that code runs, if it ever does. One in a block of the top level loads with the file.
+// OTHER REQUIRES. Every require call that is no part of a statement the doc gives a form is an IMPORT of its own, at
+// the call, or at the statement that is no more than it: `module.exports = require('m')`, `f(require('m'))` and each
+// that a function, a block or a class field holds. One a function or an instance's field holds is marked late
+// (`ImportInfo.late`): it loads when that code runs, if it ever does. Any other loads with the file.
 //
 // THEIR NAMES. `const T = require('m')`, `const { A: T } = require('m')` and `const T = require('m').A` in a function or
 // block bind T for that scope alone (ECMA-262 14.3, 8.2). Where T is surely that, each use of it reads as
@@ -195,7 +196,7 @@ function requireMemberImport(
 export interface RequireFacts {
   /** The names its `require` calls are read under. */
   readonly requireNames: ReadonlySet<string>;
-  /** Each IMPORT of the module-level forms and of LATE REQUIRES, by its node's key. */
+  /** Each IMPORT of the module-level forms and of OTHER REQUIRES, by its node's key. */
   readonly forms: ReadonlyMap<string, ImportInfo>;
   /** What THEIR NAMES read as, by where each use starts. */
   readonly names: ReadonlyMap<number, string>;
@@ -279,9 +280,9 @@ export function requiresOf(root: SyntaxNode): RequireFacts {
   }
   const rewritten = rewrittenOf(root, open);
   for (const key of rewritten) forms.delete(key);
-  const late = new LateRequires(root, requireNames, rewritten);
-  for (const [key, info] of late.forms) forms.set(key, info);
-  return { requireNames, forms, names: late.names, receivers: late.receivers };
+  const others = new OtherRequires(root, requireNames, new Set(forms.keys()));
+  for (const [key, info] of others.forms) forms.set(key, info);
+  return { requireNames, forms, names: others.names, receivers: others.receivers };
 }
 
 /** The keys of `statements`, all at the top of the file, that bind a name some code writes. */
@@ -326,15 +327,7 @@ export const requireAlone = (module: string): ImportInfo => ({
   bindings: [],
 });
 
-const COMPOUND =
-  /^(?:statement_block|(?:if|for|for_in|while|do|try|switch|with|labeled)_statement)$/;
 const USE = /^(?:shorthand_property_)?identifier$/;
-
-/** Where the walk is: inside a function, a block or a class field, and in code that runs after the file has loaded. */
-interface Place {
-  readonly isNested: boolean;
-  readonly isLate: boolean;
-}
 
 /** A require call and the names its declarator, if any, gives it. */
 interface Found {
@@ -352,12 +345,20 @@ interface LocalName {
   isSure: boolean;
 }
 
+/** Whether `child` of `node` runs after the code around `node` has. */
+function runsLater(child: SyntaxNode, node: SyntaxNode): boolean {
+  // A computed name runs where its class or object stands.
+  if (child.type === 'computed_property_name') return false;
+  if (FUNCTION.has(node.type)) return node.type !== 'class_static_block';
+  return isClassField(node) && !isStatic(node);
+}
+
 const EVAL = /\beval\s*\(/;
 const isSameScope = (a: Scope, b: Scope): boolean =>
   a.kind === b.kind && nodeKey(a.node) === nodeKey(b.node);
 
-/** LATE REQUIRES and THEIR NAMES, above. */
-class LateRequires {
+/** OTHER REQUIRES and THEIR NAMES, above. */
+class OtherRequires {
   readonly forms = new Map<string, ImportInfo>();
   readonly names = new Map<number, string>();
   readonly receivers = new Map<string, string>();
@@ -371,12 +372,12 @@ class LateRequires {
   constructor(
     private readonly root: SyntaxNode,
     private readonly requireNames: ReadonlySet<string>,
-    /** The statements at the top of the file to read as one of a block. */
-    private readonly rewritten: ReadonlySet<string>,
+    /** The statements at the top of the file that are forms. */
+    private readonly own: ReadonlySet<string>,
   ) {
     this.module = moduleScope(root);
     if (root.type !== 'program') return;
-    this.walk(root, { isNested: false, isLate: false }, new ScopePath());
+    this.walk(root, false, new ScopePath());
     if (this.local.size > 0) this.readUses();
     for (const { call, info, isLate } of this.found) {
       const bindings = info.bindings.map((entry) => this.named(entry));
@@ -387,30 +388,20 @@ class LateRequires {
     }
   }
 
-  private walk(node: SyntaxNode, place: Place, scopes: ScopePath): void {
+  private walk(node: SyntaxNode, isLate: boolean, scopes: ScopePath): void {
     const before = scopes.enter(node);
-    if (!place.isNested || !this.read(node, place, scopes)) {
-      for (const child of node.namedChildren) {
-        this.walk(child, this.placeOf(child, node, place), scopes);
-      }
+    // The defaults of a form's pattern are no part of the form.
+    const parts = this.own.has(nodeKey(node))
+      ? codeChildren(node).flatMap((each) => each.childForFieldName('name')?.namedChildren ?? [])
+      : node.namedChildren;
+    if (!this.take(node, isLate, scopes)) {
+      for (const child of parts) this.walk(child, isLate || runsLater(child, node), scopes);
     }
     scopes.path.length = before;
   }
 
-  private placeOf(child: SyntaxNode, node: SyntaxNode, place: Place): Place {
-    // A computed name runs where its class or object stands.
-    if (child.type === 'computed_property_name') return place;
-    if (FUNCTION.has(node.type)) {
-      return { isNested: true, isLate: place.isLate || node.type !== 'class_static_block' };
-    }
-    if (COMPOUND.test(child.type) || this.rewritten.has(nodeKey(child))) {
-      return { ...place, isNested: true };
-    }
-    return isClassField(node) ? { isNested: true, isLate: place.isLate || !isStatic(node) } : place;
-  }
-
   /** Reads `node` if it is a require, or the declarator or statement of one: whether the walk ends there. */
-  private read(node: SyntaxNode, { isLate }: Place, scopes: ScopePath): boolean {
+  private take(node: SyntaxNode, isLate: boolean, scopes: ScopePath): boolean {
     const names = this.requireNames;
     const alone = requireStatementModule(node, names);
     if (alone !== undefined) {
@@ -432,7 +423,7 @@ class LateRequires {
         this.local.set(entry, { scope, at: only.nameNode.startIndex, uses: [], isSure: true });
       }
       // A default of the pattern may hold another.
-      for (const part of name.namedChildren) this.walk(part, { isNested: true, isLate }, scopes);
+      for (const part of name.namedChildren) this.walk(part, isLate, scopes);
       return true;
     }
     const module = requireModule(node, names);

@@ -410,6 +410,93 @@ const L = class extends f { static m() { return ${load}('./tool').make({ m() {} 
 (class { m() { const T = ${load}('./tool'); return new T(); } });
 module.exports = class Main { m() { const T = ${load}('./tool'); return new T(function () {}); } };`;
 
+const findingsOf = async (rule: string, files: Files): Promise<readonly string[]> =>
+  analyze(await graphOf(files), ANALYZE_DEFAULTS)
+    .findings.filter(({ ruleId }) => ruleId === rule)
+    .map(({ severity, message }) => `${severity} ${message}`);
+const cycleOf = (body: string): Files => ({
+  'a.js': `class A {}\nmodule.exports = A;\n${body}`,
+  'b.js': `const A = require('./a');\nmodule.exports = class B extends A {};`,
+});
+const withPackage = (main: string): Files => ({
+  'package.json': '{"name":"w","private":true,"main":"main.js","dependencies":{"left-pad":"1"}}',
+  'main.js': main,
+});
+
+describe('a require that stands in an expression at the top of the file is an import too (126)', () => {
+  const TOOL = '1 ./tool -> tool.js';
+  it.each([
+    ['what the file exports', `module.exports = require('./tool');`, [TOOL]],
+    ['one of its exports', `exports.T = require('./tool');`, [TOOL]],
+    ['a property of them', `module.exports = { T: require('./tool') };`, [TOOL]],
+    ['an argument', `use(require('./tool'));`, [TOOL]],
+    ['a later assignment', `let T; T = require('./tool');`, [TOOL]],
+    ['parentheses', `const T = (require('./tool'));`, [TOOL]],
+    ['what new makes', `const t = new (require('./tool'))();`, [TOOL]],
+    ['an array pattern', `const [a] = require('./tool');`, [TOOL]],
+    ['a pattern that names nothing', `const { a: { b } } = require('./tool');`, [TOOL]],
+    ['a default of a pattern', `const { a = require('./tool') } = {};`, [TOOL]],
+    [
+      'either of two',
+      `const T = process.env.X ? require('./tool') : require('./other');`,
+      [TOOL, '1 ./other -> other.js'],
+    ],
+    ['a module that is not there', `use(require('./gone'));`, ['1 ./gone -> ? module-not-found']],
+    ['not one whose module no one can tell', `use(require(name));`, []],
+    ['not one of another require', `use(loader.require('./tool'));`, []],
+  ])('%s', async (_what, main, want) => {
+    expect(await importsIn({ ...LIB, 'main.js': main }, 'main.js')).toEqual(want);
+  });
+
+  it('a call on it is linked', async () => {
+    const main = `require('./tool').make();
+require('./many').help();
+require('./many').Tool.make();
+new (require('./tool'))().run();`;
+    expect(await calls(main)).toEqual([
+      '1 make -> tool.js/Tool#make',
+      '2 help -> many.js/help',
+      '3 make -> many.js/Tool#make',
+      '4 run -> tool.js/Tool#run',
+      "4 require('./tool') -> tool.js/Tool",
+    ]);
+  });
+
+  it('a variable that it may be one value of links to nothing', async () => {
+    const main = `let T; T = require('./tool'); T.make();
+const U = process.env.X ? require('./tool') : require('./other'); U.make();
+function f(T) { T.make(); }`;
+    expect(await calls(main)).toEqual([
+      '1 make -> ? receiver-unknown',
+      '2 make -> ? receiver-unknown',
+      '3 make -> ? receiver-unknown',
+    ]);
+  });
+
+  it('a package that only such a require loads is used', async () => {
+    for (const main of [`module.exports = require('left-pad');`, `require('left-pad')('w');`]) {
+      expect(await findingsOf('unused-dependency', withPackage(main))).toEqual([]);
+    }
+  });
+
+  it('a file that exports another is read again when either changes', async () => {
+    const shim = `module.exports = require('./tool');`;
+    const main = `const T = require('./shim');\nT.make();`;
+    const w = await watching({ ...LIB, 'shim.js': shim, 'main.js': main });
+    expect([await w.calls('main.js'), await w.imports('shim.js')]).toEqual([
+      ['2 make -> tool.js/Tool#make'],
+      [TOOL],
+    ]);
+    await w.write('shim.js', shim.replace('tool', 'other'));
+    expect([await w.calls('main.js'), await w.imports('shim.js')]).toEqual([
+      ['2 make -> other.js/Other#make'],
+      ['1 ./other -> other.js'],
+    ]);
+    await w.remove('other.js');
+    expect(await w.imports('shim.js')).toEqual(['1 ./other -> ? module-not-found']);
+  });
+});
+
 describe('what the file declares is the same whatever its functions require (125)', () => {
   const DECLARED = /^(?:METHOD|PARAM|TYPE_DECL|MEMBER|STATEMENT|CONTROL_STRUCTURE|RETURN|SYMBOL)$/;
   const declared = async (load: string) => {
@@ -446,18 +533,6 @@ new Main().run();`;
   });
 });
 
-const findingsOf = async (rule: string, files: Files): Promise<readonly string[]> =>
-  analyze(await graphOf(files), ANALYZE_DEFAULTS)
-    .findings.filter(({ ruleId }) => ruleId === rule)
-    .map(({ severity, message }) => `${severity} ${message}`);
-const cycleOf = (body: string): Files => ({
-  'a.js': `class A {}\nmodule.exports = A;\n${body}`,
-  'b.js': `const A = require('./a');\nmodule.exports = class B extends A {};`,
-});
-const withPackage = (main: string): Files => ({
-  'package.json': '{"name":"w","private":true,"main":"main.js","dependencies":{"left-pad":"1"}}',
-  'main.js': main,
-});
 const withOne = (body: string): Files => ({
   ...LIB,
   'one.js': `function only() {}\nmodule.exports = only;`,

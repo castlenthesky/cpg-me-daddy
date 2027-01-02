@@ -115,7 +115,7 @@ REAL (loop 13 decisions 630, 642 and 643, sprint 13Y-a): a TypeScript namespace 
 - Whether a namespace holds a value follows the TypeScript compiler, which `opened-scopes.test.ts` runs. Change the rule only with that test.
 - `engine-namespaces.test.ts` compares a namespace's whole graph with that of the same code at the top level. A new kind of node, edge or site belongs in its BODY.
 
-REAL (issues 125 and 126): a `require` in a function or a block of a JavaScript file. `src/javascript-requires.ts` (its header states the rules) finds them all, and `treeFor` gives a view in which a name that surely holds the module reads as `requiredName(..)` of `@cpg/model`. The resolver knows such a name for an import, so no later step has a rule of its own. What to know before you change it:
+REAL (issues 125 and 126): each `require` with a fixed string of a JavaScript file, wherever it stands. `src/javascript-requires.ts` (its header states the rules) finds all that are no statement of a form, and `treeFor` gives a view in which a name that surely holds the module reads as `requiredName(..)` of `@cpg/model`. The resolver knows such a name for an import, so no later step has a rule of its own. What to know before you change it:
 
 - `writtenText`, not `text`, for anything the graph stores. `engine-js-requires.test.ts` compares the ids and names of a file's declarations with those of the same file whose `require` is another function; a new place where a name stands belongs in its `main`.
 - A rule that asks whether a receiver's text is a name must ask `isNamePath` (`src/view-names.ts`): these names hold `:` and `%`.
