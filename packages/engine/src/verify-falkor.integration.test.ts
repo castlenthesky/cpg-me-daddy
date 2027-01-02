@@ -18,9 +18,11 @@ import {
 } from '@cpg/store';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { HARNESS_PORT, harnessAvailable, openTestGraph } from '../../store/test/support/falkordb';
+import { canonicalLines } from '../test/support/index-removal-cases';
 import {
   checkOf,
   indexWith,
+  put,
   treeIn,
   VERIFY_FILES,
   verifyDiskCases,
@@ -98,6 +100,16 @@ const ordered = (p: GraphPayload): GraphPayload => ({
   ),
 });
 
+/** A package.json. */
+const manifest = (name: string, dependencies: Record<string, string>): string =>
+  JSON.stringify({ name, version: '1.0.0', main: 'index.ts', dependencies });
+/** The packages the IMPORTs of `payload` reach. */
+const importsOf = (payload: GraphPayload): string[] =>
+  payload.edges
+    .filter((edge) => edge.type === 'IMPORTS_PACKAGE')
+    .map((edge) => edge.target)
+    .toSorted();
+
 describe.skipIf(!available)('verify and inspect read FalkorDB, not memory (decision 198b)', () => {
   const roots: string[] = [];
   afterEach(async () => {
@@ -125,6 +137,43 @@ describe.skipIf(!available)('verify and inspect read FalkorDB, not memory (decis
     } finally {
       await session.close();
     }
+  });
+
+  // Issue 114: a PACKAGE is keyed on its purl, which the whole-graph read did not return for an edge's ends.
+  it('a workspace with packages reads back as the memory store holds it, also after an edit and a re-index', async () => {
+    const root = await treeIn(roots, {
+      'package.json': JSON.stringify({ name: 'root', private: true, workspaces: ['packages/*'] }),
+      'packages/lib/package.json': manifest('@acme/lib', { zod: '^3.0.0' }),
+      'packages/lib/index.ts': "import { z } from 'zod';\nexport const one = z.number();\n",
+      'packages/app/package.json': manifest('@acme/app', { '@acme/lib': '*', yaml: '^2.0.0' }),
+      'packages/app/index.ts':
+        "import { one } from '@acme/lib';\nimport { parse } from 'yaml';\nparse(String(one));\n",
+    });
+    const falkor = await testGraph('verify packages');
+    /** One `cpg` process: indexes the tree, then reads FalkorDB and its own memory store. */
+    const indexed = async () => {
+      const memory = createMemoryStore({ id: 'memory' });
+      const engine = falkor.engine(memory);
+      await indexWith(engine, TARGET, root);
+      const session = await engine.connect(TARGET, { readOnly: true });
+      try {
+        return { falkor: await engine.inspect(session, { root }), memory: await memory.readAll() };
+      } finally {
+        await session.close();
+      }
+    };
+
+    const first = await indexed();
+    expect(importsOf(first.falkor)).toEqual(['pkg:npm/%40acme/lib', 'pkg:npm/yaml', 'pkg:npm/zod']);
+    expect(first.falkor).toStrictEqual(ordered(first.memory));
+
+    await put(root, {
+      'packages/app/package.json': manifest('@acme/app', { yaml: '^2.0.0', zod: '^3.0.0' }),
+      'packages/app/index.ts': "import { z } from 'zod';\nexport const two = z.string();\n",
+    });
+    const second = await indexed();
+    expect(importsOf(second.falkor)).toEqual(['pkg:npm/zod', 'pkg:npm/zod']);
+    expect(canonicalLines(second.falkor)).toEqual(canonicalLines(second.memory));
   });
 
   it('a FILE deleted in FalkorDB behind the engine fails filesystem-reconciliation (planted)', async () => {
