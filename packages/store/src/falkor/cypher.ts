@@ -38,6 +38,7 @@ import type {
   WritePlanner,
 } from '../contract';
 import { storeError } from '../error';
+import { KEY_PROPS } from './key-props';
 import { notImplemented } from './not-implemented';
 import type { CypherPlannerOptions } from './types';
 
@@ -143,10 +144,9 @@ interface EndpointShape {
   readonly keyProp: string;
 }
 
-/** `:CPG {id}` when co-labelled, else the label's own declared key; never a bare kind label (INV-22). */
+/** The label's declared key, on `:CPG` when co-labelled; never a bare kind label (INV-22). */
 function endpointShape(spec: NodeLabelSpec): EndpointShape {
-  if (spec.cpgCoLabel) return { matchLabel: 'CPG', keyProp: 'id' };
-  return { matchLabel: spec.label, keyProp: singleKey(spec) };
+  return { matchLabel: spec.cpgCoLabel ? 'CPG' : spec.label, keyProp: singleKey(spec) };
 }
 
 /** A WorkspacePath other than the root. */
@@ -290,11 +290,6 @@ const RESOLVE_NODE_PROPERTIES: readonly string[] = [
   'base_resolution_reason',
   'base_target_symbol',
   'base_target_module',
-];
-
-/** The distinct single-property key names declared across all schema node labels. */
-const KEY_PROPS: readonly string[] = [
-  ...new Set(NODE_LABELS.flatMap((spec) => spec.key.slice(0, 1))),
 ];
 
 /** Cypher expression reading a matched target node `_m`'s key property named by `_e.keyProp`. */

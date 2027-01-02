@@ -5,7 +5,7 @@
 // (packages/sink/src/file-writes.ts) as the reference for the not-applied receipts.
 
 import type { NodeLabel, WorkspacePath } from '@cpg/model';
-import { isWorkspacePath, makeNodeId, NODE_LABELS } from '@cpg/model';
+import { EDGE_TYPES, isWorkspacePath, makeNodeId, NODE_LABELS, nodeSpec } from '@cpg/model';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   AuditEntry,
@@ -1368,8 +1368,8 @@ describe('readFile: rows it cannot place are skipped', () => {
 // `labels` per label, the CPG co-label included, `relTypes` per type, nodeCount, relCount); the
 // other read without `from`/`to` is the ceiling (one row, `top`: the highest internal id, null when
 // empty); a window read has `from` (inclusive) and `to` (exclusive) and is the edge read when its
-// Cypher contains `->` (rows: type, props and the endpoints' labels, id, path, fqn and name, as
-// readFile's), else the node read (rows: labels, props). A window answers ONE row holding its rows
+// Cypher contains `->` (rows: type, props and the endpoints' labels and the key properties the statement
+// returns, as readFile's), else the node read (rows: labels, props). A window answers ONE row holding its rows
 // as the list `rows` (INV-31, BMO-203). Expected payloads come from the types.ts text and
 // MemoryStore's shape, never from a run.
 interface FakeNode {
@@ -1403,12 +1403,18 @@ const fedge = (
   props,
   to,
 });
-const endpoint = (prefix: 'from' | 'to', node: FakeNode | undefined): Record<string, unknown> => ({
+/** One end of an edge as the statement asks for it: a key property it does not return is not in the row. */
+const endpoint = (
+  { cypher }: Call,
+  prefix: 'from' | 'to',
+  node: FakeNode | undefined,
+): Record<string, unknown> => ({
   [`${prefix}Labels`]: node?.labels ?? [],
-  [`${prefix}Id`]: node?.props['id'] ?? null,
-  [`${prefix}Path`]: node?.props['path'] ?? null,
-  [`${prefix}Fqn`]: node?.props['fqn'] ?? null,
-  [`${prefix}Name`]: node?.props['name'] ?? null,
+  ...Object.fromEntries(
+    [...cypher.matchAll(/(\w+): [nm]\.(\w+)/g)]
+      .filter(([, column]) => column?.startsWith(prefix))
+      .map(([, column, prop]) => [column, node?.props[prop ?? ''] ?? null]),
+  ),
 });
 const windowOf = (call: Call): readonly [number, number] | undefined => {
   const from = call.params?.['from'];
@@ -1449,10 +1455,10 @@ function fakeGraph(nodes: readonly FakeNode[], edges: readonly FakeEdge[] = []):
         edges
           .filter((x) => inside(x.from))
           .map((x) => ({
-            ...endpoint('from', byNid.get(x.from)),
+            ...endpoint(call, 'from', byNid.get(x.from)),
             type: x.type,
             props: { ...x.props },
-            ...endpoint('to', byNid.get(x.to)),
+            ...endpoint(call, 'to', byNid.get(x.to)),
           })),
       );
     }
@@ -1477,6 +1483,54 @@ const readKinds = (calls: readonly Call[]): string[] =>
     if (isCeiling(call)) return 'ceiling';
     return `${isEdgeRead(call) ? 'edges' : 'nodes'} ${(windowOf(call) ?? []).join('-')}`;
   });
+
+/** A node of `label` keyed `key`, its other properties never the key. */
+const keyed = (nid: number, label: NodeLabel, key: string): FakeNode => {
+  const spec = nodeSpec(label);
+  return fnode(nid, [...(spec?.cpgCoLabel === true ? ['CPG'] : []), label], {
+    name: `not the key of ${key}`,
+    [spec?.key[0] ?? '']: key,
+  });
+};
+const idOf = (label: NodeLabel, key: string): string =>
+  label === 'FILE'
+    ? makeNodeId({ form: 'file', path: wp(key) })
+    : label === 'DIRECTORY'
+      ? makeNodeId({ form: 'directory', path: wp(key) })
+      : key;
+
+// Issue 114: a PACKAGE is keyed on its purl, which neither edge read returned: readAll refused the graph and
+// readFile left the edge out. Every pair of labels the schema lets an edge join, each end on its label's key.
+describe('an edge read returns whatever property either end is keyed on (issue 114)', () => {
+  const PAIRS = EDGE_TYPES.flatMap((spec) =>
+    spec.from.flatMap((from) => spec.to.map((to) => [from, spec.type, to] as const)),
+  );
+  it.each(PAIRS)('readAll: %s -%s-> %s', async (from, type, to) => {
+    const { store } = await openStore(
+      fakeGraph([keyed(0, from, 'src/one'), keyed(1, to, 'src/two')], [fedge(0, type, 1)]),
+    );
+    expect((await store.readAll()).edges).toEqual([
+      { source: idOf(from, 'src/one'), target: idOf(to, 'src/two'), type },
+    ]);
+  });
+
+  // readFile starts at the FILE and its :CPG nodes, so no edge it reads leaves any other label.
+  const LEAVING = PAIRS.filter(([from]) => from === 'FILE' || nodeSpec(from)?.cpgCoLabel === true);
+  it.each(LEAVING)('readFile: %s -%s-> %s', async (fromLabel, type, toLabel) => {
+    const ends = [keyed(0, fromLabel, 'src/one'), keyed(1, toLabel, 'src/two')] as const;
+    const { store } = await openStore((call) =>
+      isEdgeRead(call)
+        ? collected(
+            [],
+            [{ ...endpoint(call, 'from', ends[0]), type, ...endpoint(call, 'to', ends[1]) }],
+          )
+        : collected([], []),
+    );
+    expect((await store.readFile(FILE)).edges).toEqual([
+      { type, fromLabel, fromKey: 'src/one', toLabel, toKey: 'src/two', properties: {} },
+    ]);
+  });
+});
 
 describe('readAll: the whole graph, paged by internal id windows (decision 198a)', () => {
   const DIR = fnode(0, ['DIRECTORY'], { path: '.', name: '.', status: 'ready' });
