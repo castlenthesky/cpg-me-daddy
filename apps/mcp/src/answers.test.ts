@@ -104,6 +104,8 @@ describe('graph_status', () => {
           node_status: { ready: 3, stale: 1 },
           unparsed_files: 0,
           not_ready_files: 0,
+          // Issue 127: no CALL node.
+          unlinked_calls: { total: 0, by_reason: {}, external: 0, of_calls: 0 },
         },
         error_files: { total: 0, truncated: false, files: [] },
         // Sprint 90h: m2 is stale, but a METHOD: only FILE nodes are listed.
@@ -192,9 +194,49 @@ describe('graph_status', () => {
         node_status: {},
         unparsed_files: 0,
         not_ready_files: 0,
+        unlinked_calls: { total: 0, by_reason: {}, external: 0, of_calls: 0 },
       },
       error_files: { total: 0, truncated: false, files: [] },
       stale_files: { total: 0, truncated: false, files: [] },
+    });
+  });
+
+  it('counts the calls with no CALLS edge by reason, the external ones apart, and stays whole (issue 127)', async () => {
+    const calls: GraphPayload = {
+      seq: -1,
+      nodes: [
+        { id: 's', type: 'SYMBOL', data: { fqn: 'a.f' } },
+        { id: 'c1', type: 'CALL', data: { file: 'a.js' } },
+        {
+          id: 'c2',
+          type: 'CALL',
+          data: {
+            file: 'a.js',
+            resolution_status: 'unresolved',
+            resolution_reason: 'receiver-unknown',
+          },
+        },
+        {
+          id: 'c3',
+          type: 'CALL',
+          data: { file: 'a.js', resolution_status: 'external', resolution_reason: 'builtin' },
+        },
+      ],
+      edges: [{ source: 'c1', target: 's', type: 'CALLS' }],
+    };
+    const env = await graphStatus(source(READY, () => Promise.resolve(calls)));
+    expect(env).toMatchObject({
+      partial: false,
+      result: {
+        counts: {
+          unlinked_calls: {
+            total: 1,
+            by_reason: { 'receiver-unknown': 1 },
+            external: 1,
+            of_calls: 3,
+          },
+        },
+      },
     });
   });
 

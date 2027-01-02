@@ -126,7 +126,7 @@ export type {
 // The graph read as an impact question: path_between's search (C-MCP I-33), shared with `cpg impact`.
 export { callIndexOf, followAliases, resolveTarget } from './reach/calls';
 export type { CallEdge, CallIndex, CallSite, ResolvedTarget, Target } from './reach/calls';
-export { frontierOf } from './reach/frontier';
+export { frontierOf, unattributedCalls } from './reach/frontier';
 export { entryNotReady, fileNotReady, indexOf } from './reach/graph-index';
 export type { Declaration, FileEntry, GraphIndex } from './reach/graph-index';
 export {

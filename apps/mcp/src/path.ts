@@ -33,6 +33,7 @@ import {
   str,
   admittedRows,
   depthLimited,
+  unattributedCalls,
   unreadableIn,
   STATEMENT,
 } from '@cpg/engine';
@@ -307,6 +308,9 @@ export function noCodeAt(file: string, line: number): string {
  *      by step 2's rule in the walk's own layers and direction (ambiguous CALLS and ALIAS_OF
  *      included), to a node the search did not visit at any depth. A step to a visited node can
  *      reach nothing the answer lacks. The node's other kinds are read as for any visited node.
+ *    - unattributed-call (issue 127; backward with calls): R3's, over the visited nodes but `to`: an
+ *      unvisited CALL with no CALLS edge that names one of them. Forward needs none: the calls of each
+ *      body reached are visited, and count as call-no-edge.
  *    - budget: each node queued and not expanded when the budget stopped the search.
  * 6. Verdict: PATH_VERDICTS.found when a path was found; else frontier when the frontier's total is
  *    above 0; else complete. Never "unreachable".
@@ -517,7 +521,15 @@ export async function pathBetween(source: GraphSource, args: PathArgs): Promise<
     toDepth !== undefined
       ? enumeratePaths(index, { levels, dag, depth, fromId, toId, toDepth, wanted })
       : [];
-  const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, [], [], toId);
+  const loose =
+    direction === 'backward' && chosen.has('calls')
+      ? unattributedCalls(
+          index,
+          payload,
+          order.filter((id) => id !== toId),
+        )
+      : [];
+  const frontier = frontierOf(index, calls, chosen, order, budgetLeft, atLimit, loose, [], toId);
   const verdict = found
     ? PATH_VERDICTS.found
     : frontier.total > 0
@@ -1297,7 +1309,7 @@ export function pathBetweenDescription(): string {
     'The shortest paths between two nodes over the layers you choose, made only of edges the graph holds. from and to are a node id (a declaration from find_symbol or file_outline, a call, an import, a parameter, a statement) or an exact SYMBOL fqn.',
     'layers (default calls): calls (a body to its call sites IN_SCOPE, CALLS to the SYMBOL, DEFINES back to the declaration), imports (a declaration DECLARES an IMPORT, IMPORTS to the SYMBOL or LOADS to each module file it loads, DEFINES back, and DECLARES up to the enclosing declaration or down to a nested one), inherits (INHERITS_FROM to the SYMBOL, DEFINES back to the base), cfg (CFG), cdg (CDG) and dfg (REACHING_DEF). With calls and a statement layer, a statement reaches its calls (HAS_CALL) and a method its parameters (HAS_PARAM), so a path enters a callee through a calls step: crossing call. A dfg step from a module-level binding into a method is crossing module-data-flow. ALIAS_OF is followed as a re-export, though the graph does not write ALIAS_OF yet (the resolver follows re-exports itself).',
     'direction backward walks every step the other way (who reaches to). max_depth counts edges (default 40, at most 200); paths asks for up to 10 shortest paths, in a fixed order.',
-    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), methods with no statement tier, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
+    "An ambiguous call is several possible targets, never one chosen: each is followed, its step says status ambiguous and alternatives, and its path certain false. frontier counts and samples what the search could not follow: calls with no edge, import sites and bases with no edge, symbols no declaration defines, ambiguous aliases, calls to a class or a value (no edge to the code that runs), going backward the calls with no edge that name what was reached (unattributed-call), methods with no statement tier, the depth limit (a node at max_depth with a step to a node not visited) and the search budget. With no path the verdict is 'no path among the edges the graph holds' while the frontier is non-empty, else 'no path in these layers': never unreachable.",
     'Each path lists its nodes (id, label, name, file, range, the method it sits in) and its steps (edge type, source, target, whether walked along the edge, layer, status). notes in the answer say what a layer cannot show: dfg is statement-level in Python functions with a statement tier, nested ones included, and sparse elsewhere (TypeScript, JavaScript, module and class bodies), and cfg and cdg exist in Python, TypeScript and JavaScript functions with a statement tier, nested ones included (not in inline functions).',
     "Without to, the reach mode answers impact: what the walk reaches from from, by default backward over calls and imports. By default (calls, imports and inherits only) it is the impact view: the declarations (modules, classes, functions, members) that depend on from, grouped by file and ranked by hops (the declarations on the way, a direct caller or importer is 1), each a row [hops, kind, name, line, via, certain] under columns, with declarations, files and by_distance for the whole answer, the frontier, and a cut that says what the page left out. A file target (a path or a FILE id) stands for its module and seeds every declaration in the file. max_hops and path narrow the view to nearer declarations or one file or directory; limit (default 100) and cursor page it. view 'rows' returns the full answer instead, every node reached with its distance, via and certain, paged by limit (default 50, at most 200) and cursor; it is the default when cdg or dfg is chosen. It follows dependencies only: backward is what depends on from (callers, importers, the module or method that declares or contains it, subclasses, the statements a definition reaches or a condition controls), forward is what from depends on; it never walks from a member to its siblings. cfg is refused there (execution order is not dependence; use cdg and dfg), and works with to. complete is true only when the frontier is empty and the graph is ready, readable in the languages the answer holds, with no stale code on the way: the verdict names the first cause otherwise ('a lower bound: the frontier counts what the search could not follow', still indexing, partly unreadable, or code changed on disk), else 'every node these layers reach within max_depth' or 'complete and empty'. Backward, the frontier also counts calls and import sites the resolver has not linked that could depend on what was reached (unattributed-call, unattributed-import). paths, and view, max_hops and path, apply only without to (view only in the reach mode; max_hops and path only in the impact view; else invalid-arguments).",
     'Flow questions at a line: instead of from, pass at { file, line, column? } (without to) and the reach mode starts from the statement that line starts. With max_depth 1: what reaches this use is layers [dfg] direction forward; what this definition reaches is [dfg] backward; what controls this statement is [cdg] forward; what this statement controls is [cdg] backward (reach follows dependencies, so forward is what the statement depends on). Each dfg step names its variables. The answer adds located (file, line, column, scope: the function, class or module holding the line, freshness of the file on disk, candidates). Several statements on the line: no search, located.candidates lists them; ask again with from or a column. A line in code with no statement tier (a line inside a function written inline in a statement, a module or class body): no search, complete false and frontier no-statement-tier, never an empty complete answer. A line where no statement starts (blank, comment, decorator, inside a block) is invalid-arguments. A def or decorator line belongs to the code around the definition. A file changed on disk since it was indexed makes the answer partial and never complete. Under dfg, cfg or cdg, any code with no statement tier the walk touches is counted as no-statement-tier. With calls, imports or inherits only, at stands for the declaration around the line (a function, class or module) and located.used names it: there is no statement to locate, so no no-tier or several answer.',
