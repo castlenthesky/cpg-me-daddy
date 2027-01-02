@@ -18,7 +18,7 @@ import type { ImportBindingInfo, ImportInfo, SyntaxNode } from './contract';
 import { isClassField, isStatic } from './class-this';
 import { eachWrite, FUNCTION, moduleScope, type Scope, ScopePath } from './local-functions';
 import { localBindings, readStringLiteral, typeScriptAdapter } from './typescript';
-import { isAnyIn, unwrapCallee } from './typescript-views';
+import { isAnyIn, textOfFile, unwrapCallee } from './typescript-views';
 import { copyWith, renamedAs, spelledAs, writtenText } from './view-names';
 
 /** A node's identity: tree-sitter hands out a new object on every access. */
@@ -345,6 +345,15 @@ interface LocalName {
   isSure: boolean;
 }
 
+/** Where `text` has one of `names`, in order. */
+function placesOf(text: string, names: ReadonlySet<string>): readonly number[] {
+  const places: number[] = [];
+  for (const name of names) {
+    for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) places.push(at);
+  }
+  return places.toSorted((a, b) => a - b);
+}
+
 /** Whether `child` of `node` runs after the code around `node` has. */
 function runsLater(child: SyntaxNode, node: SyntaxNode): boolean {
   // A computed name runs where its class or object stands.
@@ -364,6 +373,8 @@ class OtherRequires {
   readonly receivers = new Map<string, string>();
   private readonly found: Found[] = [];
   private readonly module: Scope;
+  /** Where the code may write a require, in order. */
+  private readonly written: readonly number[];
   /** Each name a declarator of `found` gives that its scope binds once. */
   private readonly local = new Map<ImportBindingInfo, LocalName>();
   /** The require calls in the place of a name. */
@@ -376,6 +387,7 @@ class OtherRequires {
     private readonly own: ReadonlySet<string>,
   ) {
     this.module = moduleScope(root);
+    this.written = placesOf(textOfFile(root), requireNames);
     if (root.type !== 'program') return;
     this.walk(root, false, new ScopePath());
     if (this.local.size > 0) this.readUses();
@@ -389,6 +401,7 @@ class OtherRequires {
   }
 
   private walk(node: SyntaxNode, isLate: boolean, scopes: ScopePath): void {
+    if (!isAnyIn(this.written, node.startIndex, node.endIndex)) return;
     const before = scopes.enter(node);
     // The defaults of a form's pattern are no part of the form.
     const parts = this.own.has(nodeKey(node))

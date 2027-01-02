@@ -448,6 +448,22 @@ describe('a require that stands in an expression at the top of the file is an im
     expect(await importsIn({ ...LIB, 'main.js': main }, 'main.js')).toEqual(want);
   });
 
+  it.each([
+    ['blank lines', '\n\n  \n'],
+    ['a byte order mark', '\uFEFF\n'],
+    ['a shebang and an emoji', '#!/usr/bin/env node\n\n/* \u{1F600} */ '],
+  ])('a file that starts with %s', async (_what, start) => {
+    const main = `${start}use(require('./tool'));\nfunction f() { const O = require('./other'); O.make(); }`;
+    const files = { ...LIB, 'main.js': main };
+    const rows = [...(await importsIn(files, 'main.js')), ...(await callsIn(files, 'main.js'))];
+    expect(rows.map((row) => row.replace(/^\d+ /, ''))).toEqual([
+      './tool -> tool.js',
+      './other late -> other.js',
+      'use -> ? no-definition',
+      'make -> other.js/Other#make',
+    ]);
+  });
+
   it('a call on it is linked', async () => {
     const main = `require('./tool').make();
 require('./many').help();
