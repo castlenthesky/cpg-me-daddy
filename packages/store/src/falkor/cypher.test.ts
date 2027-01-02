@@ -114,10 +114,14 @@ const TOUCHED =
   'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _ts ' +
   'OPTIONAL MATCH (:CPG {file: $file})--(_tp:PACKAGE) ' +
   'WITH f, _ts, collect(DISTINCT _tp.purl) AS _tps WITH f, [_ts, _tps] AS _touched';
-const SCOPE_THEN_TOUCHED =
-  'MATCH (n:CPG {file: $file}) DELETE n ' +
-  'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
-const CARRY_TOUCHED = ', coalesce(head(_touchedSets), [[], []]) AS _touched';
+// Issue 113: `_touched` is as long as the old file's symbol list, so no clause that yields a row per
+// node or edge may carry it: the delete and every row clause run in a CALL that imports only `f`.
+const SCOPE_DELETE =
+  'CALL { WITH f MATCH (n:CPG {file: $file}) DELETE n RETURN count(*) AS _deleted } ' +
+  'WITH f, _touched';
+/** One row clause of a replace-file, in its CALL. */
+const inCall = (clause: string, name: string): string =>
+  `CALL { WITH f ${clause} RETURN count(*) AS _${name} } WITH f, _touched`;
 const deleteGuard = (carry: string): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
   'UNWIND CASE WHEN f IS NULL OR coalesce(f.code_seq, -1) < $seq THEN [1] ELSE [] END AS _ok';
@@ -325,16 +329,25 @@ describe('planScopeDelete', () => {
   });
 });
 
+/** Each compare of `$resolveEdges` in a statement: the edges it takes, its pattern, its type check. */
+const compares = (cypher: string): string[] =>
+  [
+    ...cypher.matchAll(
+      /UNWIND \$resolveEdges AS _e (.*?)OPTIONAL MATCH \(_n:CPG \{id: _e\.from\}\)(\S+) WHERE _n\.file = \$file AND (type\(_r\) = _e\.type)?/g,
+    ),
+  ].map(([, only_, pattern, type]) => [only_, pattern, type].join('; '));
+
 describe('plan(replace-file): one statement', () => {
-  it('opens with the outcome head, then the seq guard, the touched SYMBOLs, the scope delete, a count(*) barrier and the guard again (decision 200)', () => {
+  it('opens with the outcome head, then the seq guard, the touched SYMBOLs and the scope delete in its own CALL (decision 200)', () => {
     // Review fix (INV-13, INV-20): the FILE and the seq are checked inside the one statement, before
-    // the delete and again before any write, so a missing FILE or a stale seq writes nothing.
+    // the delete, and every later clause runs on the row the guard let through, so a missing FILE or
+    // a stale seq writes nothing.
     // INV-25: the SYMBOLs the file's nodes reach are collected before the scope delete removes
-    // those edges, and ride its aggregate as one list (collect DISTINCT: none when no node matched).
+    // those edges, and stay on that one row beside the delete's CALL (issue 113).
     // Decision 200: the outcome head reads the FILE first, by its key as a parameter; the chain
     // follows it whole, once, and the statement answers its one row last.
     const stmt = only(replace([]));
-    const chain = `${REPLACE_GUARD} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${REPLACE_GUARD}${CARRY_TOUCHED} `;
+    const chain = `${REPLACE_GUARD} ${TOUCHED} ${SCOPE_DELETE} `;
     expect(stmt.cypher.startsWith(`${OUTCOME_READ} `)).toBe(true);
     expect(count(stmt.cypher, chain)).toBe(1);
     expect(stmt.cypher).toMatch(STATEMENT_RETURN);
@@ -555,6 +568,34 @@ describe('plan(replace-file): one statement', () => {
     }
   });
 
+  // Issue 113: once per resolve edge the compare reads the edges of its source, and a big file's MODULE has one
+  // per declaration. Above 1,000 edges it runs once per resolve type the op has, its pattern naming that type
+  // alone. A small file has one compare for all: each more costs every unchanged file of a project.
+  it('revision-unchanged compares the resolve edges of a big op type by type, and of any other at once, in the plan and in planFileOutcome', () => {
+    const call = id('CALL', 'c');
+    const method = id('METHOD', 'm');
+    const withEdges = (total: number) =>
+      replace(
+        [row('CALL', call), row('METHOD', method, { name: 'm' }), symbol('p.f')],
+        [
+          ...Array.from({ length: total - 2 }, (_, line) =>
+            edge('REFERENCES', 'METHOD', method, 'SYMBOL', 'p.f', { line, column: 0 }),
+          ),
+          edge('CALLS', 'CALL', call, 'SYMBOL', 'p.f'),
+          edge('DEFINES', 'METHOD', method, 'SYMBOL', 'p.f'),
+        ],
+      );
+    for (const { cypher } of [only(withEdges(1000)), planFileOutcome(withEdges(1000), 5)]) {
+      expect(compares(cypher)).toEqual(['; -[_r]->(_m); type(_r) = _e.type']);
+    }
+    for (const { cypher } of [only(withEdges(1001)), planFileOutcome(withEdges(1001), 5)]) {
+      expect(compares(cypher)).toEqual([
+        "WITH _e WHERE _e.type = 'CALLS' ; -[_r:CALLS]->(_m); ",
+        "WITH _e WHERE _e.type = 'REFERENCES' ; -[_r:REFERENCES]->(_m); ",
+      ]);
+    }
+  });
+
   it('an error replace-file with another row, an edge or another FILE property is WRITE_SHAPE_VIOLATION at plan time (INV-26)', () => {
     const planner = createCypherPlanner();
     const err = fileOnly({ status: 'error', error_reason: 'x' });
@@ -593,11 +634,48 @@ describe('plan(replace-file): one statement', () => {
     );
     const sweepAt = stmt.cypher.indexOf(SWEEP);
     expect(count(stmt.cypher, SWEEP)).toBe(1);
-    // Two node clauses and one edge clause, each closed by a barrier that carries _touched.
-    expect(count(stmt.cypher, 'WITH f, _touched, count(*) AS _')).toBe(3);
+    // The delete, two node clauses and one edge clause, each in its CALL.
+    expect(count(stmt.cypher, '} WITH f, _touched ')).toBe(4);
     expect(stmt.cypher.lastIndexOf('SET n += row.props')).toBeLessThan(sweepAt);
     expect(stmt.cypher.lastIndexOf('SET r += row.props')).toBeLessThan(sweepAt);
     expect(stmt.params['symbols']).toEqual(['a#z', 'a#b']);
+  });
+
+  // Issue 113: carried on every row, the list made a replace cost rows x touched symbols (a 160,789
+  // row file 30.4 s and 5.7 GB, against 1.8 s and 0.8 GB with the clauses in their CALLs).
+  it('no clause that yields a row per node or edge carries the touched symbols (issue 113)', () => {
+    const { cypher } = only(
+      replace(
+        [
+          { label: 'SYMBOL', key: 'a#b', properties: { fqn: 'a#b' } },
+          row('MODULE', id('MODULE', 'm')),
+        ],
+        [
+          edge('DEFINES', 'MODULE', id('MODULE', 'm'), 'SYMBOL', 'a#b'),
+          edge('SOURCE_FILE', 'MODULE', id('MODULE', 'm'), 'FILE', FILE),
+        ],
+      ),
+    );
+    const chain = [
+      `${TOUCHED} ${SCOPE_DELETE}`,
+      inCall('UNWIND $nodes0 AS row MERGE (n:SYMBOL {fqn: row.key}) SET n += row.props', 'nodes0'),
+      inCall(
+        'UNWIND $nodes1 AS row CREATE (n:CPG:MODULE {id: row.key}) SET n += row.props',
+        'nodes1',
+      ),
+      inCall(
+        'UNWIND $edges0 AS row OPTIONAL MATCH (s:CPG {id: row.from}) WITH s, row ' +
+          'OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) MERGE (s)-[r:DEFINES]->(t) SET r += row.props',
+        'edges0',
+      ),
+      inCall(
+        'UNWIND $edges1 AS row OPTIONAL MATCH (s:CPG {id: row.from}) WITH s, row ' +
+          'OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t) SET r += row.props',
+        'edges1',
+      ),
+      SWEEP,
+    ].join(' ');
+    expect(cypher).toContain(chain);
   });
 });
 
@@ -632,7 +710,7 @@ describe('plan(replace-file): edges', () => {
     // OPTIONAL MATCH: a missing endpoint fails the MERGE (and the statement) instead of dropping
     // the row (review fix, INV-24: MemoryStore rejects a dangling edge).
     expect(stmt.cypher).toContain(
-      'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) ' +
+      'OPTIONAL MATCH (s:CPG {id: row.from}) WITH s, row OPTIONAL MATCH (t:SYMBOL {fqn: row.to}) ' +
         'MERGE (s)-[r:DEFINES]->(t) SET r += row.props',
     );
     expect(stmt.cypher).not.toMatch(/MATCH \(\w+:METHOD/);
@@ -650,10 +728,10 @@ describe('plan(replace-file): edges', () => {
     );
     expect(count(stmt.cypher, '[r:TAGGED_BY]')).toBe(2);
     expect(stmt.cypher).toContain(
-      'MATCH (s:SYMBOL {fqn: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+      'MATCH (s:SYMBOL {fqn: row.from}) WITH s, row OPTIONAL MATCH (t:TAG {name: row.to})',
     );
     expect(stmt.cypher).toContain(
-      'MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:TAG {name: row.to})',
+      'MATCH (s:CPG {id: row.from}) WITH s, row OPTIONAL MATCH (t:TAG {name: row.to})',
     );
   });
 
@@ -666,13 +744,10 @@ describe('plan(replace-file): edges', () => {
     );
     expect(stmt.cypher).toContain('MERGE (s)-[r:ALIAS_OF]->(t) SET r += row.props');
     expect(stmt.cypher).toContain(
-      'MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t)',
+      'MATCH (s:CPG {id: row.from}) WITH s, row OPTIONAL MATCH (t:FILE {path: row.to}) MERGE (s)-[r:SOURCE_FILE]->(t)',
     );
     expect(
-      unwindParam(
-        stmt,
-        'OPTIONAL MATCH (s:CPG {id: row.from}) WITH f, _touched, s, row OPTIONAL MATCH (t:FILE',
-      ),
+      unwindParam(stmt, 'OPTIONAL MATCH (s:CPG {id: row.from}) WITH s, row OPTIONAL MATCH (t:FILE'),
     ).toEqual([{ from: id('MODULE', '$root'), to: 'src/a.ts', props: {} }]);
     expect(stmt.cypher).not.toContain('CREATE (s)');
   });
@@ -811,7 +886,7 @@ describe('plan(replace-file): rejections', () => {
 });
 
 describe('plan(delete-file)', () => {
-  it('one statement: seq guard, scope delete, guard again, then the code tier record on the FILE when there is one', () => {
+  it('one statement: seq guard, scope delete in its own CALL, sweep, guard again, then the code tier record on the FILE when there is one', () => {
     // The guard UNWINDs a [1]-or-[] list (a `WITH f WHERE f IS NULL OR ...` after the OPTIONAL
     // MATCH did not stop the delete on falkordb v4.20.4), and the FILE's SET runs through FOREACH
     // (SET on a null f is an error there, not a no-op). Both checked live on cpg-test.
@@ -820,7 +895,7 @@ describe('plan(delete-file)', () => {
     const guard = deleteGuard;
     const stmt = only({ kind: 'delete-file', file: FILE, seq: 9 });
     const chain =
-      `${guard('')} ${TOUCHED} ${SCOPE_THEN_TOUCHED} ${guard(CARRY_TOUCHED)} ${SWEEP} ` +
+      `${guard('')} ${TOUCHED} ${SCOPE_DELETE} ${SWEEP} ` +
       `${guard(SWEPT)} FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       'SET x.code_seq = $seq, x.code_revision_id = null) ';
     expect(stmt.cypher.startsWith(`${OUTCOME_READ} `)).toBe(true);

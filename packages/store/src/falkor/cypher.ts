@@ -197,8 +197,8 @@ function nodeParamRows(spec: NodeLabelSpec, rows: readonly NodeRow[]): unknown[]
 
 /**
  * One UNWIND clause for an edge group, endpoints matched on their indexed key with the `WITH s, row`
- * barrier between the two MATCHes (INV-22; `carried` variables, e.g. the replace-file's `f` and
- * `_touched`, ride the barrier). Every edge MERGEs on (source, type, target) and its type's identity
+ * barrier between the two MATCHes (INV-22; `carried` variables, e.g. merge-filesystem's `removed`,
+ * ride the barrier). Every edge MERGEs on (source, type, target) and its type's identity
  * properties (controller decision 250) with a null-pruned `SET r +=`, as MemoryStore merges an
  * edge row (INV-24): rows repeating the whole identity merge, and a parallel row (another kind or
  * variable) MERGEs its own edge.
@@ -232,9 +232,12 @@ function edgeClause(group: EdgeGroup, param: string, carried: readonly string[] 
  * (checked on cpg-test: a stale delete-file still deleted the file's nodes).
  *
  * INV-25 sweep framing: the touched SYMBOLs (`TOUCHED`) must be read before the file scope deletes
- * the edges to them; a grouping key on the delete's aggregate would yield no row when the file had
- * no nodes, so `_touched` rides `collect(DISTINCT _touched)` (`AFTER_SCOPE_DELETE`) and is unpacked
- * via `CARRY_TOUCHED` behind the re-checked guard. `ORPHAN_SWEEP` deletes each swept SYMBOL's and
+ * the edges to them, and wait on the guard's one row until the sweep. `_touched` is as long as the
+ * old file's symbol list, and FalkorDB copies it into every row that carries it, so the delete and
+ * each row clause run in a CALL that imports only `f` (`perRow`): one row in, one row out, whatever
+ * they match or write, and none when the guard let none through. Carried on the rows instead, a
+ * replace cost rows x touched symbols (issue 113; v4.20.4, a file of 160,789 rows: 30.4 s and
+ * 5.7 GB, against 1.8 s and 0.8 GB). `ORPHAN_SWEEP` deletes each swept SYMBOL's and
  * its transient anchor's outgoing edges, then the nodes (never DETACH DELETE, INV-5), and ends in
  * an ungrouped aggregate (one row even when nothing was swept, binding `SWEPT`), so the guard is
  * re-checked after it and a statement that returns no row still means nothing was written.
@@ -246,8 +249,9 @@ const TOUCHED =
   'OPTIONAL MATCH (:CPG {file: $file})--(_t:SYMBOL) WITH f, collect(DISTINCT _t.fqn) AS _ts ' +
   'OPTIONAL MATCH (:CPG {file: $file})--(_tp:PACKAGE) ' +
   'WITH f, _ts, collect(DISTINCT _tp.purl) AS _tps WITH f, [_ts, _tps] AS _touched';
-const AFTER_SCOPE_DELETE = 'WITH count(*) AS _deleted, collect(DISTINCT _touched) AS _touchedSets';
-const CARRY_TOUCHED = ', coalesce(head(_touchedSets), [[], []]) AS _touched';
+/** A clause that yields a row per node or edge, run without `_touched` on them (see above). */
+const perRow = (clause: string, name: string): string =>
+  `CALL { WITH f ${clause} RETURN count(*) AS _${name} } WITH f, _touched`;
 const SWEPT = ', removedSymbolIds, removedPackageIds, sweepScaffoldNodes, sweepScaffoldEdges';
 const deleteGuard = (carry = ''): string =>
   `OPTIONAL MATCH (f:FILE {path: $file}) WITH f${carry} ` +
@@ -292,46 +296,77 @@ const TARGET_KEY = `CASE _e.keyProp ${KEY_PROPS.map((p) => `WHEN '${p}' THEN _m.
 const sameCarrier = (p: string): string =>
   `(_c.${p} = _k.${p} OR (_c.${p} IS NULL AND _k.${p} IS NULL))`;
 
-/**
- * Subquery deciding whether the file's stored resolve output equals `$resolveEdges` and
- * `$carriers` (decisions 138, 148, 155); runs only when `_cand` is true and binds `_same`.
- */
-const RESOLVE_OUTPUT_SAME =
-  'CALL { WITH _cand UNWIND CASE WHEN _cand THEN [1] ELSE [] END AS _go ' +
-  `CALL { OPTIONAL MATCH (:CPG {file: $file})-[_r]->() WHERE type(_r) IN [${RESOLVE_EDGE_TYPES.map((t) => `'${t}'`).join(', ')}] ` +
-  'RETURN count(_r) AS _se } ' +
-  `CALL { OPTIONAL MATCH (_c:CPG {file: $file}) WHERE ${RESOLVE_NODE_PROPERTIES.map((p) => `_c.${p} IS NOT NULL`).join(' OR ')} ` +
-  'RETURN count(_c) AS _sc } ' +
-  'CALL { UNWIND $resolveEdges AS _e OPTIONAL MATCH (_n:CPG {id: _e.from})-[_r]->(_m) ' +
-  `WHERE _n.file = $file AND type(_r) = _e.type AND _e.label IN labels(_m) AND ${TARGET_KEY} = _e.key ` +
-  'AND properties(_r) = _e.props WITH _e.i AS _i, count(_r) AS _hits ' +
-  'RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS _me } ' +
-  'CALL { UNWIND $carriers AS _k OPTIONAL MATCH (_c:CPG {id: _k.id}) ' +
-  `WHERE _c.file = $file AND ${RESOLVE_NODE_PROPERTIES.map(sameCarrier).join(' AND ')} ` +
-  'WITH _k.id AS _i, count(_c) AS _hits RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS _mc } ' +
-  'RETURN count(CASE WHEN _se = size($resolveEdges) AND _me = _se AND _sc = size($carriers) ' +
-  'AND _mc = _sc THEN 1 END) > 0 AS _same }';
+/** An op of more edges than this has its resolve edges compared type by type (issue 113). */
+const COMPARED_AT_ONCE = 1000;
 
 /**
- * Outcome head for replace-file: reads the FILE, decides no-file | stale-seq | revision-unchanged |
+ * How many of the op's resolve edges the file holds, bound as `as`: those of `type`, or of every type. Once
+ * per edge it reads the edges of the source, and a big file's MODULE has one per declaration, so there the
+ * pattern names the type and reads that type alone (issue 113; v4.20.4, a file of 605,070 rows: 3.0 s
+ * against 8.8 s). It never names several: FalkorDB then looks for each of them at every edge, 0.12 ms an edge
+ * against 0.016 ms.
+ */
+function resolveEdgesHeld(as: string, type?: string): string {
+  const [ofType, pattern, sameType] =
+    type === undefined
+      ? ['', '_r', 'type(_r) = _e.type AND ']
+      : [`WITH _e WHERE _e.type = '${type}' `, `_r:${type}`, ''];
+  return (
+    `CALL { UNWIND $resolveEdges AS _e ${ofType}` +
+    `OPTIONAL MATCH (_n:CPG {id: _e.from})-[${pattern}]->(_m) ` +
+    `WHERE _n.file = $file AND ${sameType}_e.label IN labels(_m) AND ${TARGET_KEY} = _e.key ` +
+    'AND properties(_r) = _e.props WITH _e.i AS _i, count(_r) AS _hits ' +
+    `RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS ${as} } `
+  );
+}
+
+/**
+ * Subquery deciding whether the file's stored resolve output equals `$resolveEdges`, `edges`' own, and
+ * `$carriers` (decisions 138, 148, 155); runs only when `_cand` is true and binds `_same`.
+ */
+function resolveOutputSame(edges: readonly EdgeRow[]): string {
+  const present = new Set<string>(edges.map(({ type }) => type));
+  const apart =
+    edges.length > COMPARED_AT_ONCE ? RESOLVE_EDGE_TYPES.filter((type) => present.has(type)) : [];
+  const held = apart.length === 0 ? ['_me'] : apart.map((type) => `_me_${type}`);
+  return (
+    'CALL { WITH _cand UNWIND CASE WHEN _cand THEN [1] ELSE [] END AS _go ' +
+    `CALL { OPTIONAL MATCH (:CPG {file: $file})-[_r]->() WHERE type(_r) IN [${RESOLVE_EDGE_TYPES.map((t) => `'${t}'`).join(', ')}] ` +
+    'RETURN count(_r) AS _se } ' +
+    `CALL { OPTIONAL MATCH (_c:CPG {file: $file}) WHERE ${RESOLVE_NODE_PROPERTIES.map((p) => `_c.${p} IS NOT NULL`).join(' OR ')} ` +
+    'RETURN count(_c) AS _sc } ' +
+    held.map((as, i) => resolveEdgesHeld(as, apart[i])).join('') +
+    'CALL { UNWIND $carriers AS _k OPTIONAL MATCH (_c:CPG {id: _k.id}) ' +
+    `WHERE _c.file = $file AND ${RESOLVE_NODE_PROPERTIES.map(sameCarrier).join(' AND ')} ` +
+    'WITH _k.id AS _i, count(_c) AS _hits RETURN count(CASE WHEN _hits > 0 THEN 1 END) AS _mc } ' +
+    `RETURN count(CASE WHEN _se = size($resolveEdges) AND ${held.join(' + ')} = _se AND _sc = size($carriers) ` +
+    'AND _mc = _sc THEN 1 END) > 0 AS _same }'
+  );
+}
+
+/**
+ * Outcome head for `op`, a replace-file: reads the FILE, decides no-file | stale-seq | revision-unchanged |
  * applied in MemoryStore's order, and advances code_seq on revision-unchanged (decision 98).
  * revision-unchanged also needs the stored extract_build to equal `$build` (C-STORE INV-30): a FILE
  * with none, or a `$build` of null, never matches (null is never equal).
  */
-const REPLACE_OUTCOME =
-  'OPTIONAL MATCH (f:FILE {path: $file}) ' +
-  `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
-  `AND f.${FILE_CODE_REVISION} = $revision_id ` +
-  "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
-  "AND coalesce(f.status, '') <> 'stale' " +
-  'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
-  'AND (f.syntax_error = $syntax_error OR (f.syntax_error IS NULL AND $syntax_error IS NULL)) ' +
-  'AND f.extract_build = $build ' +
-  `AS _cand ${RESOLVE_OUTPUT_SAME} ` +
-  "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
-  "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
-  `FOREACH (_x IN CASE WHEN outcome = 'revision-unchanged' THEN [f] ELSE [] END | SET _x.${FILE_CODE_SEQ} = $seq) ` +
-  'WITH outcome, _cur';
+function replaceOutcome(op: ReplaceFileOp): string {
+  return (
+    'OPTIONAL MATCH (f:FILE {path: $file}) ' +
+    `WITH f, f.${FILE_CODE_SEQ} AS _cur, f.${FILE_CODE_SEQ} IS NOT NULL AND f.${FILE_CODE_SEQ} < $seq ` +
+    `AND f.${FILE_CODE_REVISION} = $revision_id ` +
+    "AND (coalesce(f.status, '') = 'error') = ($status = 'error') " +
+    "AND coalesce(f.status, '') <> 'stale' " +
+    'AND (f.error_reason = $error_reason OR (f.error_reason IS NULL AND $error_reason IS NULL)) ' +
+    'AND (f.syntax_error = $syntax_error OR (f.syntax_error IS NULL AND $syntax_error IS NULL)) ' +
+    'AND f.extract_build = $build ' +
+    `AS _cand ${resolveOutputSame(op.edges)} ` +
+    "WITH f, _cur, CASE WHEN f IS NULL THEN 'no-file' WHEN _cur >= $seq THEN 'stale-seq' " +
+    "WHEN _same THEN 'revision-unchanged' ELSE 'applied' END AS outcome " +
+    `FOREACH (_x IN CASE WHEN outcome = 'revision-unchanged' THEN [f] ELSE [] END | SET _x.${FILE_CODE_SEQ} = $seq) ` +
+    'WITH outcome, _cur'
+  );
+}
 
 /** Outcome head for delete-file: reads the FILE and decides stale-seq | applied (no FILE applies). */
 const DELETE_OUTCOME =
@@ -498,7 +533,7 @@ export function planFileOutcome(
   timeoutMs: number,
 ): CypherStatement {
   // REAL: U5 S3 (controller decision 200)
-  const head = op.kind === 'replace-file' ? REPLACE_OUTCOME : DELETE_OUTCOME;
+  const head = op.kind === 'replace-file' ? replaceOutcome(op) : DELETE_OUTCOME;
   return {
     cypher: `${head} ${OUTCOME_ADVANCE} RETURN outcome, _cur AS storedSeq, 0 AS written`,
     params: outcomeParams(op),
@@ -627,8 +662,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
  * 40000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
  *
- * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`REPLACE_OUTCOME`,
- *   reading the FILE, comparing the resolve output via `RESOLVE_OUTPUT_SAME` when code_seq < $seq
+ * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`replaceOutcome`,
+ *   reading the FILE, comparing the resolve output via `resolveOutputSame` when code_seq < $seq
  *   and code_revision_id = $revision_id, deciding no-file | stale-seq | revision-unchanged |
  *   applied, and advancing code_seq on revision-unchanged; revision-unchanged also needs the stored
  *   FILE's status to be 'error' exactly when the op is an error replace-file and its error_reason to
@@ -638,13 +673,11 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   then inside `APPLY` (only when
  *   applied): the seq guard (FILE exists, code_seq < $seq), the SYMBOLs the file's `:CPG` nodes
  *   reach (`_touched`, read before the file scope deletes their edges), planScopeDelete's
- *   file-scope delete and its aggregate barrier (`_touched` rides `collect(DISTINCT _touched)` so a
- *   file with no nodes still produces a row), the guard again (the delete's aggregate yields a row
- *   whatever the guard said, so the guard is re-checked before any write), then one UNWIND clause
+ *   file-scope delete, then one UNWIND clause
  *   per node label (CREATE for delete-create, MERGE on the declared key for merge-on-key; the key
  *   out of and null/undefined pruned from the SET map, INV-11), then one per edge group (type +
- *   resolved endpoint shapes, `WITH f, _touched, s, row` barrier, INV-22), each clause closed by a
- *   `WITH f, _touched, count(*)` barrier, then planScopeDelete's `'orphan-symbols'` sweep (INV-25,
+ *   resolved endpoint shapes, `WITH s, row` barrier, INV-22), the delete and each clause in its own
+ *   CALL without `_touched` (`perRow`), then planScopeDelete's `'orphan-symbols'` sweep (INV-25,
  *   decision 196; binding the op's SYMBOL keys in row order; linear greatest fixpoint via transient
  *   anchor and algo.BFS, never DETACH), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then the FILE: code-owned row properties, status
@@ -659,8 +692,8 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
  *   maxRowsPerStatement -> CAPACITY (INV-4). destructive = the file scope.
  * - delete-file: one statement (decision 200): the outcome head (`DELETE_OUTCOME`, deciding
  *   stale-seq | applied; no FILE still applies), then inside `APPLY` (only when applied): the seq
- *   guard (no FILE, or code_seq < $seq), the touched SYMBOLs, the file-scope delete and its
- *   aggregate barrier, the guard again carrying `_touched`, planScopeDelete's `'orphan-symbols'`
+ *   guard (no FILE, or code_seq < $seq), the touched SYMBOLs, the file-scope delete in its CALL
+ *   (`perRow`), planScopeDelete's `'orphan-symbols'`
  *   sweep (`$symbols = []`, INV-25, decision 196), the guard again carrying `removedSymbolIds`,
  *   `sweepScaffoldNodes` and `sweepScaffoldEdges`, then FILE_CODE_SEQ set and FILE_CODE_REVISION
  *   removed when a FILE exists, closed by `TALLY` and `OUTCOME_RETURN` so the statement always
@@ -970,13 +1003,11 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
       ...outcomeParams(op),
     };
     const parts: string[] = [
-      REPLACE_OUTCOME,
+      replaceOutcome(op),
       APPLY,
       REPLACE_GUARD,
       TOUCHED,
-      scopeDelete.cypher,
-      AFTER_SCOPE_DELETE,
-      `${REPLACE_GUARD}${CARRY_TOUCHED}`,
+      perRow(scopeDelete.cypher, 'deleted'),
     ];
 
     const nodeGroups: NodeGroup[] = groupBy(nodeRows, (entry) => entry.spec.label).map(
@@ -988,15 +1019,12 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     nodeGroups.forEach((group, index) => {
       const name = `nodes${String(index)}`;
       params[name] = nodeParamRows(group.spec, group.rows);
-      parts.push(nodeClause(group.spec, name), `WITH f, _touched, count(*) AS _${name}`);
+      parts.push(perRow(nodeClause(group.spec, name), name));
     });
     edgeGroups.forEach((group, index) => {
       const name = `edges${String(index)}`;
       params[name] = edgeParamRows(group.spec, group.rows);
-      parts.push(
-        edgeClause(group, name, ['f', '_touched']),
-        `WITH f, _touched, count(*) AS _${name}`,
-      );
+      parts.push(perRow(edgeClause(group, name), name));
     });
 
     parts.push(sweepDelete.cypher, `${REPLACE_GUARD}${SWEPT}`);
@@ -1041,8 +1069,8 @@ export function createCypherPlanner(opts: CypherPlannerOptions = {}): WritePlann
     const sweepDelete = planScopeDelete({ kind: 'orphan-symbols', symbols: [] });
     const cypher =
       `${DELETE_OUTCOME} ${APPLY} ` +
-      `${deleteGuard()} ${TOUCHED} ${scopeDelete.cypher} ${AFTER_SCOPE_DELETE} ` +
-      `${deleteGuard(CARRY_TOUCHED)} ${sweepDelete.cypher} ${deleteGuard(SWEPT)} ` +
+      `${deleteGuard()} ${TOUCHED} ${perRow(scopeDelete.cypher, 'deleted')} ` +
+      `${sweepDelete.cypher} ${deleteGuard(SWEPT)} ` +
       // FOREACH: SET on a null f (no FILE) is an error on FalkorDB, not a no-op.
       `FOREACH (x IN CASE WHEN f IS NULL THEN [] ELSE [f] END | ` +
       `SET x.${FILE_CODE_SEQ} = $seq, x.${FILE_CODE_REVISION} = null) ` +
