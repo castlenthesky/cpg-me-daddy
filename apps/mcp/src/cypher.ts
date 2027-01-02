@@ -12,6 +12,14 @@ import type { Envelope, EnvelopeErrorCode } from './envelope';
 import type { GraphSource } from './graph-source';
 import { DEFAULT_BUDGET_TOKENS, tokensOf } from './page';
 import { graphUnavailable } from './symbols';
+import {
+  UNLINKED_CALLS_BY_NAME,
+  UNLINKED_CALLS_NOTE,
+  UNLINKED_CALLS_QUERY,
+  readsCallEdges,
+  unlinkedCallsIn,
+} from './unlinked';
+import type { UnlinkedCalls } from './unlinked';
 
 /** The longest query text, in UTF-16 code units. */
 export const CYPHER_MAX_QUERY = 16_384;
@@ -79,6 +87,11 @@ export interface QueryCypherArgs {
  *    message as above. A counter read (a or e) rejecting is `read-failed`, "the write counter read
  *    before the query failed: " (a) or "the write counter read after the query failed: " (e) and the
  *    error's message.
+ *    When args.query may read CALLS or REFERENCES edges (readsCallEdges), one read more, between (c)
+ *    and (d): UNLINKED_CALLS_QUERY with TRUST_COUNT_TIMEOUT_MS and params undefined (issue 127, I-37).
+ *    Null is graphUnavailable too. Rejecting, it is `read-failed`, "the unlinked call count read
+ *    failed: " and the error's message; a row without a count is `read-failed`, "the unlinked call
+ *    count read gave a row without a count".
  * 3. The counts of one count read, summed over its rows: each row's status and language are its
  *    `status` and `language` when strings, else null; its `n` must be a non-negative integer and its
  *    `versions` a finite number (else the answer is `read-failed`, "the FILE count read gave a row without a count", as soon as that
@@ -99,8 +112,11 @@ export interface QueryCypherArgs {
  *    over-report, never miss. `trust` is { state, generation (the later read), counted, write_seq:
  *    { before, after } (each a valid reading's write_seq, else null), created_at (the after
  *    reading's when valid, else null), code_files_not_ready, stale_files, error_files (the after
- *    counts) }; counted is 'changed-during-query' when it changed, else 'before-and-after' when both
- *    counter readings are valid, else 'no-write-counter' (INV-28: a reading with either value
+ *    counts) }, and after that read unlinked_calls: { its counts (UnlinkedCalls), note:
+ *    UNLINKED_CALLS_NOTE, list_by_name: UNLINKED_CALLS_BY_NAME }, no key without it. It never makes the
+ *    answer partial: partial says that files are missing or moving and that waiting or a repair helps,
+ *    while nearly every graph has such calls. counted is 'changed-during-query' when it changed, else
+ *    'before-and-after' when both counter readings are valid, else 'no-write-counter' (INV-28: a reading with either value
  *    missing proves nothing unchanged).
  * 5. Rows: QueryResult's rows, each turned into an array in `columns` order (a key a row lacks is
  *    null), each value by renderValue with the node ids of the WHOLE result (every row, nested
@@ -203,6 +219,20 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
   }
   if (found === null) return unavailable();
 
+  let unlinked: UnlinkedCalls | null | undefined;
+  if (readsCallEdges(args.query)) {
+    try {
+      const counted = await source.query(UNLINKED_CALLS_QUERY, TRUST_COUNT_TIMEOUT_MS, undefined);
+      if (counted === null) return unavailable();
+      unlinked = unlinkedCallsIn(counted.rows);
+    } catch (error: unknown) {
+      return failed('read-failed', `the unlinked call count read failed: ${errorMessage(error)}`);
+    }
+    if (unlinked === null) {
+      return failed('read-failed', 'the unlinked call count read gave a row without a count');
+    }
+  }
+
   let after: CountRead | 'bad' | null;
   try {
     after = await countRead(source);
@@ -266,6 +296,15 @@ export async function queryCypher(source: GraphSource, args: QueryCypherArgs): P
       code_files_not_ready: after.notReady,
       stale_files: after.stale,
       error_files: after.error,
+      ...(unlinked === undefined
+        ? {}
+        : {
+            unlinked_calls: {
+              ...unlinked,
+              note: UNLINKED_CALLS_NOTE,
+              list_by_name: UNLINKED_CALLS_BY_NAME,
+            },
+          }),
     },
   };
   const envelope = pagedEnvelope(
@@ -576,6 +615,7 @@ export function queryCypherDescription(): string {
     'Rows past the token budget are cut: truncated is true and there is no cursor; page with ORDER BY plus SKIP and LIMIT.',
     "An answer that reaches the FalkorDB server's reply cap (RESULTSET_SIZE, 10000 by default) comes back as query-rejected, never cut short: page it below the cap the same way, or return an aggregate (count(), collect()).",
     "Every CPG node carries its own status property (a stale node is marked there). Every answer has trust: the state, the generation, the graph's write counter before and after (write_seq, with created_at), and the counts of not-ready, stale and error code files, from FILE counts read before and after the query. partial is true when the graph is not ready, any of those counts is above zero, or the graph changed during the query: trust.counted says changed-during-query when any write was applied meanwhile (the counter moved, created_at changed, or a FILE was added, removed, rewritten or changed status; the counter may move with no change, never miss one), and no-write-counter when the graph holds no counter to show it did not.",
+    'No CALLS or REFERENCES edge does not mean no call or use: the resolver links only what it can prove. An answer whose query may read those edges (by name, or through an edge with no type) has trust.unlinked_calls: how many calls have no CALLS edge (total, by_reason), those known to call outside code apart (external), and list_by_name, a query that lists them for a $name: check them before you say that nothing else calls it. partial does not count them: it is about files.',
     'Edges carry a status: filter on status "resolved" for what the resolver answered, as the examples do. The importers and callers_of tools also read import sites with no edge, and list what they cannot attribute.',
     'Examples:',
     ...QUERY_CYPHER_EXAMPLES.map((e) => `${e.what}: ${e.query}`),

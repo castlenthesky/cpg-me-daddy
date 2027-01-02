@@ -602,6 +602,9 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
       const updated = Date.parse(String(isRecord(result) ? result['updated_at'] : ''));
       expect(updated).toBeGreaterThanOrEqual(spawned);
       expect(updated).toBeLessThanOrEqual(Date.now());
+      const linked = new Set(expected.edges.flatMap((e) => (e.type === 'CALLS' ? [e.source] : [])));
+      const unlinked = expected.nodes.filter((n) => n.type === 'CALL' && !linked.has(n.id));
+      const outside = unlinked.filter((n) => n.data?.['resolution_status'] === 'external').length;
       expect(isRecord(result) ? result['counts'] : undefined).toStrictEqual({
         nodes: expected.nodes.length,
         edges: expected.edges.length,
@@ -629,7 +632,22 @@ describe('cpg-mcp: graph_status against the engine (layered fixtures)', () => {
               : typeof n.data?.['language'] === 'string')
           );
         }).length,
+        // Issue 127 (I-37): the CALLs no CALLS edge leaves, the external ones apart.
+        unlinked_calls: {
+          total: unlinked.length - outside,
+          by_reason: tally(
+            unlinked.flatMap(({ data }) =>
+              data?.['resolution_status'] === 'external'
+                ? []
+                : [String(data?.['resolution_reason'] ?? data?.['resolution_status'])],
+            ),
+          ),
+          external: outside,
+          of_calls: expected.nodes.filter((n) => n.type === 'CALL').length,
+        },
       });
+      // The fixture has such calls, so the counts do not agree by being zero.
+      expect(unlinked.length).toBeGreaterThan(0);
       // Sprint 90e: the fixtures are valid source and the addon is built, so no FILE is an error FILE.
       expect(
         expected.nodes.filter((n) => n.type === 'FILE' && n.data?.['status'] === 'error'),
@@ -1010,6 +1028,54 @@ describe('cpg-mcp: wait_for_ready against the watch (I-19, I-20)', () => {
       });
       const outside = await call(client, 'wait_for_ready', { paths: ['../escape.py'] });
       expect(outside).toMatchObject({ error: { code: 'invalid-path' }, result: null });
+    },
+    SPAWNED_MS,
+  );
+});
+
+describe('cpg-mcp: the calls with no link, across a save (issue 127, I-37)', () => {
+  it(
+    'graph_status counts them by hand-read reasons on the memory store, and counts again after the edit',
+    async () => {
+      const ws = await workspace({
+        'box.js': [
+          'export class Box { open() {} }',
+          'export function direct() { const b = new Box(); b.open(); }',
+          'export function loose(x) { x.open(); x.shut(); }',
+          'export function gone() { missing(); }',
+          '',
+        ].join('\n'),
+        'read.js':
+          "import { readFileSync } from 'node:fs';\nexport const read = () => readFileSync('x');\n",
+      });
+      const client = await sdk(['--workspace', ws], 'legacy');
+      expect(await readyStatus(client)).toMatchObject({
+        partial: false,
+        result: {
+          store: 'memory',
+          counts: {
+            unlinked_calls: {
+              total: 3,
+              by_reason: { 'no-definition': 1, 'receiver-unknown': 2 },
+              external: 1,
+              of_calls: 6,
+            },
+          },
+        },
+      });
+
+      await writeFile(
+        join(ws, 'box.js'),
+        'export class Box { open() {} }\nexport function loose(x) { x.open(); new Box(); }\n',
+      );
+      await call(client, 'wait_for_ready', { paths: ['box.js'], timeout_ms: 30_000 });
+      const counts = resultIn(await status(client))['counts'];
+      expect(counts).toHaveProperty('unlinked_calls', {
+        total: 1,
+        by_reason: { 'receiver-unknown': 1 },
+        external: 1,
+        of_calls: 3,
+      });
     },
     SPAWNED_MS,
   );

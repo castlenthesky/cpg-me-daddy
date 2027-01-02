@@ -12,6 +12,7 @@ import { TRUST_COUNTER_QUERY, queryCypher } from './cypher';
 import type { QueryCypherArgs } from './cypher';
 import type { Envelope } from './envelope';
 import type { GraphSource, SourceStatus } from './graph-source';
+import { UNLINKED_CALLS_BY_NAME, UNLINKED_CALLS_NOTE, UNLINKED_CALLS_QUERY } from './unlinked';
 
 // L5f (decision 328b; R9): the count read also returns `damaged`: a syntax_error, or an unextracted list (loop 13 decision 630). Its
 // place, after language, follows the spec's (status, language, damaged, n, versions) tuple.
@@ -1239,6 +1240,104 @@ describe('query_cypher: the write counter (sprint 90l)', () => {
     expect(trustOf(await ask(last))).toMatchObject({
       generation: 7,
       counted: 'changed-during-query',
+    });
+  });
+});
+
+// Issue 127: an answer read from CALLS or REFERENCES edges says how many calls have none.
+describe('query_cypher: the calls with no link (C-MCP I-37)', () => {
+  const CALLS_QUERY = 'MATCH (c:CALL)-[:CALLS]->(s:SYMBOL) RETURN s.fqn AS s';
+  const ROWS = result(
+    ['status', 'reason', 'linked', 'n'],
+    [
+      { status: 'unresolved', reason: 'receiver-unknown', linked: false, n: 7 },
+      { status: 'unresolved', reason: 'no-definition', linked: false, n: 2 },
+      { status: 'external', reason: 'builtin', linked: false, n: 40 },
+      { status: null, reason: null, linked: true, n: 11 },
+    ],
+  );
+  const answered = (third: Reply): Scripted =>
+    scripted([{ value: CLEAN }, { value: result(['s'], [{ s: 'a.f' }]) }, third, { value: CLEAN }]);
+
+  it('says how many, by reason, with the external ones apart, and how to list them; partial stays false', async () => {
+    const envelope = await ask(answered({ value: ROWS }), { query: CALLS_QUERY });
+    expect(envelope).toMatchObject({ status: 'ready', partial: false });
+    expect(envelope).not.toHaveProperty('not_ready');
+    expect(trustOf(envelope)).toMatchObject({ counted: 'before-and-after' });
+    expect(trustOf(envelope)).toHaveProperty('unlinked_calls', {
+      total: 9,
+      by_reason: { 'no-definition': 2, 'receiver-unknown': 7 },
+      external: 40,
+      of_calls: 60,
+      note: UNLINKED_CALLS_NOTE,
+      list_by_name: UNLINKED_CALLS_BY_NAME,
+    });
+    expect(UNLINKED_CALLS_NOTE).toContain('does not mean no call');
+    expect(UNLINKED_CALLS_BY_NAME).toContain('$name');
+  });
+
+  it('costs an agent under 600 characters', async () => {
+    const envelope = await ask(answered({ value: ROWS }), { query: CALLS_QUERY });
+    const trust = trustOf(envelope);
+    const added = isRecord(trust) ? JSON.stringify(trust['unlinked_calls']) : '';
+    expect(added.length).toBeGreaterThan(0);
+    expect(added.length).toBeLessThan(600);
+  });
+
+  it('reads the counts once, after the query and inside both pairs of trust reads', async () => {
+    const s = answered({ value: ROWS });
+    await ask(s, { query: CALLS_QUERY, timeout_ms: 900, params: { x: 1 } });
+    expect(s.order).toStrictEqual(['counter', 'read', 'read', 'read', 'read', 'counter']);
+    expect(s.calls.map((c) => c.cypher)).toStrictEqual([
+      COUNT,
+      CALLS_QUERY,
+      UNLINKED_CALLS_QUERY,
+      COUNT,
+    ]);
+    expect(s.calls[2]).toMatchObject({ timeoutMs: 5000, params: undefined });
+  });
+
+  it('a query that reads no such edge has neither the read nor the key', async () => {
+    const s = scripted(around(result(['n'], [{ n: 1 }])));
+    const trust = trustOf(await ask(s, { query: 'MATCH (f:FILE) RETURN count(f) AS n' }));
+    expect(trust).not.toHaveProperty('unlinked_calls');
+    expect(s.calls).toHaveLength(3);
+  });
+
+  it('an answer with no rows says it too: that is when it matters most', async () => {
+    const s = scripted([
+      { value: CLEAN },
+      { value: result(['s'], []) },
+      { value: ROWS },
+      { value: CLEAN },
+    ]);
+    expect(trustOf(await ask(s, { query: CALLS_QUERY }))).toMatchObject({
+      unlinked_calls: { total: 9 },
+    });
+  });
+
+  it.each([
+    ['rejecting', { reject: new Error('boom') }, 'the unlinked call count read failed: boom'],
+    [
+      'giving a row without a count',
+      { value: result(['n'], [{ n: 'many' }]) },
+      'the unlinked call count read gave a row without a count',
+    ],
+  ] as const)(
+    'the count read %s fails the answer in its own name, never rows that say nothing',
+    async (_what, third, message) => {
+      expect(await ask(answered(third), { query: CALLS_QUERY })).toMatchObject({
+        partial: true,
+        result: null,
+        error: { code: 'read-failed', message },
+      });
+    },
+  );
+
+  it('the count read giving null (no session) is graph-unavailable', async () => {
+    expect(await ask(answered({ value: null }), { query: CALLS_QUERY })).toMatchObject({
+      result: null,
+      error: { code: 'graph-unavailable' },
     });
   });
 });

@@ -328,6 +328,61 @@ describe('path_between: the calls layer', () => {
     ]);
   });
 
+  // Issue 127: top calls leaf on a receiver nobody could type, so no CALLS edge leads back to top.
+  describe('a call with no link that names what a backward search reached (C-MCP I-37)', () => {
+    const LOOSE = payload(
+      [
+        ...CHAIN_NODES,
+        decl('m:top', 'METHOD', 'top', 'a.py', '20:0-22:0'),
+        call('c:loose', 'a.py', { callee_name: 'leaf', resolution_status: 'unresolved' }),
+        call('c:other', 'a.py', { callee_name: 'unrelated', resolution_status: 'unresolved' }),
+      ],
+      [...CHAIN_EDGES, e('c:loose', 'IN_SCOPE', 'm:top'), e('c:other', 'IN_SCOPE', 'm:top')],
+    );
+    const loose = {
+      total: 1,
+      kinds: [{ kind: 'unattributed-call', count: 1, sample: ['c:loose'] }],
+    };
+
+    it('is counted, so no path is never said of the layers, only of the edges held', async () => {
+      const envelope = await ask(LOOSE, { from: 'm:leaf', to: 'm:top', direction: 'backward' });
+      expect(resultOf(envelope)).toMatchObject({
+        found: false,
+        verdict: 'no path among the edges the graph holds',
+        frontier: loose,
+      });
+    });
+
+    it('is counted beside a path that was found', async () => {
+      const envelope = await ask(LOOSE, { from: 'm:leaf', to: 'm:main', direction: 'backward' });
+      expect(resultOf(envelope)).toMatchObject({ found: true, verdict: 'found', frontier: loose });
+    });
+
+    it('one that names only `to` is not: the search did not have to follow it', async () => {
+      const named = payload(
+        [
+          ...CHAIN_NODES,
+          call('c:loose', 'a.py', { callee_name: 'main', resolution_status: 'unresolved' }),
+        ],
+        CHAIN_EDGES,
+      );
+      const envelope = await ask(named, { from: 'm:leaf', to: 'm:main', direction: 'backward' });
+      expect(resultOf(envelope)).toMatchObject({ found: true, frontier: { total: 0, kinds: [] } });
+    });
+
+    it('is not counted forward, where the calls of each body reached are read, nor without calls', async () => {
+      const forward = await ask(LOOSE, { from: 'm:main', to: 'm:leaf' });
+      expect(frontierOf(forward)).toStrictEqual({ total: 0, kinds: [] });
+      const inherits = await ask(LOOSE, {
+        from: 'm:leaf',
+        to: 'm:top',
+        direction: 'backward',
+        layers: ['inherits'],
+      });
+      expect(frontierOf(inherits)).toStrictEqual({ total: 0, kinds: [] });
+    });
+  });
+
   it('backward walks every step the other way: leaf back to main, along flags flipped', async () => {
     const envelope = await ask(CHAIN, { from: 'm:leaf', to: 'm:main', direction: 'backward' });
     expect(resultOf(envelope)).toMatchObject({
