@@ -27,6 +27,10 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
 - `FalkorStore.readAll` (controller decision 198a) is the whole graph in MemoryStore's shape, read by windows of
   `readPageSize` internal node ids, in the order rule nodes (id, type), edges (source, type, target); a row it
   cannot place is SCHEMA_INVALID, never dropped. Its doc in `src/falkor/types.ts` is the contract.
+- Issue 114: no statement names a label's key by hand. CPG_SCHEMA declares it; a read that reaches a node of any
+  label returns every property of `KEY_PROPS` (`key-props.ts`), as `EDGE_RETURN` does for readAll and readFile.
+  `test/support/schema-round-trip.ts` writes and reads back every edge type between every pair of labels the
+  schema allows, on both stores.
 - BMO-203 (C-STORE INV-31, controller decisions 353, 353a): FalkorDB cuts every reply at its RESULTSET_SIZE and
   says nothing (the image default is 10000; cpg's compose files run with none, so the harness never sees it).
   `src/falkor/reply-cap.ts` holds the rules: open() reads the cap (0, 1 or unreadable: refused, the store stays
