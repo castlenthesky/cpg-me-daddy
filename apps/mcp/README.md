@@ -28,7 +28,8 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
 
 - `graph_status`: the graph's state, store, engine and counts, and the files whose code failed to
   index, with why (`error_files`: the first 20 by path and the total), and the stale files, with
-  which saves (`stale_files`, the same way). Call it first.
+  which saves (`stale_files`, the same way). `counts.unlinked_calls` says how many calls have no CALLS
+  edge, by reason. Call it first.
 - `find_symbol`: declarations by name (exact, ignoring case, prefix, substring) or exact fqn, with
   kind, exported_only and path filters. A name the graph does not declare gives no rows.
 - `symbol_details`: one declaration (named by its id or exact fqn, through re-exports) with every
@@ -68,7 +69,9 @@ Tools so far (U10.1 parts 1a, 1b.1, 1b.2, 1c, 2a and 2b):
   be trusted (`trust`: the not-ready, stale and error code files, counted before and after the
   query, and the graph's write counter, `write_seq` with `created_at`, read around those), and is
   partial when any of those is above zero, any write landed meanwhile, or the graph has no counter
-  to show that none did. `columns` are the query's own, in its order, also when no row comes back.
+  to show that none did. No `CALLS` or `REFERENCES` edge does not mean no call or use: when the query
+  may read those edges, `trust.unlinked_calls` counts the calls that have none, by reason, and gives a
+  query that lists them by name; it does not make the answer partial. `columns` are the query's own, in its order, also when no row comes back.
   Rows past the token budget are cut with no cursor: page with `ORDER BY` and `SKIP` / `LIMIT`.
 - `path_between` (the twelfth): the shortest paths from one node to another (a declaration id, an
   exact fqn, or a statement node id), over the layers you choose: `calls` (the default), `imports`,

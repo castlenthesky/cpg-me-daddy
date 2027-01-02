@@ -11,6 +11,7 @@ import { indexOf } from '@cpg/engine';
 import { findingsOf } from './findings';
 import { freshnessOf, readDisk } from './paths';
 import type { FindingsArgs } from './findings';
+import { unlinkedCallsOf } from './unlinked';
 
 /** graph_status's arguments (sprint 93c). */
 export interface GraphStatusArgs {
@@ -266,6 +267,7 @@ function countsOf(payload: GraphPayload) {
     node_status: tally(statuses),
     unparsed_files: unparsedFiles(payload),
     not_ready_files: indexOf(payload).notReadyFiles,
+    unlinked_calls: unlinkedCallsOf(payload),
   };
 }
 
@@ -328,13 +330,14 @@ async function graphStatusFindings(source: GraphSource, findings: FindingsArgs):
  * error_files, stale_files, damaged_files, unextracted, packages }` from source.status() (`updated_at` an ISO 8601 string, or
  * null). `counts`, `error_files`, `stale_files`, `damaged_files`, `unextracted` (unextractedLanguages) and `packages` are null when read() gives null; packages (schema
  * version 15, ND-17, U8b) is packageStatusOf(payload) (packages.ts). Else counts is `{ nodes, edges, node_labels,
- * edge_types, node_status, unparsed_files, not_ready_files }`: node_labels, edge_types and node_status
- * keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
+ * edge_types, node_status, unparsed_files, not_ready_files, unlinked_calls }`: node_labels, edge_types
+ * and node_status keyed in code-unit order, nodes per `type`, edges per `type` (an untyped edge under `(none)`), and
  * nodes per `data.status` among the nodes whose `data.status` is a string; unparsed_files the count of
  * FILE nodes whose `data.language` is a string and whose `data.status` is not (a code file the code
  * tier never wrote); not_ready_files indexOf(payload).notReadyFiles, the count find_symbol, callers_of
- * and callees_of name in not_ready (decision 266). error_files is errorFiles(payload), stale_files
- * staleFiles(payload) (sprint 90h). damaged_files (L5f, decisions 328b, 328c) is `{ total,
+ * and callees_of name in not_ready (decision 266); unlinked_calls unlinkedCallsOf(payload), the calls
+ * with no CALLS edge (issue 127, I-37), which leave `partial` as it is. error_files is
+ * errorFiles(payload), stale_files staleFiles(payload) (sprint 90h). damaged_files (L5f, decisions 328b, 328c) is `{ total,
  * truncated, files: [{ path, syntax_error }] }`: the FILE nodes whose data.syntax_error is a string,
  * whatever their status, each its data.path (when a string, else null) and data.syntax_error, in
  * error_files' order and limit (path in code-unit order, a null path last, then node id; the first

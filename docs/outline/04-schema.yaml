@@ -639,7 +639,7 @@ edges:
       - { name: reason,     type: string, cardinality: zeroOrOne, golden: include, owner: code, doc: "Closed enum of resolver reason codes (05-contracts C-RESOLVE)." }
       - { name: confidence, type: float,  cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
       - { name: resolvedBy, type: string, cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
-    doc: "CALL site to the SYMBOL it resolves to. An ambiguous call has one edge to each SYMBOL it may reach, all `ambiguous` (BMO-266), so count distinct CALLs, not edges."
+    doc: "CALL site to the SYMBOL it resolves to. An ambiguous call has one edge to each SYMBOL it may reach, all `ambiguous` (BMO-266), so count distinct CALLs, not edges. No edge does not mean no call (issue 127): a CALL the resolver could not link has none, and its resolution_status and resolution_reason say why (external: known to call outside code); find it by callee_name. A call of a computed callee (`obj[key]()`, `f()()`) has no CALL either."
 
   - type: IN_SCOPE
     from: [CALL]
@@ -807,7 +807,7 @@ edges:
       - { name: reason,     type: string, cardinality: zeroOrOne, golden: include, owner: code, doc: "Closed enum of resolver reason codes (05-contracts C-RESOLVE)." }
       - { name: confidence, type: float,  cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
       - { name: resolvedBy, type: string, cardinality: zeroOrOne, golden: exclude, owner: code, doc: "EXCLUDED from goldens (DQ-09)." }
-    doc: "A function or a class read as a value (loop 13 decision 596; classes since 2026-12-22, owner request): passed, stored, returned, exported by value, a JSX tag, tested against (`isinstance(x, C)`, `except C`, `case C():`), or an object whose member is read (`f.call(x)`, `C.m`). Not a call: what is read runs nothing by being read. From the METHOD the read is in, or the MODULE for one that runs when the file or a class body does, to the SYMBOL a call of the same expression at the same place would reach; one edge per place, and for an ambiguous one an edge to each function or class it may be. A variable read as a value has none, nor has the callee of a CALL, nor `export { f }`, nor a type (an annotation names a class without reading it). A class field that holds a function written there counts as one (decision 597)."
+    doc: "A function or a class read as a value (loop 13 decision 596; classes since 2026-12-22, owner request): passed, stored, returned, exported by value, a JSX tag, tested against (`isinstance(x, C)`, `except C`, `case C():`), or an object whose member is read (`f.call(x)`, `C.m`). Not a call: what is read runs nothing by being read. From the METHOD the read is in, or the MODULE for one that runs when the file or a class body does, to the SYMBOL a call of the same expression at the same place would reach; one edge per place, and for an ambiguous one an edge to each function or class it may be. A variable read as a value has none, nor has the callee of a CALL, nor `export { f }`, nor a type (an annotation names a class without reading it). A class field that holds a function written there counts as one (decision 597). No edge does not mean no use (issue 127): a read the resolver could not link leaves no edge and no record."
 
   - type: USES_TYPE
     from: [METHOD, TYPE_DECL, MODULE]

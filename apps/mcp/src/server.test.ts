@@ -824,6 +824,37 @@ describe('the not-ready wording in the descriptions (sprint 90e)', () => {
   });
 });
 
+const doc = (type: string): string => CPG_SCHEMA.edges.find((e) => e.type === type)?.doc ?? '';
+
+// Issue 127: an agent reads CALLS edges as the whole truth unless the text says they are not.
+describe('a missing edge is no proof, in the texts an agent reads (C-MCP I-37)', () => {
+  it('query_cypher says so, names the counts and how to list them, and why partial stays false', () => {
+    const d = described('query_cypher');
+    for (const phrase of [
+      'No CALLS or REFERENCES edge does not mean no call or use',
+      'trust.unlinked_calls',
+      'by_reason',
+      'external',
+      'list_by_name',
+      'partial does not count them',
+    ]) {
+      expect(d).toContain(phrase);
+    }
+  });
+
+  it('graph_status names its counts', () => {
+    expect(described('graph_status')).toContain('unlinked_calls');
+  });
+
+  it('cpg://schema says so on CALLS and on REFERENCES', () => {
+    for (const type of ['CALLS', 'REFERENCES']) {
+      expect(doc(type)).toMatch(/does not mean/);
+      expect(schemaText()).toContain(JSON.stringify(doc(type)));
+    }
+    expect(doc('CALLS')).toContain('resolution_reason');
+  });
+});
+
 // Sprint 90g (U10.1 part 2a, C-MCP I-28, I-29): symbol_details and list_files over MCP. The workspace
 // /ws does not exist on disk, so a.py is `deleted`: the graph holds it, the disk not, and every node of
 // a symbol_details answer on it is stale (I-28).
