@@ -14,7 +14,7 @@
 // serves both `typescript` and `tsx` grammar ids with one SYMBOL language (`typescript`). Pure:
 // reads only C-EXTRACT's `SyntaxNode` members, no I/O.
 
-import { readRequiredName, type WorkspacePath } from '@cpg/model';
+import type { WorkspacePath } from '@cpg/model';
 import type {
   BaseInfo,
   CallInfo,
@@ -57,7 +57,7 @@ import {
   standsForClass,
   symbolOfClass,
 } from './class-expressions';
-import { writtenText } from './view-names';
+import { spelledText, writtenText } from './view-names';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { unreadNamesOf } from './typescript-uses';
@@ -3237,7 +3237,7 @@ function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): Valu
       }
       // Of `A/o`, a namespace's own name (opened-scopes.ts), the frame it stands in has the A.
       const before = path.slice(0, -1).map((node) => {
-        const text = readRequiredName(node.text) === undefined ? node.text : writtenText(node);
+        const text = spelledText(node);
         return text.split('/').at(-1) ?? text;
       });
       return { kind: 'assign', name, path: before };

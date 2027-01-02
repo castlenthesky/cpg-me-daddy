@@ -193,7 +193,7 @@ import {
 import { handedOn } from './handed-functions';
 import { declaresThisParam } from './typescript-receivers';
 import { isCast } from './typescript-views';
-import { isNamePath } from './view-names';
+import { isNamePath, spelledText } from './view-names';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
 interface Place {
@@ -628,16 +628,19 @@ function findWrites(
     if (home !== undefined) return home.self;
     const property = propertyOf(node);
     const isPrototype = property?.name === 'prototype';
-    const fqn = ownerOf(isPrototype ? property.object : node);
-    return fqn === undefined
-      ? undefined
-      : {
-          fqn,
-          isStatic: !isPrototype,
-          path: isPrototype
-            ? [...property.object.text.split('.'), 'prototype']
-            : node.text.split('.'),
-        };
+    const owner = isPrototype ? property.object : node;
+    const fqn = ownerOf(owner);
+    if (fqn === undefined) return undefined;
+    // What a function requires is the function's own name for it (javascript-requires.ts).
+    const spelled = spelledText(owner);
+    const words = spelled.split('.');
+    const binding = spelled === owner.text ? undefined : boundOnce(words[0] ?? '');
+    return {
+      fqn,
+      isStatic: !isPrototype,
+      path: isPrototype ? [...words, 'prototype'] : words,
+      ...(binding === undefined ? {} : { under: methods.around(binding.nameNode) }),
+    };
   };
   /** The object under the property `name` of `place`. */
   const within = (place: Place, name: string): Place => ({

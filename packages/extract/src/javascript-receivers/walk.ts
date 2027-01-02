@@ -14,6 +14,7 @@ import {
 } from '../class-this';
 import { spanKey } from '../local-functions';
 import { chainOf, entriesOf, type Entry, literalOf, type Spelled } from '../object-shapes';
+import { spelledText } from '../view-names';
 import { fieldOf, heldBy, isCreate, ofFunction, ofSelf } from './held';
 import {
   ANY,
@@ -122,9 +123,10 @@ function spelledAs(ctx: Reading, object: SyntaxNode, self?: Self): Spelled {
   const own = selfOf(ctx, head, self);
   if (own) return { path, under: own.fqn };
   if (head.type !== 'identifier') return { path: ['new', ...path] };
-  const near = bindingsOf(ctx, head.text)[0]?.nameNode;
-  const isLocal = near !== undefined && ctx.scopes.binding(head.text)?.node !== ctx.root;
-  return { path: [head.text, ...path], ...(isLocal && { near }) };
+  const name = spelledText(head);
+  const near = bindingsOf(ctx, name)[0]?.nameNode;
+  const isLocal = near !== undefined && ctx.scopes.binding(name)?.node !== ctx.root;
+  return { path: [name, ...path], ...(isLocal && { near }) };
 }
 
 /** The variable or pattern name `target` is given `held`. */

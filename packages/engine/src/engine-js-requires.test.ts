@@ -402,7 +402,13 @@ const DECLARING = (load: string): string => `function f(a) {
   many.K = class Named { m() { a.b(13); } };
   class Sub extends many.Tool { m() { a.b(U, T, o); } }
   return () => T;
-}`;
+}
+const top = {};
+top.a.b = class { m() { const T = ${load}('./tool'); return () => T.make(); } };
+exports.K = class Named { m() { const { help } = ${load}('./many'); help(() => 1); } };
+const L = class extends f { static m() { return ${load}('./tool').make({ m() {} }); } };
+(class { m() { const T = ${load}('./tool'); return new T(); } });
+module.exports = class Main { m() { const T = ${load}('./tool'); return new T(function () {}); } };`;
 
 describe('what the file declares is the same whatever its functions require (125)', () => {
   const DECLARED = /^(?:METHOD|PARAM|TYPE_DECL|MEMBER|STATEMENT|CONTROL_STRUCTURE|RETURN|SYMBOL)$/;
@@ -421,6 +427,22 @@ describe('what the file declares is the same whatever its functions require (125
     expect(required.filter((text) => text.includes(':METHOD:'))).toContain(
       'file:main.js:METHOD:f.T.prototype.late late',
     );
+  });
+
+  it('a class that the file exports as an expression is linked from another file', async () => {
+    const main = `const Main = require('./lib');
+new Main().run();`;
+    for (const body of [
+      `const T = require('./tool'); return new T();`,
+      `return require('./tool').make();`,
+      `let t; t = require('./tool').make({}); return t;`,
+    ]) {
+      const lib = `module.exports = class Main { run() { ${body} } };`;
+      expect(await callsIn({ ...LIB, 'lib.js': lib, 'main.js': main }, 'main.js')).toEqual([
+        '2 run -> lib.js/module.exports#run',
+        '2 Main -> lib.js/module.exports',
+      ]);
+    }
   });
 });
 
