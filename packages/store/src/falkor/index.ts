@@ -1,6 +1,6 @@
 // The FalkorDB tier of @cpg/store (U5): planner, bootstrap, error mapping, FalkorStore, config, open.
 export { bootstrapSchema, readSchemaVersion } from './bootstrap';
-export { createCypherPlanner } from './cypher';
+export { createCypherPlanner, DEFAULT_MAX_ROWS_PER_STATEMENT } from './cypher';
 export { createFalkorStore } from './falkor-store';
 export {
   CPG_BRANDING,

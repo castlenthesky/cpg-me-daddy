@@ -8,7 +8,7 @@ import type { NormalizedChange } from '@cpg/watch';
 import type { ReadIndex } from '../cascade';
 import type { HeldFile } from '../held-files';
 import type { PythonTargets } from '../python-versions';
-import type { ResolvePassOutcome } from '../resolve-pass';
+import type { FailedFile, ResolvePassOutcome } from '../resolve-pass';
 import type { ViewFeed } from './views';
 
 /**
@@ -160,8 +160,21 @@ export class HeldCode {
 export interface HeldFailure {
   /** The message its FILE's stale_reason gives. */
   readonly message: string;
-  /** Whether the drain's one retry failed too: it is asked again only once it, or a file it reads, is saved. */
+  /**
+   * Whether the drain's one retry failed too, or no retry can help (`isRefused`): it is asked again only once
+   * it, or a file it reads, is saved.
+   */
   readonly isRetried: boolean;
+  /** Issue 113: FailedFile.isRefused: its links put it over the row limit, and the store holds it without them. */
+  readonly isRefused: boolean;
+}
+
+/** What is held of `file`; the same links would put a refused one over the limit again, so it has no retry. */
+export function heldFailure(
+  { message, isRefused = false }: FailedFile,
+  isRetried: boolean,
+): HeldFailure {
+  return { message, isRetried: isRetried || isRefused, isRefused };
 }
 
 /**
@@ -264,10 +277,11 @@ export function holdResolution(
   state.attempted.rewrites.clear();
   const before = new Map(failures);
   failures.clear();
-  for (const { path, message, isAsked } of outcome.failedFiles) {
+  for (const file of outcome.failedFiles) {
+    const { path, isAsked } = file;
     const held = before.get(path);
     const isRetried = isAsked ? by === 'drain' && held !== undefined : held?.isRetried === true;
-    failures.set(path, { message, isRetried });
+    failures.set(path, heldFailure(file, isRetried));
   }
 }
 

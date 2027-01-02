@@ -575,6 +575,13 @@ describe('parseConfigFile', () => {
     expect(layer.values['maxFileSizeBytes']).toBe(1024);
   });
 
+  // Issue 113.
+  it('store.falkor.max_rows_per_file maps to store.maxRowsPerFile', () => {
+    const doc = parseConfigFile('version: 1\nstore: { falkor: { max_rows_per_file: 900 } }\n', SRC);
+    const { layer } = configFileLayer(doc, SRC, { vscodeHost: false });
+    expect(layer.values['store.maxRowsPerFile']).toBe(900);
+  });
+
   it.each([
     ['auto', false, false],
     ['auto', true, true],
@@ -721,6 +728,11 @@ describe('parseConfigFile', () => {
     ],
     ['a zero max_file_size_bytes', 'version: 1\nmax_file_size_bytes: 0\n', 'max_file_size_bytes'],
     ['an empty host', 'version: 1\nstore: { falkor: { host: "" } }\n', 'store.falkor.host'],
+    [
+      'a zero max_rows_per_file',
+      'version: 1\nstore: { falkor: { max_rows_per_file: 0 } }\n',
+      'store.falkor.max_rows_per_file',
+    ],
     // Decision 157b, one row per rejected-input class, each naming the key path.
     ...ANALYZE_REJECTED.map(([name, rules, key]) => [name, `version: 1\nanalyze: ${rules}\n`, key]),
   ])('%s is a ConfigError on its key', (_name, text, key) => {

@@ -24,6 +24,7 @@ const base: CpgStoreConfig = {
   port: 6382,
   graph: 'cpg',
   queryTimeoutMs: 30_000,
+  maxRowsPerFile: 400_000,
 };
 
 beforeEach(() => {

@@ -443,7 +443,13 @@ export class GraphSession {
         consumers: config.consumers,
         tiers: config.tiers,
         ...(config.consumers.store === 'falkor'
-          ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
+          ? {
+              store: {
+                mode: config.store.mode,
+                maxRowsPerFile: config.store.maxRowsPerFile,
+                queryTimeoutMs: config.queryTimeoutMs,
+              },
+            }
           : {}),
         ...(this.options.grammarDir === undefined ? {} : { grammarDir: this.options.grammarDir }),
         ...(this.options.runtimeDir === undefined ? {} : { runtimeDir: this.options.runtimeDir }),

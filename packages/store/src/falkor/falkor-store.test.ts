@@ -53,8 +53,8 @@ vi.mock('./cypher', () => ({
     timeoutMs,
     readOnly: false,
   })),
-  // The real constants (the planner's names for the code tier's record on FILE). Round two (L2d): 40,000.
-  DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000,
+  // The real constants (the planner's names for the code tier's record on FILE).
+  DEFAULT_MAX_ROWS_PER_STATEMENT: 400_000,
   // BMO-203 (INV-31): the planner's default chunk of merge-filesystem rows.
   DEFAULT_FILESYSTEM_CHUNK_ROWS: 5000,
   FILE_CODE_SEQ: 'code_seq',
@@ -279,7 +279,7 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
       dialect: 'cypher',
       allowDropGraph: false,
       softLimitNodes: 500_000,
-      maxRowsPerStatement: 40_000,
+      maxRowsPerStatement: 400_000,
     });
     expect(store.graphName).toBe('cpg');
   });
@@ -325,11 +325,11 @@ describe('createFalkorStore: capabilities and lifecycle', () => {
     },
   );
 
-  it('the default planner takes queryTimeoutMs 30000 and maxRowsPerStatement 40000 by default', async () => {
+  it('the default planner takes queryTimeoutMs 30000 and maxRowsPerStatement 400000 by default', async () => {
     await createFalkorStore({ client: fakeClient().client }).open();
     expect(vi.mocked(createCypherPlanner)).toHaveBeenCalledWith({
       timeoutMs: 30_000,
-      maxRowsPerStatement: 40_000,
+      maxRowsPerStatement: 400_000,
       filesystemChunkRows: 5000,
     });
   });

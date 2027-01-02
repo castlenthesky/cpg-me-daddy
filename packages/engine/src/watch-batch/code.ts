@@ -26,7 +26,7 @@ import {
   type PhaseEnd,
   type ResolvedOutcome,
 } from './context';
-import { heldAnswers } from './held';
+import { heldAnswers, type HeldFailure } from './held';
 import { parentOf, type CodeWritePlan, type DeleteFileOp } from './ops';
 
 /* oxlint-disable no-await-in-loop -- each write is awaited before the next (step order) */
@@ -169,6 +169,25 @@ export async function judgePython(run: BatchRun, ctx: BatchContext): Promise<Pha
   return 'done';
 }
 
+/** Step 4d (issue 113): an extracted file over the row limit is written now, codeless, as a failed one is. */
+export async function refuseOversized(run: BatchRun, ctx: BatchContext): Promise<PhaseEnd> {
+  if (ctx.extracted.length === 0) return 'done';
+  const scope = packageScopeOf(ctx.batchTsProject, ctx.nextPyprojectTexts);
+  for (const entry of ctx.extracted.splice(0)) {
+    const { path, file } = entry;
+    const failure = run.deps.rowLimit.failureOf(file, scope);
+    if (failure === undefined) {
+      ctx.extracted.push(entry);
+      continue;
+    }
+    if (run.stopped()) return 'stopped';
+    const { code, message } = failure;
+    const language = file.grammarId;
+    await writeCodeless(run, ctx, file.revision_id, { path, language, code, message });
+  }
+  return run.stopped() ? 'stopped' : 'done';
+}
+
 /** The batch's pass counts as failed: the warning, and the held state a failed pass leaves. */
 function failPass(ctx: BatchContext, outcome: FailedOutcome): void {
   ctx.resolveOutcome = outcome;
@@ -178,6 +197,11 @@ function failPass(ctx: BatchContext, outcome: FailedOutcome): void {
 /** The files that failed alone as the pass asked its links (loop 13 decision 562). */
 function askedFailures({ failedFiles }: ResolvedOutcome): FailedFile[] {
   return failedFiles.filter(({ isAsked }) => isAsked);
+}
+
+/** Issue 113: the files refused for their rows. A Python one's are fewer once its project requires fewer. */
+function refusedFiles(failed: ReadonlyMap<WorkspacePath, HeldFailure>): Set<WorkspacePath> {
+  return new Set([...failed].flatMap(([path, { isRefused }]) => (isRefused ? [path] : [])));
 }
 
 /** Step 5: the resolve pass, when the batch changed anything it reads. */
@@ -225,6 +249,7 @@ export async function resolveBatch(run: BatchRun, ctx: BatchContext): Promise<Ph
       ambient: ctx.nextAmbient,
       projects: { now: ctx.nextPyprojectTexts, before: state.heldPyprojectTexts },
       failed,
+      ...(ctx.changedProjects ? { stale: refusedFiles(failed) } : {}),
       tallies: state.heldTallies,
       budget: {
         deadline: ctx.batch.clock.settledAt + run.budgetMs,

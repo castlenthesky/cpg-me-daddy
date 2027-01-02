@@ -13,6 +13,7 @@ import type { CodeTier, CodeTierResult } from '../code-tier';
 import type { EngineSession, IndexProgress, IndexRequest, StoreTarget } from '../port';
 import type { LocatePython, PythonValidator } from '../python-validity';
 import type { ResolvePassOutcome, ResolverOptions } from '../resolve-pass';
+import type { RowLimit } from '../row-limit';
 import type { CheckerRecord } from '../verify';
 import type { AskGit } from '../walker/tracked';
 import { textsFor, type WalkedTexts } from './texts';
@@ -35,6 +36,8 @@ export interface IndexDeps {
   /** The registry's language for a path. */
   readonly languageOf: (path: string) => string | undefined;
   readonly codeTier: CodeTier;
+  /** What one file may have in the store the run writes. */
+  readonly rowLimit: RowLimit;
   readonly askGit: AskGit;
   /** EngineDeps.locatePython: absent, no file is judged. */
   readonly locatePython: LocatePython | undefined;
@@ -76,7 +79,7 @@ export interface IndexContext {
   readonly start: number;
   /** The report's warnings, in the order the stages say them. */
   readonly warnings: string[];
-  /** Each covered file's code tier result, in walk order; the judging replaces a judged file's. */
+  /** Each covered file's code tier result, in walk order; the row limit stage and the judging replace some. */
   readonly codeResults: CodeTierEntry[];
   readonly configTexts: Map<WorkspacePath, string | undefined>;
   readonly pyprojectTexts: Map<WorkspacePath, string | undefined>;

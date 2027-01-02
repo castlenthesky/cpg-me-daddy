@@ -37,7 +37,8 @@ export type ResolutionReason =
   | 'backend-unavailable'
   | 'unsupported-language'
   | 'unsupported-kind'
-  | 'external-root';
+  | 'external-root'
+  | 'too-many-rows';
 
 /**
  * An ECMAScript built-in a TypeScript receiver's type syntax can fix (BMO-229 R1-lib, decision 406):

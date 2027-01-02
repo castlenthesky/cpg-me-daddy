@@ -106,7 +106,11 @@ export async function openCpgStore(
         ...options.bootstrapOptions,
       });
     }
-    const store = createFalkorStore({ client, queryTimeoutMs: config.queryTimeoutMs });
+    const store = createFalkorStore({
+      client,
+      queryTimeoutMs: config.queryTimeoutMs,
+      maxRowsPerStatement: config.maxRowsPerFile,
+    });
     await store.open();
     return { store, bootstrapReport, endpoint, close: () => store.close() };
   } catch (error) {

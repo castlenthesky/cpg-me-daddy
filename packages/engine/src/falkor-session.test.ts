@@ -140,7 +140,7 @@ describe('connect under consumers.store falkor', () => {
     const memory = recordingSink('memory', log);
     const sink = recordingSink('falkor', log);
     const engine = engineWith(
-      { store: { mode: 'docker', queryTimeoutMs: 1234 } },
+      { store: { mode: 'docker', queryTimeoutMs: 1234, maxRowsPerFile: 77 } },
       { openFalkor: falkor.openFalkor, falkorSink: () => sink, memoryStore: memory },
     );
     const session = await engine.connect(TARGET, { readOnly: false });
@@ -152,6 +152,7 @@ describe('connect under consumers.store falkor', () => {
           port: 7100,
           graph: 'g',
           queryTimeoutMs: 1234,
+          maxRowsPerFile: 77,
         },
         // L2d (controller decision 256): a writer bootstraps, so it names the tiers the graph
         // holds; absent EngineConfig.tiers, the statement tier is on.
@@ -208,7 +209,11 @@ describe('connect under consumers.store falkor', () => {
       { openFalkor: falkor.openFalkor, falkorSink: () => recordingSink('falkor', []) },
     );
     await (await engine.connect(TARGET, { readOnly: true })).close();
-    expect(falkor.opens[0]?.config).toMatchObject({ mode: 'remote', queryTimeoutMs: 30000 });
+    expect(falkor.opens[0]?.config).toMatchObject({
+      mode: 'remote',
+      queryTimeoutMs: 30000,
+      maxRowsPerFile: 400_000,
+    });
     expect(falkor.opens[0]?.options).toEqual({ readOnly: true });
   });
 
@@ -330,7 +335,7 @@ describe('index under consumers.store falkor', () => {
   it('a FalkorDB write that fails: index rejects with the classified failure (StoreError TIMEOUT -> engine-timeout)', async () => {
     const root = await workspace({ 'a.py': '' });
     const engine = engineWith(
-      { store: { mode: 'remote', queryTimeoutMs: 50 } },
+      { store: { mode: 'remote', queryTimeoutMs: 50, maxRowsPerFile: 400_000 } },
       {
         openFalkor: fakeFalkor([]).openFalkor,
         falkorSink: () => recordingSink('falkor', [], storeError('TIMEOUT', 'Query timed out')),
@@ -355,7 +360,7 @@ describe('index under consumers.store falkor', () => {
     const falkor = fakeFalkor([]);
     let reads = 0;
     const engine = engineWith(
-      { store: { mode: 'remote', queryTimeoutMs: 50 } },
+      { store: { mode: 'remote', queryTimeoutMs: 50, maxRowsPerFile: 400_000 } },
       {
         async openFalkor(config, options) {
           const opened = await falkor.openFalkor(config, options);
@@ -657,19 +662,22 @@ describe('the failure classification (C-CLI I-18: decided in the engine, once)',
     expect(engineFailureOf('engine-rejected')).toBe(undefined);
   });
 
-  it('falkorConfigOf takes host, port and graph from the target, mode and budget from the settings', () => {
-    expect(falkorConfigOf(TARGET, { mode: 'remote', queryTimeoutMs: 9 })).toEqual({
+  it('falkorConfigOf takes host, port and graph from the target, mode, budget and row limit from the settings', () => {
+    expect(
+      falkorConfigOf(TARGET, { mode: 'remote', queryTimeoutMs: 9, maxRowsPerFile: 8 }),
+    ).toEqual({
       mode: 'remote',
       host: 'falkor.local',
       port: 7100,
       graph: 'g',
       queryTimeoutMs: 9,
+      maxRowsPerFile: 8,
     });
   });
 
   it('readQuery maps a store error with the cypher as its query', async () => {
     const opened = await fakeFalkor([], { error: storeError('BACKEND', 'nope') }).openFalkor(
-      falkorConfigOf(TARGET, { mode: 'remote', queryTimeoutMs: 5 }),
+      falkorConfigOf(TARGET, { mode: 'remote', queryTimeoutMs: 5, maxRowsPerFile: 8 }),
       { readOnly: true },
     );
     await expect(readQuery(opened.store, TARGET, 'RETURN 1', 5, () => 0)).rejects.toMatchObject({

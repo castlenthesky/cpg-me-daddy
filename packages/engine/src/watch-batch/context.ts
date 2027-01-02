@@ -124,6 +124,8 @@ export interface BatchContext {
   nextExtends: ReadonlySet<WorkspacePath>;
   batchTsProject: TsProjectConfig;
   configWarnings: readonly string[];
+  /** One per manifest over the row limit. */
+  readonly manifestWarnings: string[];
   changedAmbient: boolean;
   nextAmbient: ReadonlyMap<WorkspacePath, FileAugmentation>;
   nextManifests: ReadonlyMap<WorkspacePath, string>;
@@ -205,6 +207,7 @@ export function startBatch(
     nextExtends: state.heldExtends,
     batchTsProject: state.heldTsProject,
     configWarnings: [],
+    manifestWarnings: [],
     changedAmbient: false,
     nextAmbient: state.heldAmbient,
     nextManifests: state.heldManifests,

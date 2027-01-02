@@ -240,7 +240,13 @@ function engineConfigOf(config: CpgConfigInput, manifest: Manifest): EngineConfi
     consumers: config.consumers,
     tiers: config.tiers,
     ...(config.consumers.store === 'falkor'
-      ? { store: { mode: config.store.mode, queryTimeoutMs: config.queryTimeoutMs } }
+      ? {
+          store: {
+            mode: config.store.mode,
+            maxRowsPerFile: config.store.maxRowsPerFile,
+            queryTimeoutMs: config.queryTimeoutMs,
+          },
+        }
       : {}),
   };
 }

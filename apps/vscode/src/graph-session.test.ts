@@ -1402,7 +1402,7 @@ describe('what the watch says (decision 74)', () => {
     (await s.opened()).fail('gone');
     await writeFile(
       join(root, CONFIG),
-      'version: 1\ninclude: ["nothing.ts"]\nconsumers: { store: falkor }\n',
+      'version: 1\ninclude: ["nothing.ts"]\nconsumers: { store: falkor }\nstore: { falkor: { max_rows_per_file: 900 } }\n',
     );
     await s.session.openGraph();
     // slice(2): ty's warning (loop 15 decision 696, ty by default) and the stop.
@@ -1413,7 +1413,7 @@ describe('what the watch says (decision 74)', () => {
     // The store settings reach the engine only when the switch is falkor (defaults: remote, 30000).
     expect(s.engines.map((config) => config.store)).toEqual([
       undefined,
-      { mode: 'remote', queryTimeoutMs: 30_000 },
+      { mode: 'remote', queryTimeoutMs: 30_000, maxRowsPerFile: 900 },
     ]);
     await rm(join(root, CONFIG));
     expect(await s.verified()).toBe(NOT_DRAWN);

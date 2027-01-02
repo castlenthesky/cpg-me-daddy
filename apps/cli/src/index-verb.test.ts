@@ -718,7 +718,7 @@ describe('cpg index without --dry-run: the memory store consumer (U2c.2)', () =>
           version: '9.8.7',
           tiers: { cfg: true },
           consumers: { ...HEADLESS, store: 'falkor' },
-          store: { mode: 'remote', queryTimeoutMs: 30000 },
+          store: { mode: 'remote', queryTimeoutMs: 30000, maxRowsPerFile: 400000 },
         },
       ]);
       expect(f.opened.map((o) => [o.target, o.readOnly])).toEqual([

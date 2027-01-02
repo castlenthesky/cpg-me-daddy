@@ -173,7 +173,7 @@ describe('exit codes', () => {
           version: '9.8.7',
           tiers: { cfg: true },
           consumers: { inspect: false, store: 'falkor', vscode: false },
-          store: { mode: 'remote', queryTimeoutMs: 30000 },
+          store: { mode: 'remote', queryTimeoutMs: 30000, maxRowsPerFile: 400000 },
         },
       ]);
     } finally {

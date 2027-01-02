@@ -16,6 +16,11 @@ Layout and rules: `docs/outline/03-architecture.md` §2 and §12. Root `AGENTS.m
   merge-filesystem's removals are its `entries` scope (controller decision 178): FILE and DIRECTORY entries only,
   audited one entry per removal path from the rows the statement returns. A new statement shape gets a
   `GRAPH.EXPLAIN` on cpg-test first.
+- Issue 113: `_touched` is as long as the old file's symbol list, and FalkorDB copies it into every row that carries
+  it, so a statement keeps it on the guard's one row: the delete and each row clause run in a CALL that imports only
+  `f` (`perRow` in `cypher.ts`). A list that grows with the file never rides a clause that yields a row per node or edge.
+  A pattern names one edge type or none, never several: FalkorDB looks for each named type at every edge. So the
+  unchanged compare takes all resolve edges at once, and type by type above 1,000 edges (`resolveEdgesHeld`).
 - Schema version 15 (ND-17): `_touched` is the pair [SYMBOL fqns, PACKAGE purls]; the `orphan-symbols` scope first
   deletes each candidate PACKAGE with `indegree = 0` (its result `_P` carried through the SYMBOL sweep's barriers, returned
   as `removedPackageIds`), and the revision-unchanged op side keys each edge with its type's identity properties.

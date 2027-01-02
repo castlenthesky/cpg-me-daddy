@@ -207,7 +207,7 @@ describe('cpg query: the read', () => {
         version: '9.8.7',
         tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
-        store: { mode: 'remote', queryTimeoutMs: 30000 },
+        store: { mode: 'remote', queryTimeoutMs: 30000, maxRowsPerFile: 400000 },
       },
     ]);
   });
@@ -226,7 +226,11 @@ describe('cpg query: the read', () => {
     );
     await cli(['query', 'RETURN 1'], f.engine, { cwd, configs });
     expect(f.connects[0]?.target).toEqual({ host: 'fh', port: 7200, graph: 'fg' });
-    expect(configs[0]?.store).toEqual({ mode: 'docker', queryTimeoutMs: 30000 });
+    expect(configs[0]?.store).toEqual({
+      mode: 'docker',
+      queryTimeoutMs: 30000,
+      maxRowsPerFile: 400000,
+    });
   });
 
   it('text: the aligned table on stdout, the row-count line on stderr', async () => {

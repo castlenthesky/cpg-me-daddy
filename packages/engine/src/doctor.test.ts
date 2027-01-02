@@ -27,7 +27,13 @@ import { createEngine } from './engine';
 import type { DoctorCheck, DoctorConfig, DoctorReport } from './port';
 
 const CONFIG: DoctorConfig = {
-  store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
+  store: {
+    host: '127.0.0.1',
+    port: 6382,
+    graph: 'cpg',
+    mode: 'remote',
+    maxRowsPerFile: 400000,
+  },
   queryTimeoutMs: 30000,
 };
 /** The five grammars compiled into the addon, in registry order (C-PARSE, BMO-154 unit 2, NET-1). */
@@ -207,6 +213,7 @@ describe('runDoctor', () => {
           port: 6382,
           graph: 'cpg',
           queryTimeoutMs: 30000,
+          maxRowsPerFile: 400000,
         },
         options: { readOnly: true },
       },

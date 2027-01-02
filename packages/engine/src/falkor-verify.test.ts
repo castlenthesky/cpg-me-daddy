@@ -101,7 +101,7 @@ async function durableFalkor(sinkId = 'falkor') {
         {
           version: '0',
           consumers: FALKOR,
-          store: { mode: 'remote', queryTimeoutMs: QUERY_TIMEOUT_MS },
+          store: { mode: 'remote', queryTimeoutMs: QUERY_TIMEOUT_MS, maxRowsPerFile: 400_000 },
         },
         deps,
       );

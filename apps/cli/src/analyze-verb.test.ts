@@ -720,7 +720,9 @@ describe('cpg analyze: usage (exit 2, nothing built)', () => {
     expect(r.stderr.join('\n')).toContain(
       'cannot open FalkorDB at 127.0.0.1:6382/cpg: nothing listens',
     );
-    expect(configs.map((c) => c.store)).toEqual([{ mode: 'remote', queryTimeoutMs: 30000 }]);
+    expect(configs.map((c) => c.store)).toEqual([
+      { mode: 'remote', queryTimeoutMs: 30000, maxRowsPerFile: 400000 },
+    ]);
   });
 
   it.each([

@@ -414,11 +414,21 @@ statement_tier:
       boundary: "a machine shared with other sprints (the FalkorDB arms ran at load 5.7-10.3, their times are noisy); one corpus; the CLI, not the VS Code engine worker"
 
   M-STORE-row-cap:
-    what: "C-STORE INV-4's maxRowsPerStatement (controller decision 256, owner decision 229 (b)): one replace-file statement of N rows through the real FalkorStore path (createFalkorStore, the default planner with the cap lifted) on cpg-test (falkordb/falkordb:v4.20.4, 127.0.0.1:6381), a synthetic one-file workspace of ~80 rows per function, wall time per statement"
-    curve_ms: "rows 4,808 / 10,008 / 20,008 / 40,008 / 80,008: a new file 67 / 153 / 242 / 474 / 1,004 ms; replacing it 22 / 43 / 77 / 140 / 510 ms; FalkorDB used_memory_peak 255 MB at 80,008"
-    yggdrasil_with_the_tier: "three files exceed the old 5,000-row cap: audio.py 7,834 rows, nature.py 6,372, library.py 5,086 (L1's spike projected 7 files and 11,437 rows before L2c's emitter); the slowest statement of the whole index, audio.py, 81.6 ms wall, 61 ms in FalkorDB"
-    decision: "default 40,000 rows: 474 ms at 40,008 sits 63x under TIMEOUT_DEFAULT (30,000 ms) and the cap is 5x yggdrasil's largest file; each file's write stays one statement (INV-3)"
-    boundary: "one synthetic file shape and one machine shared with other sprints; FalkorDB time is not linear past 40,000 rows (replace 140 -> 510 ms)"
+    what: "C-STORE INV-4's maxRowsPerStatement (issue 113): one replace-file statement of N rows (nodes and edges), as the engine makes it, through the real FalkorStore with the limit lifted, falkordb/falkordb:v4.20.4 in a container of 6 GB restarted for each file; wall ms of the statement / the peak of the container's anonymous memory in MB, sampled every 5 ms; the slower of two runs. Real files (webpack's syntax-parser.js, pydantic-ai's test_openai_responses.py, aspnetcore's full.render.js), `xN` the same text N times over in one file, each copy's top-level names its own"
+    columns: "first: a new file; replace: the same rows at a new revision; unchanged: that again (compared, not written); same revision: that again but for one property of one CALLS (compared, then replaced)"
+    rows:
+      - { file: "syntax-parser.js", rows: 40201, first: "515 / 215", replace: "420 / 326", unchanged: "201 / 366", same_revision: "520 / 452" }
+      - { file: "syntax-parser.js x2", rows: 80397, first: "1,009 / 329", replace: "838 / 487", unchanged: "369 / 526", same_revision: "1,064 / 694" }
+      - { file: "syntax-parser.js x4", rows: 160789, first: "2,143 / 541", replace: "1,798 / 785", unchanged: "821 / 779", same_revision: "2,258 / 987" }
+      - { file: "syntax-parser.js x8", rows: 321573, first: "4,600 / 965", replace: "3,791 / 1,323", unchanged: "1,755 / 1,216", same_revision: "4,870 / 1,331" }
+      - { file: "syntax-parser.js x10", rows: 401965, first: "5,917 / 1,179", replace: "4,832 / 1,573", unchanged: "2,210 / 1,430", same_revision: "6,188 / 1,524" }
+      - { file: "test_openai_responses.py x10", rows: 414426, first: "5,927 / 1,356", replace: "5,456 / 1,710", unchanged: "3,019 / 1,496", same_revision: "7,045 / 1,651" }
+      - { file: "full.render.js", rows: 605070, first: "7,536 / 1,650", replace: "6,464 / 2,015", unchanged: "2,958 / 1,696", same_revision: "8,321 / 1,950" }
+    growth: "ten times the rows (40,201 to 401,965) takes 11.5 times as long to replace and 11.9 times at the same revision"
+    before: "the statement before issue 113 carried the symbols the old file had touched on every row, so a replacement grew with the square of the file: 40,201 rows 2,195 / 678, 80,397 rows 8,128 / 1,851, 160,789 rows 30,439 / 5,693 (over the 30 s timeout, lifted here), and at 605,070 rows the server was killed at 6 GB. A new file grew with its rows then too"
+    small_files: "tanstack-query, 2,105 writes (1,895 code files), 139,265 edges, the writes alone, before / after, median of three: first index 16.1 s / 16.2 s, every file edited 39.3 s / 38.9 s, nothing changed 8.3 s / 8.2 s"
+    decision: "default 400,000 rows: the slowest write there, 7.0 s, is under a quarter of TIMEOUT_DEFAULT (30,000 ms), and the server's peak is 1.7 GB, which a server of 4 GB has room for beside the graph. 40,000 (controller decision 256) was measured on one synthetic shape, whose few symbols hid the square"
+    boundary: "one machine, one statement at a time. A slower server, or a higher max_rows_per_file, can still reach the 30 s timeout"
 
 parse:
   M-PARSE-csharp:

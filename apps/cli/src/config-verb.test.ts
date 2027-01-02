@@ -48,6 +48,8 @@ const KEYS = [
   'store.port',
   'store.graph',
   'store.mode',
+  // Issue 113.
+  'store.maxRowsPerFile',
   'queryTimeoutMs',
   'resolve.perFileMs',
   'resolve.perSiteMs',
@@ -219,7 +221,13 @@ const plainDefaults = (root: string) => ({
   maxFileSizeBytes: 2 * 1024 * 1024,
   tiers: { cfg: true },
   consumers: { inspect: false, store: 'memory', vscode: false },
-  store: { host: '127.0.0.1', port: 6382, graph: 'cpg', mode: 'remote' },
+  store: {
+    host: '127.0.0.1',
+    port: 6382,
+    graph: 'cpg',
+    mode: 'remote',
+    maxRowsPerFile: 400000,
+  },
   queryTimeoutMs: 30000,
   // Owner decision 3B (2026-11-29): perFileMs 900, was 500.
   resolve: {
@@ -781,7 +789,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
           include: ['src/**'],
           exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
           maxFileSizeBytes: 4096,
-          store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
+          store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote', maxRowsPerFile: 400000 },
           watch: {
             trailingMs: 7,
             ceilingMs: 500,
@@ -810,7 +818,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         include: ['src/**'],
         exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
-        store: { ...target, mode: 'remote' },
+        store: { ...target, mode: 'remote', maxRowsPerFile: 400000 },
         watch: {
           trailingMs: 7,
           ceilingMs: 500,
@@ -826,7 +834,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         include: ['src/**'],
         exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
-        store: { host: 'fh', port: 7100, graph: 'eg', mode: 'remote' },
+        store: { host: 'fh', port: 7100, graph: 'eg', mode: 'remote', maxRowsPerFile: 400000 },
         watch: {
           trailingMs: 7,
           ceilingMs: 500,
@@ -889,7 +897,7 @@ describe('the loader hands the engine one CpgConfigInput (BMO-38)', () => {
         include: ['src/**'],
         exclude: [...DEFAULT_EXCLUDES, '**/gen/**'],
         maxFileSizeBytes: 4096,
-        store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote' },
+        store: { host: 'fh', port: 7100, graph: 'fg', mode: 'remote', maxRowsPerFile: 400000 },
         watch: {
           trailingMs: 7,
           ceilingMs: 500,
