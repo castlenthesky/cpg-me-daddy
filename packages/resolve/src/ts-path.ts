@@ -204,11 +204,57 @@ function answerSite(
     return { resolution: unresolved(ref, RESOLVER_ID, 'receiver-unknown'), hops: 0 };
   }
   batch.active.add(ref.id);
-  const { resolution, hops } = computeSite(ctx, batch, filePath, asCall(ref));
+  const first = computeSite(ctx, batch, filePath, asCall(ref));
+  const { resolution, hops } = jsdocAnswer(ctx, batch, filePath, ref, first) ?? first;
   const answer = { resolution: answerOfUse(ref, resolution, ctx.definitions), hops };
   batch.active.delete(ref.id);
   batch.memo.set(ref.id, answer);
   return answer;
+}
+
+/**
+ * REAL (issue 125): the answer that the JSDoc types of a JavaScript file give `ref` (`RefSite.jsdocReceiver`), by the
+ * rules for the same receiver in TypeScript, when what its values tell gave `first`, no target. Undefined when the
+ * types give none either.
+ */
+function jsdocAnswer(
+  ctx: Resolving,
+  batch: BatchContext,
+  filePath: WorkspacePath,
+  ref: RefSite,
+  first: SiteAnswer,
+): SiteAnswer | undefined {
+  const { reason } = first.resolution;
+  const isUntold = reason === 'receiver-unknown' || reason === 'no-definition';
+  if (!isUntold || ref.jsdocReceiver === undefined) return undefined;
+  const { jsdocReceiver, ...site } = ref;
+  const { narrowed, ...receiver } = jsdocReceiver;
+  if (narrowed === true) return undefined;
+  const answer = computeSite(
+    ctx,
+    batch,
+    filePath,
+    asCall({ ...withoutReceiver(site), ...receiver }),
+  );
+  return answer.resolution.status === 'unresolved' ? undefined : answer;
+}
+
+/** `ref` with nothing its code says of its receiver but its names. */
+function withoutReceiver(ref: RefSite): RefSite {
+  const {
+    thisMethod: _thisMethod,
+    thisMethodOpen: _thisMethodOpen,
+    receiverObject: _receiverObject,
+    receiverType: _receiverType,
+    receiverTypes: _receiverTypes,
+    receiverStatic: _receiverStatic,
+    beforeCopies: _beforeCopies,
+    receiverBuiltin: _receiverBuiltin,
+    receiverPath: _receiverPath,
+    receiverOpen: _receiverOpen,
+    ...site
+  } = ref;
+  return site;
 }
 
 function computeSite(

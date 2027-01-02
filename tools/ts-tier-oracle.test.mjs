@@ -2425,6 +2425,19 @@ describe("the JavaScript mode: `require('m');` is an IMPORT (decision 338's F3)"
     expect(s.diffs).toContain('a.js:1 f: CALL (1 graph only, 0 oracle only)');
   });
 
+  it('one that is a part of its statement is an IMPORT too (issue 126): the statement has no CALL', () => {
+    const root = workspace({ 'a.js': "function f() {\n  const a = require('./a');\n}\n" });
+    const tier = [['s', 'STATEMENT', '2:2-2:27', { statement_type: 'variable' }]];
+    expect(compare(root, straight('a.js', '1:0-3:1', tier), JS)).toMatchObject({
+      zeroDiff: 1,
+      diffs: [],
+    });
+    const called = straight('a.js', '1:0-3:1', tier, [['c', 'require', '2:12-2:26', 's']]);
+    expect(compare(root, called, JS).diffs).toContain(
+      'a.js:1 f: CALL (1 graph only, 0 oracle only)',
+    );
+  });
+
   // Decision 338: a module-level const made by a named import of createRequire is `require` too.
   it("in an ES module it is one when createRequire made the file's require", () => {
     const root = workspace({
@@ -2855,9 +2868,9 @@ describe('the CLI in JavaScript mode', () => {
       expect(out[1]).toBe(
         'METHODs: 10 JavaScript; 9 compared, 9 at zero diff; 1 with no tier by both; 0 with no body',
       );
-      // load: require('node:fs'), readFileSync (its bare require is the IMPORT); walk: kind, use, forEach,
+      // load: readFileSync (its two requires are IMPORTs); walk: kind, use, forEach,
       // later; its callback: use; later: source, await use(x); #p: use; risky: open; View: String; onClick: go.
-      expect(out).toContain('CALLs (per METHOD, nested included): graph 13, oracle 13');
+      expect(out).toContain('CALLs (per METHOD, nested included): graph 12, oracle 12');
     },
   );
 });

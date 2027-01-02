@@ -114,3 +114,16 @@ REAL (loop 13 decisions 630, 642 and 643, sprint 13Y-a): a TypeScript namespace 
 - What a namespace is stands beside its nodes, in a WeakMap: a field on the nodes slowed the whole index.
 - Whether a namespace holds a value follows the TypeScript compiler, which `opened-scopes.test.ts` runs. Change the rule only with that test.
 - `engine-namespaces.test.ts` compares a namespace's whole graph with that of the same code at the top level. A new kind of node, edge or site belongs in its BODY.
+
+REAL (issues 125 and 126): each `require` with a fixed string of a JavaScript file, wherever it stands. `src/javascript-requires.ts` (its header states the rules) finds all that are no statement of a form, and `treeFor` gives a view in which a name that surely holds the module reads as `requiredName(..)` of `@cpg/model`. The resolver knows such a name for an import, so no later step has a rule of its own. What to know before you change it:
+
+- `writtenText`, not `text`, for anything the graph stores. `engine-js-requires.test.ts` compares the ids and names of a file's declarations with those of the same file whose `require` is another function; a new place where a name stands belongs in its `main`.
+- A rule that asks whether a receiver's text is a name must ask `isNamePath` (`src/view-names.ts`): these names hold `:` and `%`.
+- `ImportInfo.late` is for code that may never run. A `require` in an `if` at the top of the file runs as the file loads, and import-cycle must see it so.
+
+REAL (issue 125): the types in the JSDoc comments of a JavaScript file. `src/jsdoc-view.ts` (its header states the rules) gives a view of the file with each type where TypeScript writes it, and `src/jsdoc-facts.ts` has `typescript-receivers.ts` read that view: the receivers (`RefSite.jsdocReceiver`), the fields and the `@typedef`s (`typeMembers`), and what functions return (`returnTypes`). `jsdoc-tags.ts` and `jsdoc-types.ts` read the text. What to know before you change it:
+
+- The view is for the passes that read types and for nothing else. No node, id or name comes from it.
+- A comment is asked second. What the code is known to hold answers first, so a comment that is wrong takes no link away. Keep it so in `ts-path`.
+- A type that is not surely one class must become `opaque_type`, never be passed over: `@param {Tool | Odd<1>}` read as `Tool` links a method that may not run.
+- Whose a comment is, and which of two counts, is TypeScript's rule, not the reader's choice. Ask the compiler (`allowJs`, `checkJs`) before you change one; `engine-jsdoc-types.test.ts` compares types with the same TypeScript annotation.

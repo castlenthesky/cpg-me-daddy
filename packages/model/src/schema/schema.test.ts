@@ -167,7 +167,7 @@ describe('v1 schema shape', () => {
 describe('schema version 28 and revision_id (P-B, F-1, ND-5)', () => {
   test('CPG_SCHEMA is version 28 and assembles the registry', () => {
     expect(CPG_SCHEMA).toEqual({
-      version: 28,
+      version: 29,
       idRule: ID_RULE,
       nodes: NODE_LABELS,
       edges: EDGE_TYPES,

@@ -45,8 +45,8 @@ function groupByFrom(edges: readonly ModuleEdge[]): Map<string, ModuleEdge[]> {
  * statement-type edges `E_S` that type-only findings read, and one marked `is_main_only` (under
  * `if __name__ == "__main__":`, decision 164b) is left out. A self-import is no edge, so a module
  * alone is never a cycle. Non-deferred function-level and class-level imports are not module-level and
- * are left out; a deferred dynamic IMPORT (`is_deferred: true`, decision 368) is read whatever its
- * container and its edges carry `deferred: true` (`E_D`), while all other edges form `E_L`. The edges
+ * are left out; a deferred IMPORT (`is_deferred: true`: an `import()`, decision 368, or a JavaScript
+ * `require`, issue 126, in a function) is read whatever its container and its edges carry `deferred: true` (`E_D`), while all other edges form `E_L`. The edges
  * of `E_L` whose IMPORT is marked `type_specifiers_only` (`import { type X }`) are its inline-type
  * edges `E_I`.
  *

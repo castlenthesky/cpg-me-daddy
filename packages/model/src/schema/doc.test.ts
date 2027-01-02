@@ -615,7 +615,7 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
     expect(enums.CFG_KIND.length).toBeGreaterThan(0);
   });
 
-  it('meta carries version 28, the code counts and a version-28 history entry (loop 14 decision 665)', () => {
+  it('meta carries version 29, the code counts and a version-29 history entry (issue 126)', () => {
     const latest = doc.meta.version_history.at(-1);
     expect([
       doc.meta.version,
@@ -624,19 +624,14 @@ describe('docs/outline/04-schema.yaml stays valid and honest about the relocatio
       doc.meta.counts.edge_types_reserved,
       doc.meta.counts.edge_types_computed,
       latest?.version,
-    ]).toEqual([28, 20, 25, 1, 2, 28]);
+    ]).toEqual([29, 20, 25, 1, 2, 29]);
     expect([doc.meta.version, doc.meta.counts.node_labels, doc.meta.counts.edge_types]).toEqual([
       CPG_SCHEMA.version,
       NODE_LABELS.length,
       EDGE_TYPES.length,
     ]);
     expect(doc.meta.counts.edge_types_reserved).toBe(RESERVED_EDGES.length);
-    for (const name of [
-      'MANIFEST.entries',
-      'IMPORT.is_reexport',
-      'METHOD.name_unread',
-      'decision 665',
-    ])
+    for (const name of ['`require`', 'IMPORT.is_deferred', 'issue 126'])
       expect(latest?.note).toContain(name);
   });
 

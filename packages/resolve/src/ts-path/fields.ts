@@ -130,3 +130,32 @@ function readSubclass(ctx: Resolving, field: Gathered, sub: Subclass): void {
   // A getter there hides what this class writes, unless a field definition makes the property.
   field.isOther ||= own.some((m) => m.kind === 'accessor');
 }
+
+/**
+ * REAL (issue 125): the type that a JSDoc comment gives the field `name` of an object of the JavaScript class `typeFqn`
+ * (`typeMembers('C#:', name)`): that of the nearest class of its chain with one, when no nearer class defines the
+ * field or stores a value in it while the object is made, whose type no comment tells. `[]` for none.
+ */
+export function jsdocField(
+  ctx: Resolving,
+  ref: RefSite,
+  typeFqn: string,
+  name: string,
+  visited: ReadonlySet<string> = new Set(),
+): readonly LookupTypeMember[] {
+  const { definitions } = ctx;
+  const own = definitions.typeMembers?.(`${typeFqn}:`, name) ?? [];
+  const isMade = (definitions.typeMembers?.(`${typeFqn}=`, name) ?? []).some(
+    (m) => m.certain === true,
+  );
+  if (own.length > 0 || isMade || visited.has(typeFqn)) return own;
+  const chain = new Set(visited).add(typeFqn);
+  for (const entry of definitions.typeBases?.(typeFqn) ?? []) {
+    for (const base of entry.bases) {
+      const next = findDeclared(ctx, entry.filePath, ref, base);
+      const found = next === undefined ? [] : jsdocField(ctx, ref, next.fqn, name, chain);
+      if (found.length > 0) return found;
+    }
+  }
+  return [];
+}

@@ -156,13 +156,13 @@ describe('a JavaScript METHOD gets the statement tier (loop 13 decision 589)', (
 describe('require() in a function body', () => {
   // `require('./a');` alone is F3: Pass B reads the whole statement as an IMPORT and its require() as no
   // CALL, so the IMPORT is the statement's node, as Python's import statement is. Loading runs the module,
-  // so it may raise. `const b = require('./b')` in a function is a declaration whose value is a CALL.
-  it("a bare `require('m');` is its IMPORT, which may raise; a declared one is a statement with its CALL", async () => {
+  // so it may raise. `const b = require('./b')` in a function is a declaration, and its value the IMPORT.
+  it("a bare `require('m');` is its IMPORT, which may raise; a declared one is a statement that holds it", async () => {
     const file = await extract(
       "function f() {\n  try {\n    require('./a');\n  } catch {\n    return 0;\n  }\n  const b = require('./b');\n}\n",
     );
     const imports = file.nodes.filter((n) => n.label === 'IMPORT');
-    expect(imports.map((n) => formatRange(n.range))).toEqual(['3:4-3:19']);
+    expect(imports.map((n) => formatRange(n.range))).toEqual(['3:4-3:19', '7:12-7:26']);
     const load = imports[0]?.id ?? 'no IMPORT';
     expect(tierNodes(file)).toEqual([
       `${cs(0)} 2:2-6:3 {"control_structure_type":"TRY"}`,
@@ -188,9 +188,17 @@ describe('require() in a function body', () => {
         `CDG ${load} -> ${st(0)}`,
         `CDG ${load} -> ${cs(1)}`,
         `CDG ${load} -> ${M}:RETURN:f:0`,
-        `HAS_CALL ${st(0)} -> ${M}:CALL:f:0`,
       ].toSorted(),
     );
+  });
+
+  it('a declared one may raise too, as any call may', async () => {
+    const file = await extract(
+      "function f() {\n  try {\n    const b = require('./b');\n  } catch {\n    return 0;\n  }\n}\n",
+    );
+    expect(tierEdges(file).filter((edge) => edge.endsWith(' exception'))).toEqual([
+      `CFG ${st(0)} -> ${cs(1)} exception`,
+    ]);
   });
 
   // The file decides whether `require` is Node's, not the statement: in an ES module, or where the file

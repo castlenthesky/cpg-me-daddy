@@ -57,7 +57,7 @@ import {
   standsForClass,
   symbolOfClass,
 } from './class-expressions';
-import { writtenText } from './view-names';
+import { spelledText, writtenText } from './view-names';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { declaresThisParam } from './typescript-receivers';
 import { unreadNamesOf } from './typescript-uses';
@@ -3025,9 +3025,8 @@ function calleeAnchor(call: SyntaxNode): string | undefined {
     call.type === 'call_expression' ? 'function' : 'constructor',
   );
   const last = callee?.type === 'member_expression' ? callee.childForFieldName('property') : callee;
-  return last !== null && last !== undefined && /^[\p{ID_Continue}$]+$/u.test(last.text)
-    ? `${last.text}()`
-    : undefined;
+  const name = last === null || last === undefined ? '' : writtenText(last);
+  return /^[\p{ID_Continue}$]+$/u.test(name) ? `${name}()` : undefined;
 }
 
 /**
@@ -3237,7 +3236,10 @@ function valueSlot(child: SyntaxNode, parent: SyntaxNode, slot: ValueSlot): Valu
         return undefined;
       }
       // Of `A/o`, a namespace's own name (opened-scopes.ts), the frame it stands in has the A.
-      const before = path.slice(0, -1).map(({ text }) => text.split('/').at(-1) ?? text);
+      const before = path.slice(0, -1).map((node) => {
+        const text = spelledText(node);
+        return text.split('/').at(-1) ?? text;
+      });
       return { kind: 'assign', name, path: before };
     }
     case 'parenthesized_expression':

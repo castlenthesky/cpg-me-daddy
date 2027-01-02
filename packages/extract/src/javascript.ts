@@ -3,30 +3,33 @@
 // I5). It reads declarations, ESM imports, `export ... from` and calls by the TypeScript adapter's
 // rules where the grammars agree (typescript.ts, whose additive branches key on shapes only the
 // javascript grammar produces), and adds what is JavaScript's alone: require() imports under the
-// file's require names (`forFile`), the CommonJS exports rule, its own MODULE name, language and
-// CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267). Not given to a
-// JavaScript file (gap rows, trackingId BMO-170): types, JSDoc, ES5 class patterns, `using`
-// declarations. Its statement tier is TypeScript's (typescript-statements.ts `javascriptStatements`,
-// loop 13 decision 589).
-import type {
-  ConstructGap,
-  CoverageManifest,
-  ImportBindingInfo,
-  ImportInfo,
-  LanguageAdapter,
-  SyntaxNode,
-} from './contract';
+// file's require names (`forFile`; javascript-requires.ts), the CommonJS exports rule, its own MODULE
+// name, language and CoverageManifest. What a CommonJS file exports is commonjs-exports.ts's (BMO-267).
+// Not given to a JavaScript file (gap rows, trackingId BMO-170): types, ES5 class patterns, `using`
+// declarations, and JSDoc but for what it says of a call's receiver (jsdoc-facts.ts, issue 125). Its
+// statement tier is TypeScript's (typescript-statements.ts `javascriptStatements`, loop 13 decision 589).
+import type { WorkspacePath } from '@cpg/model';
+import type { ConstructGap, CoverageManifest, LanguageAdapter, SyntaxNode } from './contract';
 import { type ClassReader, liftClasses } from './class-expressions';
 import { thisPartsOf } from './class-this';
 import { declaredNotEmitted, emits, gap, notMine } from './coverage-helpers';
 import { repairAwaits } from './javascript-await';
+import {
+  descendants,
+  NO_REQUIRES,
+  nodeKey,
+  requireAlone,
+  type RequireFacts,
+  requiresOf,
+  requireStatementModule,
+  withRequiredNames,
+} from './javascript-requires';
 import {
   CONTROL_NODE_TYPES,
   HAS_CALL_NODE_TYPES,
   RETURN_NODE_TYPES,
   classifyExpression,
   declarationsWithFunction,
-  localBindings,
   nestedDeclarations,
   parametersOf,
   readStringLiteral,
@@ -239,13 +242,13 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'type annotation',
     ['comment'],
-    'JSDoc types (@param {T}, @returns, @type, @template) are comments: no type_text, no return type',
+    'JSDoc types (@param {T}, @returns, @type, @template) are comments: no type_text, no return type in the graph. What a @param, a @type or a @returns says of a receiver is read (issue 125, jsdoc-view.ts)',
     'BMO-170',
   ),
   gap(
     'JSDoc type declaration',
     ['comment'],
-    "@typedef, @callback, @enum, @implements and @extends declare nothing; a JSDoc import('./x') type is no IMPORT",
+    "@typedef, @callback, @enum, @implements and @extends declare nothing, and a JSDoc import('./x') type is no IMPORT: a receiver's type reads the @typedef and the import (issue 125), and no node says so",
     'BMO-170',
   ),
   gap(
@@ -263,13 +266,13 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'require binding below module level',
     ['lexical_declaration', 'variable_declaration'],
-    'An F1, F2 or F4 require in a function, block or inline function is no import form: its require() is a CALL and its name a local binding (C2.a)',
+    'The name of a require in a function or block is the module only where nothing may give it another value: one that is written again, declared twice, beside a direct eval or inside `with` is a local name of unknown value. The require is an IMPORT all the same (issues 125 and 126)',
     'BMO-170',
   ),
   gap(
     'require call outside the import forms',
     ['call_expression'],
-    'A require() as an argument, a member of the result (except F4, `const x = require(m).p`), in a template, with a second argument, as require?.(), in a parenthesised statement, with an array pattern or in an exported statement is a CALL',
+    'A require() with a second argument, a module that is no fixed string, or `?.` is a CALL. What a variable holds that is given a require in any way but the forms is not known, though the require is an IMPORT (`T = require(m)`, `const T = x ? require(m) : require(n)`). One in the value a class extends, or in the default of a top-level F2 pattern, is not read, as no call there is',
     'BMO-170',
   ),
   gap(
@@ -313,250 +316,6 @@ const JS_COVERAGE: CoverageManifest = Object.freeze({
 });
 
 const JS_EXTENSION = /\.(?:jsx?|mjs|cjs)$/i;
-
-/** A node's identity: tree-sitter hands out a new object on every access. */
-function nodeKey(node: SyntaxNode): string {
-  return `${node.type}:${node.startIndex}:${node.endIndex}`;
-}
-
-/** The named children that are not comments. */
-function codeChildren(node: SyntaxNode): SyntaxNode[] {
-  return node.namedChildren.filter((child) => child.type !== 'comment');
-}
-
-/** Every named node under `root` (root included), in no particular order, without recursion. */
-function* descendants(root: SyntaxNode): Generator<SyntaxNode> {
-  const stack: SyntaxNode[] = [root];
-  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-    yield node;
-    for (const child of node.namedChildren) stack.push(child);
-  }
-}
-
-const countOf = (counts: ReadonlyMap<string, number>, name: string): number =>
-  counts.get(name) ?? 0;
-
-/** The module a require call names, or `undefined` when `node` is no require call under `names`. */
-export function requireModule(node: SyntaxNode, names: ReadonlySet<string>): string | undefined {
-  if (node.type !== 'call_expression') return undefined;
-  if (node.namedChildren.some((child) => child.type === 'optional_chain')) return undefined;
-  const callee = node.childForFieldName('function');
-  if (callee?.type !== 'identifier' || !names.has(callee.text)) return undefined;
-  const args = node.childForFieldName('arguments');
-  if (args?.type !== 'arguments') return undefined;
-  const [only, ...rest] = codeChildren(args);
-  if (only === undefined || rest.length > 0) return undefined;
-  return readStringLiteral(only);
-}
-
-/** The string node of a require call whose module `requireModule` read. */
-function requireString(node: SyntaxNode): SyntaxNode {
-  const args = node.childForFieldName('arguments');
-  const [only] = args === null ? [] : codeChildren(args);
-  if (only === undefined) throw new Error('requireString: not a require call');
-  return only;
-}
-
-function bindingOf(
-  nameNode: SyntaxNode,
-  module: string,
-  imported: string | undefined,
-  local: string,
-): ImportBindingInfo {
-  return {
-    nameNode,
-    nameParts: [imported ?? module],
-    binding: {
-      module,
-      relativeDepth: 0,
-      ...(imported !== undefined ? { imported } : {}),
-      local,
-    },
-    exported: false,
-  };
-}
-
-/** F2's bindings, in order, and whether each is a `key: value` pair. */
-function objectPatternBindings(
-  pattern: SyntaxNode,
-  module: string,
-): { readonly info: ImportBindingInfo; readonly pair: boolean }[] {
-  const out: { info: ImportBindingInfo; pair: boolean }[] = [];
-  for (const child of pattern.namedChildren) {
-    if (child.type === 'shorthand_property_identifier_pattern' && child.text !== '') {
-      out.push({ info: bindingOf(child, module, child.text, child.text), pair: false });
-    } else if (child.type === 'object_assignment_pattern') {
-      const left = child.childForFieldName('left');
-      if (left?.type === 'shorthand_property_identifier_pattern' && left.text !== '') {
-        out.push({ info: bindingOf(left, module, left.text, left.text), pair: false });
-      }
-    } else if (child.type === 'pair_pattern') {
-      const key = child.childForFieldName('key');
-      const value = child.childForFieldName('value');
-      const imported =
-        key?.type === 'property_identifier'
-          ? key.text
-          : key?.type === 'string'
-            ? readStringLiteral(key)
-            : undefined;
-      const target = value?.type === 'assignment_pattern' ? value.childForFieldName('left') : value;
-      if (
-        key !== null &&
-        imported !== undefined &&
-        imported !== '' &&
-        target?.type === 'identifier' &&
-        target.text !== ''
-      ) {
-        out.push({ info: bindingOf(key, module, imported, target.text), pair: true });
-      }
-    }
-  }
-  return out;
-}
-
-/** The ImportInfo of a module-level `const|let|var` statement of one declarator (each of several is one) holding a require call. */
-function requireStatementImport(
-  statement: SyntaxNode,
-  names: ReadonlySet<string>,
-): ImportInfo | undefined {
-  const children = codeChildren(statement);
-  const declarators = children.filter((child) => child.type === 'variable_declarator');
-  const [declarator] = declarators;
-  if (declarator === undefined || declarators.length !== 1) return undefined;
-  if (children.some((child) => child.type !== 'variable_declarator')) return undefined;
-  const value = declarator.childForFieldName('value');
-  const name = declarator.childForFieldName('name');
-  if (value === null || name === null) return undefined;
-  const module = requireModule(value, names);
-  if (module === undefined) return requireMemberImport(value, name, names);
-  if (name.type === 'identifier') {
-    if (name.text === '') return undefined;
-    return {
-      emits: 'IMPORT',
-      sourceText: module,
-      importedNames: [],
-      typeOnly: false,
-      bindings: [bindingOf(requireString(value), module, undefined, name.text)],
-    };
-  }
-  if (name.type === 'object_pattern') {
-    const found = objectPatternBindings(name, module);
-    const [first] = found;
-    if (first === undefined) return undefined;
-    return {
-      emits: 'IMPORT',
-      sourceText: module,
-      importedNames: found.map((b) => b.info.binding.imported ?? ''),
-      ...(found.length === 1 && first.pair ? { alias: first.info.binding.local } : {}),
-      typeOnly: false,
-      bindings: found.map((b) => b.info),
-    };
-  }
-  return undefined;
-}
-
-/** F4: `const x = require('m').p`. */
-function requireMemberImport(
-  value: SyntaxNode,
-  name: SyntaxNode,
-  names: ReadonlySet<string>,
-): ImportInfo | undefined {
-  const object = value.childForFieldName('object');
-  const property = value.childForFieldName('property');
-  if (value.type !== 'member_expression' || object === null || property === null) return undefined;
-  if (value.namedChildren.some((child) => child.type === 'optional_chain')) return undefined;
-  const module = requireModule(object, names);
-  if (module === undefined || name.type !== 'identifier' || name.text === '') return undefined;
-  return {
-    emits: 'IMPORT',
-    sourceText: module,
-    importedNames: [property.text],
-    ...(property.text === name.text ? {} : { alias: name.text }),
-    typeOnly: false,
-    bindings: [bindingOf(property, module, property.text, name.text)],
-  };
-}
-
-/** The names a file's `require` calls are read under (see the doc above), and its module-level forms. */
-interface FileFacts {
-  readonly requireNames: ReadonlySet<string>;
-  readonly forms: ReadonlyMap<string, ImportInfo>;
-}
-
-const NO_FACTS: FileFacts = { requireNames: new Set(), forms: new Map() };
-
-function readFacts(root: SyntaxNode): FileFacts {
-  const direct = root.namedChildren;
-  const esm = direct.some((c) => c.type === 'import_statement' || c.type === 'export_statement');
-
-  // Import bindings at any depth; `direct` ones remember where they stand.
-  const importLocals = new Map<string, number>();
-  const createRequireLocals = new Map<string, true>();
-  const directKeys = new Set(direct.filter((c) => c.type === 'import_statement').map(nodeKey));
-  for (const node of descendants(root)) {
-    if (node.type !== 'import_statement') continue;
-    const verdict = typeScriptAdapter.classifyExpression?.(node);
-    if (verdict?.emits !== 'IMPORT') continue;
-    for (const { binding } of verdict.bindings) {
-      importLocals.set(binding.local, countOf(importLocals, binding.local) + 1);
-      if (
-        directKeys.has(nodeKey(node)) &&
-        binding.imported === 'createRequire' &&
-        (binding.module === 'node:module' || binding.module === 'module')
-      ) {
-        createRequireLocals.set(binding.local, true);
-      }
-    }
-  }
-
-  const bound = new Map<string, number>();
-  for (const name of localBindings(root)) bound.set(name, countOf(bound, name) + 1);
-
-  const requireNames = new Set<string>();
-  if (!esm && countOf(bound, 'require') === 0 && countOf(importLocals, 'require') === 0) {
-    requireNames.add('require');
-  }
-  for (const statement of direct) {
-    if (statement.type !== 'lexical_declaration') continue;
-    if (statement.childForFieldName('kind')?.text !== 'const') continue;
-    const declarators = codeChildren(statement).filter((c) => c.type === 'variable_declarator');
-    const [declarator] = declarators;
-    if (declarator === undefined || declarators.length !== 1) continue;
-    const name = declarator.childForFieldName('name');
-    const value = declarator.childForFieldName('value');
-    if (name?.type !== 'identifier' || value?.type !== 'call_expression') continue;
-    if (value.namedChildren.some((c) => c.type === 'optional_chain')) continue;
-    const maker = value.childForFieldName('function');
-    if (maker?.type !== 'identifier') continue;
-    if (
-      createRequireLocals.has(maker.text) &&
-      countOf(importLocals, maker.text) === 1 &&
-      countOf(bound, maker.text) === 0 &&
-      countOf(bound, name.text) === 1 &&
-      countOf(importLocals, name.text) === 0
-    ) {
-      requireNames.add(name.text);
-    }
-  }
-  if (requireNames.size === 0) return NO_FACTS;
-
-  const forms = new Map<string, ImportInfo>();
-  for (const statement of direct) {
-    if (statement.type !== 'lexical_declaration' && statement.type !== 'variable_declaration') {
-      continue;
-    }
-    const info = requireStatementImport(statement, requireNames);
-    if (info !== undefined) forms.set(nodeKey(statement), info);
-  }
-  return { requireNames, forms };
-}
-
-/** F3: an expression statement whose expression is the require call itself. */
-function requireStatementModule(node: SyntaxNode, names: ReadonlySet<string>): string | undefined {
-  if (node.type !== 'expression_statement' || names.size === 0) return undefined;
-  const [expression] = codeChildren(node);
-  return expression === undefined ? undefined : requireModule(expression, names);
-}
 
 /**
  * Whether `node` is, or is a property of, CommonJS's export object: an `exports` identifier or
@@ -606,7 +365,22 @@ const JAVASCRIPT_CLASSES: ClassReader = {
   nameType: 'identifier',
 };
 
-function makeAdapter(facts: FileFacts): LanguageAdapter {
+/** What `treeFor` read of each tree it gave, for `forFile`. */
+const READ = new WeakMap<SyntaxNode, RequireFacts>();
+
+function treeFor(root: SyntaxNode, path: WorkspacePath): SyntaxNode {
+  const plain = liftClasses(
+    splitStatements(unwrapCallees(repairAwaits(root, path))),
+    path,
+    JAVASCRIPT_CLASSES,
+  );
+  const facts = requiresOf(plain);
+  const tree = withRequiredNames(plain, facts);
+  READ.set(tree, facts);
+  return tree;
+}
+
+function makeAdapter(facts: RequireFacts): LanguageAdapter {
   const adapter: LanguageAdapter = {
     grammarId: 'javascript',
     language: 'javascript',
@@ -620,16 +394,7 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
       const form = facts.forms.get(nodeKey(node));
       if (form !== undefined) return form;
       const module = requireStatementModule(node, facts.requireNames);
-      if (module !== undefined) {
-        return {
-          emits: 'IMPORT',
-          sourceText: module,
-          importedNames: [],
-          typeOnly: false,
-          bindings: [],
-        };
-      }
-      return classifyExpression(node);
+      return module === undefined ? classifyExpression(node) : requireAlone(module);
     },
     localBindings: (region) => typeScriptAdapter.localBindings?.(region),
     functionScope: (node) => typeScriptAdapter.functionScope?.(node),
@@ -646,13 +411,8 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
     readValue,
     unreadNames: unreadNamesOf,
     parametersOf,
-    treeFor: (root, path) =>
-      liftClasses(
-        splitStatements(unwrapCallees(repairAwaits(root, path))),
-        path,
-        JAVASCRIPT_CLASSES,
-      ),
-    forFile: (root) => makeAdapter(readFacts(root)),
+    treeFor,
+    forFile: (root) => makeAdapter(READ.get(root) ?? requiresOf(root)),
     coverage: () => JS_COVERAGE,
   };
   return Object.freeze(adapter);
@@ -674,8 +434,9 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   without the TypeScript-only `<`/`>` import-operand rule (owner decision 385).
  * - `classify`: the TypeScript adapter's, except a module-level require statement (F1, F2 or F4 below,
  *   container `MODULE`), which declares nothing (its names are its IMPORT's bindings).
- * - `classifyExpression`: an F1, F2 or F4 module-level require statement, and an F3 statement at any
- *   depth, is its `ImportInfo` (never descended, so its require() is no CALL); anything else is
+ * - `classifyExpression`: an F1, F2 or F4 module-level require statement, an F3 statement at any depth,
+ *   and any other require call (javascript-requires.ts, OTHER REQUIRES) is its `ImportInfo` (never
+ *   descended, so its require() is no CALL); anything else is
  *   `classifyExpression` (typescript.ts). An `import()` that is an operand of `<` or `>` through
  *   member accesses or `typeof` stays an IMPORT (owner decision 385); the TypeScript adapter gives
  *   nothing.
@@ -738,8 +499,9 @@ function makeAdapter(facts: FileFacts): LanguageAdapter {
  *   `importedNames` `[]` (a side-effect import, as `import 'm'`).
  * - F4 `const|let|var x = R.p;` (one declarator, its name an identifier; no optional chain): one named
  *   binding (imported p, local x, at p), `importedNames` `[p]`, `alias` x when it is another name.
- * A MODULE-LEVEL REQUIRE STATEMENT is an F1, F2 or F4 statement directly under the program. These
- * anywhere else (a function, block or inline function) are no form: the TypeScript reading stands
- * (a CALL `require`, a local binding). An exported statement (`export const x = R`) is no form.
+ * A MODULE-LEVEL REQUIRE STATEMENT is an F1, F2 or F4 statement directly under the program none of whose
+ * names some code writes. Anywhere else, and where one is written, the statement declares its names as
+ * any other does and its require call is the IMPORT (javascript-requires.ts). An exported statement
+ * (`export const x = R`) is no form.
  */
-export const javaScriptAdapter: LanguageAdapter = makeAdapter(NO_FACTS);
+export const javaScriptAdapter: LanguageAdapter = makeAdapter(NO_REQUIRES);

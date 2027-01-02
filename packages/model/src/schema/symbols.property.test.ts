@@ -9,7 +9,14 @@ import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import type { WorkspacePath } from '../paths';
-import { makeSymbolFqn, type SymbolDescriptor, type SymbolFqnParts } from './symbols';
+import {
+  makeSymbolFqn,
+  readRequiredName,
+  requiredName,
+  type SymbolDescriptor,
+  type SymbolFqnParts,
+  typedefOwner,
+} from './symbols';
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only brand forge.
 const asWp = (s: string): WorkspacePath => s as WorkspacePath;
@@ -108,5 +115,51 @@ describe('makeSymbolFqn properties', () => {
     expect(sample.some(([a, b]) => !isDeepStrictEqual(a, b))).toBe(true);
     expect(sample.some(([a]) => a.form === 'external')).toBe(true);
     expect(sample.some(([a]) => a.form === 'local' && a.path.includes('`'))).toBe(true);
+  });
+});
+
+// Issue 125: what stands for `require('m')`, or for its member x, in a path of names.
+describe('requiredName', () => {
+  const text = word(['a', '_', '-', '.', '/', ':', '%', ';', '2e', ' ', '`', 'é', '\u{1F600}'], 5);
+  const required = fc.oneof(
+    fc.record({ module: text }, plain),
+    fc.record({ module: text, imported: text }, plain),
+  );
+
+  it('is read back as what it was given', () => {
+    fc.assert(
+      fc.property(required, (r) => {
+        expect(readRequiredName(requiredName(r))).toEqual(r);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('is no name that code spells, and is one part of a dotted path', () => {
+    fc.assert(
+      fc.property(required, (r) => {
+        expect(requiredName(r)).not.toMatch(/^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u);
+        expect(requiredName(r)).not.toMatch(/[.\s`/#()]/);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('a @typedef is no SYMBOL, and two of them, or of two files, are two', () => {
+    fc.assert(
+      fc.property(text, text, text, text, (one, a, other, b) => {
+        // A SYMBOL's descriptor ends with `#`, `.` or `().`.
+        expect(typedefOwner(one, a)).toMatch(/:$/);
+        expect(typedefOwner(one, a) === typedefOwner(other, b)).toBe(one === other && a === b);
+      }),
+      { numRuns: 2000, examples: [['a', 'b', 'a', 'b']] },
+    );
+    expect(typedefOwner('src/a.js', 'Box')).toBe('`src/a.js`/Box:');
+  });
+
+  it('reads no name of the code', () => {
+    for (const spelled of ['require', 'x', '', 'require.resolve', 'a:b']) {
+      expect(readRequiredName(spelled)).toBeUndefined();
+    }
   });
 });

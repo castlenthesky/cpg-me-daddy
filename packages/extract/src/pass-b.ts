@@ -729,11 +729,12 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
    *   (controller decision 152); `is_main_only: true` when one of `adapter.mainBlocks(request.root)`
    *   (asked once per file) holds the statement by the same test (controller decision 164b), absent
    *   otherwise; `is_dynamic: true` when `info.dynamic === true`, and `is_deferred: true` when both
-   *   `info.dynamic === true` and `region.deferred === true` (BMO-221, decisions 366, 368, 376);
+   *   `info.dynamic === true` and `region.deferred === true` (BMO-221, decisions 366, 368, 376), or
+   *   when `info.late === true` (issue 126);
    *   and `import_fallback: true` after it when one of its bindings is a fallback (below),
    *   absent otherwise (controller decision 166);
    * - bound_names and bound_imports (controller decision 270, C-EXTRACT I26): entry k is binding k's
-   *   `binding.local`, and its `binding.imported` or `''` for a whole-module binding, in
+   *   `written` if it has one, else its `binding.local`, and its `binding.imported` or `''` for a whole-module binding, in
    *   `info.bindings` order, which is the ref sites' order below (`<IMPORT id>#k`); both are written
    *   on every IMPORT, `[]` with no binding;
    * - then a DECLARES edge to it from its lexical container: the region's METHOD for a METHOD body,
@@ -769,7 +770,7 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
       properties: {
         source_text: info.sourceText,
         imported_names: info.importedNames,
-        bound_names: info.bindings.map((entry) => entry.binding.local),
+        bound_names: info.bindings.map(({ written, binding }) => written ?? binding.local),
         bound_imports: info.bindings.map((entry) => entry.binding.imported ?? ''),
         ...(info.alias !== undefined ? { alias: info.alias } : {}),
         is_type_only: info.typeOnly || inTypeChecking(node),
@@ -779,7 +780,9 @@ export function walkCalls(input: PassBInput, builder: ElementBuilder): readonly 
           : {}),
         ...(inMain(node) ? { is_main_only: true } : {}),
         ...(info.dynamic === true ? { is_dynamic: true } : {}),
-        ...(info.dynamic === true && region.deferred === true ? { is_deferred: true } : {}),
+        ...(info.late === true || (info.dynamic === true && region.deferred === true)
+          ? { is_deferred: true }
+          : {}),
         ...(info.bindings.some((entry) => fallbackBinding(entry.binding.local))
           ? { import_fallback: true }
           : {}),

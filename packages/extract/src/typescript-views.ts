@@ -94,6 +94,9 @@ export function classIn(value: SyntaxNode | null): SyntaxNode | undefined {
   return node?.type === 'class' ? node : undefined;
 }
 
+/** The file's text with each character where the nodes say it is: a tree's `root` starts at its first token. */
+export const textOfFile = (root: SyntaxNode): string => ' '.repeat(root.startIndex) + root.text;
+
 /** Whether one of the sorted `places` is in the code from `from` to `to`. */
 export function isAnyIn(places: readonly number[], from: number, to: number): boolean {
   let [low, high] = [0, places.length];

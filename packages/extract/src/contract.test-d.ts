@@ -391,6 +391,8 @@ describe('the language adapter', () => {
       // BMO-221 (decisions 366, 376): a literal import() call, and the arguments after its specifier.
       readonly dynamic?: true;
       readonly walkInto?: readonly SyntaxNode[];
+      // Issue 126: a JavaScript `require` that a function holds.
+      readonly late?: true;
     }>();
     expectTypeOf<ImportBindingInfo>().toEqualTypeOf<{
       readonly nameNode: SyntaxNode;
@@ -399,6 +401,8 @@ describe('the language adapter', () => {
       readonly exported: boolean;
       // Decision 278 (sprint 89d): a whole-module import written with `as`.
       readonly aliased?: true;
+      // Issue 125: the name as the code has it, where the site's local is a `requiredName`.
+      readonly written?: string;
     }>();
   });
 

@@ -25,7 +25,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { formatRange, isWorkspacePath } from '@cpg/model';
+import { formatRange, isWorkspacePath, requiredName } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import { afterAll, describe, expect, it } from 'vitest';
 import { withoutUses } from '../test/without-uses';
@@ -255,10 +255,13 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
     expect([members(file), calls(file)]).toEqual([[], []]);
   });
 
-  it('F2 with no binding left (a nested pattern, a computed key, a numeric key) is no IMPORT: its require() is a CALL', async () => {
+  it('F2 with no binding left (a nested pattern, a computed key, a numeric key) is no form: the require() is an IMPORT of no name', async () => {
     // r2 (review A 6b): the numeric key `0: d` added.
     const file = await extract("const { a: { b }, [k]: c, 0: d } = require('o');\n");
-    expect([imports(file), calls(file)]).toEqual([[], ['require']]);
+    expect([imports(file), calls(file)]).toEqual([
+      ['$root:0 1:35-1:47 o names= bound= from= by MODULE:$root\n  1:43 o (module)-> in $root'],
+      [],
+    ]);
   });
 
   it('F2: a nested pattern, a computed key and a numeric key bind nothing; their siblings keep theirs (r2)', async () => {
@@ -289,9 +292,13 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
     expect([calls(file), members(file)]).toEqual([[], []]);
   });
 
-  it('F4 below module level, and under a `require` the file binds, is a CALL', async () => {
+  it('F4 below module level is the IMPORT of its require call; under a `require` the file binds, a CALL', async () => {
     const nested = await extract("function f() {\n  const b = require('m').b;\n}\n");
-    expect([imports(nested), calls(nested)]).toEqual([[], ['require']]);
+    const local = requiredName({ module: 'm', imported: 'b' });
+    expect([imports(nested), calls(nested)]).toEqual([
+      [`f:0 2:12-2:24 m names=b bound=b from=b by METHOD:f\n  2:25 b b->${local} in METHOD:f`],
+      [],
+    ]);
     const bound = await extract("function require() {}\nconst b = require('m').b;\n");
     expect([imports(bound), calls(bound), members(bound)]).toEqual([[], ['require'], ['b']]);
   });
@@ -336,12 +343,14 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
     expect(calls(file)).toEqual([]);
   });
 
-  it('F1 and F2 below module level (a function, a block, an inline function) bind nothing: CALLs (C1.1, 338c)', async () => {
+  // Issue 126: the require call is the IMPORT, so the declaration around it stays a statement of its function.
+  // Issue 125: the ref site's local is the name its uses read as; `bound_names` has the one the file writes.
+  it('F1 and F2 below module level (a function, a block, an inline function) are IMPORTs, late in a function', async () => {
     const file = await extract(
       [
         'function g() {',
         "  const fs = require('fs');",
-        "  const { a } = require('a');",
+        "  const { a, b: c } = require('a');",
         '}',
         'if (x) {',
         "  const y = require('y');",
@@ -352,22 +361,59 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
         '',
       ].join('\n'),
     );
-    expect(imports(file)).toEqual([]);
-    expect(calls(file)).toEqual(['get', 'require', 'require', 'require', 'require']);
+    const [fs, a, b, y, db] = [
+      { module: 'fs' },
+      { module: 'a', imported: 'a' },
+      { module: 'a', imported: 'b' },
+      { module: 'y' },
+      { module: './db' },
+    ].map(requiredName);
+    expect(imports(file)).toEqual([
+      `$root:0 6:12-6:24 y names= bound=y from= by MODULE:$root\n  6:20 y (module)->${y} in $root`,
+      `g:0 2:13-2:26 fs names= bound=fs from= by METHOD:g\n  2:21 fs (module)->${fs} in METHOD:g`,
+      `g:1 3:22-3:34 a names=a,b bound=a,c from=a,b by METHOD:g\n  3:10 a a->${a} in METHOD:g\n  3:13 b b->${b} in METHOD:g`,
+      `get():0 9:13-9:28 ./db names= bound=db from= by METHOD:get()\n  9:21 ./db (module)->${db} in METHOD:get()`,
+    ]);
+    const late = file.nodes.filter((n) => n.properties['is_deferred'] === true);
+    expect(late.map((n) => n.properties['source_text'])).toEqual(['fs', 'a', './db']);
+    expect(calls(file)).toEqual(['get']);
     expect(members(file)).toEqual([]);
   });
 
+  it('a name that may hold something else has no local of its own, and keeps its bound name', async () => {
+    const file = await extract("function g(x) {\n  let a = require('a');\n  a = x;\n}\n");
+    expect(imports(file)).toEqual([
+      'g:0 2:10-2:22 a names= bound=a from= by METHOD:g\n  2:18 a (module)-> in METHOD:g',
+    ]);
+  });
+
   it.each([
-    ['an array pattern', "const [a] = require('a');", ['require']],
+    ['an array pattern', "const [a] = require('m');", '1:12-1:24', []],
     // F4 (BMO-267) is one plain name of the module, bound to one plain name.
-    ['a member of a member', "const c = require('m').b.c;", ['require']],
-    ['an optional member', "const b = require('m')?.b;", ['require']],
-    ['a pattern on a member', "const { c } = require('m').b;", ['require']],
-    ['a call of a member', "const b = require('m').b();", ['b', 'require']],
-    ['a member, not bound', "require('m').b;", ['require']],
-    ['a member assigned', "b = require('m').b;", ['require']],
-    ['an argument', "f(require('m'));", ['f', 'require']],
-    ['an assignment', "module.exports = require('m');", ['require']],
+    ['a member of a member', "const c = require('m').b.c;", '1:10-1:22', []],
+    ['an optional member', "const b = require('m')?.b;", '1:10-1:22', []],
+    ['a pattern on a member', "const { c } = require('m').b;", '1:14-1:26', []],
+    ['a call of a member', "const b = require('m').b();", '1:10-1:22', ['b']],
+    ['a member, not bound', "require('m').b;", '1:0-1:12', []],
+    ['a member assigned', "b = require('m').b;", '1:4-1:16', []],
+    ['an argument', "f(require('m'));", '1:2-1:14', ['f']],
+    ['an assignment', "module.exports = require('m');", '1:17-1:29', []],
+    ['a parenthesised call', "(require('m'));", '1:1-1:13', []],
+    // r2 (review B D9): F3 is a statement whose expression is the require call itself.
+    ['a call on the result', "require('m').init();", '1:0-1:12', ['init']],
+  ])(
+    '%s is no form, so the require call itself is the IMPORT, of no name (126)',
+    async (_n, source, at, want) => {
+      const file = await extract(`${source}\n`);
+      expect(imports(file).map((text) => text.split('\n')[0])).toEqual([
+        `$root:0 ${at} m names= bound= from= by MODULE:$root`,
+      ]);
+      expect(calls(file)).toEqual(want);
+      expect(file.nodes.some((n) => n.properties['is_deferred'] === true)).toBe(false);
+    },
+  );
+
+  it.each([
     ['a variable argument', 'require(x);', ['require']],
     ['a template with no substitution', 'require(`m`);', ['require']],
     ['a template with a substitution', 'require(`m${v}`);', ['require']],
@@ -378,18 +424,32 @@ describe('require(): F1, F2, F3 and F4 under a free `require` (a CommonJS file)'
     ['require.resolve', "require.resolve('m');", ['resolve']],
     ['module.require', "module.require('m');", ['require']],
     ['an optional call', "require?.('m');", ['require']],
-    ['a parenthesised call', "(require('m'));", ['require']],
-    // r2 (review B D9): F3 is a statement whose expression is the require call itself.
-    ['a call on the result', "require('m').init();", ['init', 'require']],
     // r2 (review A 4): an ERROR inside the string (U+0000) leaves no module string.
     ['U+0000 in the string', "require('a\u0000b');", ['require']],
   ])(
-    '%s is no import form: no IMPORT, the CALLs as TypeScript reads them',
+    '%s imports nothing that the file tells: no IMPORT, the CALLs as TypeScript reads them',
     async (_n, source, want) => {
       const file = await extract(`${source}\n`);
       expect([imports(file), calls(file)]).toEqual([[], want]);
     },
   );
+});
+
+// Issue 125: a call on what a `require` gives is on a name that `requiredName` spells, which no code can.
+describe('a call on a require itself', () => {
+  it('at the top of the file, in a function, and on a member', async () => {
+    const file = await extract(
+      "require('./a').f(); function g() { require('./a').f(); new (require('./b').C)().m(); }",
+    );
+    const sites = file.refSites.filter(({ kind }) => kind === 'call');
+    const a = requiredName({ module: './a' });
+    expect(sites.map(({ nameParts }) => nameParts)).toEqual([
+      [a, 'f'],
+      [a, 'f'],
+      ['m'],
+      [requiredName({ module: './b' }), 'C'],
+    ]);
+  });
 });
 
 describe('a shadowed `require` records nothing (C1.1: the file binds the name)', () => {
@@ -541,6 +601,13 @@ describe('createRequire: a module-level `const N = createRequire(..)` makes N a 
     expect(sources(await extract(source, 'main.mjs'))).toEqual(['node:module', 'x']);
   });
 
+  it('an exported F1 is no form: its call is the IMPORT, and the name stays one the file declares (126)', async () => {
+    const source = `${IMPORT_CR}\nconst req = createRequire(u);\nexport const x = req('x');\n`;
+    const file = await extract(source, 'main.mjs');
+    expect(sources(file)).toEqual(['node:module', 'x']);
+    expect(members(file)).toEqual(['req', 'x']);
+  });
+
   it.each([
     ['a let', `${IMPORT_CR}\nlet req = createRequire(u);\nreq('x');`, ['node:module']],
     [
@@ -571,11 +638,6 @@ describe('createRequire: a module-level `const N = createRequire(..)` makes N a 
     [
       'createRequire bound again (a parameter)',
       `${IMPORT_CR}\nfunction g(createRequire) {}\nconst req = createRequire(u);\nreq('y');`,
-      ['node:module'],
-    ],
-    [
-      'an exported F1',
-      `${IMPORT_CR}\nconst req = createRequire(u);\nexport const x = req('x');`,
       ['node:module'],
     ],
     // Post-implementation (sabotage survivors 2 and 8): javascript.ts's rule (b), C a named import of

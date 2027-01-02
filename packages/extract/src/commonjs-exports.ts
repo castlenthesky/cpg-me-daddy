@@ -42,7 +42,7 @@ import {
   unwrap,
 } from './class-this';
 import type { ModuleExport, SyntaxNode } from './contract';
-import { requireModule } from './javascript';
+import { requireModule } from './javascript-requires';
 import { declaredNames, FUNCTION, ScopePath, spanKey, writesIn } from './local-functions';
 
 /** What an export holds, `{}` when the file does not tell; read only once the export is known to stay. */

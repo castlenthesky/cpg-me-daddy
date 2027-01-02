@@ -83,6 +83,43 @@ export function typeNameIn(moduleFqn: string, fqn: string, name: string): string
   return /[./]/.test(own) ? own.replaceAll('.', '/').replaceAll('`', '') : name;
 }
 
+const REQUIRED = /^require:([^:]*)(?::(.+))?$/;
+const encoded = (text: string): string =>
+  text.replaceAll(/[^\w-]/g, (c) => `%${c.charCodeAt(0).toString(16)};`);
+const decoded = (text: string): string =>
+  text.replaceAll(/%([0-9a-f]+);/g, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+
+/** What a name `requiredName` gives stands for: a module (`''`: the file itself), or the name `imported` of it. */
+export interface RequiredName {
+  readonly module: string;
+  readonly imported?: string;
+}
+
+/**
+ * REAL (issue 125): the name a JavaScript file's code reads `module`, or what the module exports as `imported`, by
+ * where the code names them inside a function or a comment: no code spells it, and it holds no `.`, so a path of
+ * names can start with it. The extractor writes it and the resolver reads it as an import of the file.
+ */
+export function requiredName({ module, imported }: RequiredName): string {
+  return `require:${encoded(module)}${imported === undefined ? '' : `:${encoded(imported)}`}`;
+}
+
+/** What `name` stands for when `requiredName` gave it; undefined for a name of the code. */
+export function readRequiredName(name: string): RequiredName | undefined {
+  const [, module, imported] = REQUIRED.exec(name) ?? [];
+  if (module === undefined) return undefined;
+  return {
+    module: decoded(module),
+    ...(imported === undefined ? {} : { imported: decoded(imported) }),
+  };
+}
+
+/**
+ * REAL (issue 125): the `typeFqn` under which the JavaScript file `path` lists what its `@typedef` `name` is: no SYMBOL,
+ * as a comment declares none.
+ */
+export const typedefOwner = (path: string, name: string): string => `\`${escape(path)}\`/${name}:`;
+
 /** Renders `parts` per the grammar above. Pure; throws on invalid parts. */
 export function makeSymbolFqn(parts: SymbolFqnParts): string {
   // REAL

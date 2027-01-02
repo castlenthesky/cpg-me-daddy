@@ -203,7 +203,7 @@ describe('calls, by the TypeScript rules (decisions 224, 227)', () => {
 });
 
 describe('require() and local bindings (answer C1.1)', () => {
-  it('a module-level F1 binds the module (no CALL); a function-level one is a CALL whose local is bound there', async () => {
+  it('a module-level F1 binds the module, and so does a function-level one, whose local is its own (issue 125)', async () => {
     const file = await extract(
       [
         "const fs = require('fs');",
@@ -217,16 +217,16 @@ describe('require() and local bindings (answer C1.1)', () => {
       'main.cjs',
     );
     expect(calls(file)).toEqual([
-      'read:0 call require args=1 3:15-3:30 -> METHOD:read',
-      'read:1 call readFileSync recv=fs args=1 4:9-4:38 -> METHOD:read',
-      'read:2 call join recv=path args=1 4:25-4:37 -> METHOD:read',
+      'read:0 call readFileSync recv=fs args=1 4:9-4:38 -> METHOD:read',
+      'read:1 call join recv=path args=1 4:25-4:37 -> METHOD:read',
       '$root:0 call existsSync recv=fs args=1 6:0-6:18 -> MODULE:$root',
     ]);
-    // path is read's own const; fs is the module's import binding, bound in no function.
-    expect(local(file)).toEqual(['path.join']);
-    expect(reaching(file)).toEqual(['PARAM:read.p -> CALL:read:2 variable=p']);
+    // path is read's own const, read as the import it is; fs is the module's import binding.
+    expect(local(file)).toEqual([]);
+    expect(reaching(file)).toEqual(['PARAM:read.p -> CALL:read:1 variable=p']);
     expect(file.nodes.filter((n) => n.label === 'IMPORT').map((n) => bare(file, n.id))).toEqual([
       'IMPORT:$root:0',
+      'IMPORT:read:0',
     ]);
   });
 });

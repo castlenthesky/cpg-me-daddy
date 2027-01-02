@@ -539,6 +539,11 @@ export interface RefSite {
    */
   readonly receiverCallNullSafe?: true;
   /**
+   * JavaScript only (issue 125): what the JSDoc types of the file say the call is made on, beside what its values
+   * tell (the fields above). jsdoc-view.ts states which code a comment types, and with what.
+   */
+  readonly jsdocReceiver?: JsdocReceiver;
+  /**
    * Python only (controller decisions 347e and 347f, BMO-187): on a `call` or `base` site of one name
    * part N in the adapter's builtin table (the call table for a call, the type table for a base), with
    * no computedReceiver and no boundLocally, and, for a call, no same-file target (I11's resolved
@@ -578,4 +583,33 @@ export interface RefSite {
    * `import a.b` binds `a` to the package a.
    */
   readonly aliased?: true;
+}
+
+/**
+ * What the JSDoc types of a JavaScript file say a call is made on (issue 125): the receiver fields that the same code
+ * has in TypeScript with each type as an annotation (`RefSite.receiverType` and those after it), when a comment
+ * types the receiver, or what it is read from, or when it is the result of a call, whose `@returns` may be in any file.
+ * What a `new` or a literal gives is not here. A type name that an `@import` or an `import('m')` gives is spelled by
+ * `requiredName` (@cpg/model).
+ *
+ * A reader takes the values first: it asks these fields only where the site's own give no target.
+ */
+export interface JsdocReceiver extends Pick<
+  RefSite,
+  | 'receiverType'
+  | 'receiverBuiltin'
+  | 'receiverPath'
+  | 'receiverTypeArgs'
+  | 'receiverMemberTested'
+  | 'receiverTestedBy'
+  | 'receiverGuardCalls'
+  | 'receiverCall'
+  | 'receiverCallClosed'
+  | 'receiverCallNullSafe'
+> {
+  /**
+   * With no other field, on a site with a `receiverPath`: guard form (a) or (b) (`RefSite.receiverType`) tests the
+   * receiver, or what it is read from, so a type that a comment gives a field on that path may not be its type here.
+   */
+  readonly narrowed?: true;
 }

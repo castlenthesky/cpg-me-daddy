@@ -37,7 +37,12 @@ export type {
   LookupPythonDecorator,
   LookupPythonMember,
 } from './contract/python';
-export type { RefSite, LookupTypeArgument, LookupTypeBuiltin } from './contract/ref-site';
+export type {
+  JsdocReceiver,
+  LookupTypeArgument,
+  LookupTypeBuiltin,
+  RefSite,
+} from './contract/ref-site';
 export type {
   DefinitionSite,
   ResolutionStatus,

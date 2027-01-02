@@ -1,7 +1,8 @@
 // TypeScript typed identifier receivers and declared type members (BMO-229 R1a and R1-lib,
 // controller decisions 378, 379 and 406). Pure syntax passes wired in extractor.ts for `typescript`
 // and `tsx` grammars only: no I/O, no cross-file knowledge. R1-lib also sets `receiverBuiltin` and
-// `receiverMemberTested` (C-EXTRACT). JavaScript and Python never call this pass.
+// `receiverMemberTested` (C-EXTRACT). Python never calls this pass. JavaScript calls it on the view that puts the types
+// of its JSDoc comments where TypeScript writes them (jsdoc-facts.ts, issue 125).
 //
 // A parameter default is read in a scope of the function's own name, type parameters and parameters (ECMA-262
 // 10.2.11; loop 13 decision 622). Import bindings are not
@@ -28,6 +29,7 @@ import type {
   BuiltinReceiver,
   DeclaredReturn,
   EdgeElement,
+  JsdocReceiver,
   NodeElement,
   RefSite,
   SyntaxNode,
@@ -47,6 +49,7 @@ import { endsEarly } from './child-around';
 import { bare, dottedKey, HELD, INSTANCE_OF, narrowingOf, type Tests } from './this-narrowing';
 import { isKeptMember } from './opened-scopes';
 import { isCast } from './typescript-views';
+import { JSDOC_CAST } from './jsdoc-view';
 import { partsOfName } from './view-names';
 
 // ── Shared AST helpers ──
@@ -215,6 +218,24 @@ function memberTypeFields(
       ? { nullable: true as const }
       : {}),
   };
+}
+
+/** REAL (issue 125): the type fields of the properties of an object type, its names being those of the file `root`. */
+export function propertyTypesOf(
+  root: SyntaxNode,
+): (object: SyntaxNode) => readonly (readonly [SyntaxNode, TypeFields])[] {
+  const { scope, imported } = moduleBindings(root);
+  const bound = (name: string): boolean =>
+    imported.has(name) || scope.values.has(name) || scope.types.has(name);
+  // `typeOnly` is asked of what a field starts with, which no property of a type has.
+  const env: MemberTypeEnv = { typeParams: new Set(), bound, typeOnly: bound };
+  return (object) =>
+    object.namedChildren.flatMap((property) => {
+      const name = property.childForFieldName('name');
+      const type = property.childForFieldName('type');
+      if (property.type !== 'property_signature' || name === null || type === null) return [];
+      return [[property, memberTypeFields(env, property, name, type, null)] as const];
+    });
 }
 
 function collectConstructorParamProperties(
@@ -1800,6 +1821,7 @@ interface AttachedReceiver {
   readonly receiverPath?: readonly string[];
   readonly receiverTypeArgs?: readonly TypeArgument[];
   readonly receiverCallNullSafe?: true;
+  readonly narrowed?: true;
 }
 
 /** What a receiver expression's value is, as far as this file can tell (R1d). */
@@ -1871,15 +1893,45 @@ export function receiverTypesOf(
   refSites: readonly RefSite[],
   aliases: ThisAliases = new Map(),
 ): readonly RefSite[] {
+  const resolved = receiversIn(root, refSites, aliases, false);
+  if (resolved.size === 0) return refSites;
+  return refSites.map((site, index) => {
+    const fields = resolved.get(index);
+    return fields === undefined ? site : { ...site, ...fields };
+  });
+}
+
+/**
+ * REAL (issue 125): what the same rules read from the JSDoc types of a JavaScript file, by site id. `view` is the
+ * file's tree as jsdocViewOf gives it. Only a receiver whose type a comment writes, here or where it is declared,
+ * has an entry: what a `new`, a literal or the call of a name gives is javascript-receivers.ts's. One with no
+ * receiver field is `narrowed` (C-EXTRACT).
+ */
+export function jsdocReceiversOf(
+  view: SyntaxNode,
+  refSites: readonly RefSite[],
+  aliases: ThisAliases = new Map(),
+): ReadonlyMap<string, JsdocReceiver> {
+  const found = receiversIn(view, refSites, aliases, true);
+  return new Map([...found].map(([index, fields]) => [refSites[index]!.id, fields]));
+}
+
+/** The receiver fields of each site, by its place in `refSites`. `isJsdoc`: of a view of JavaScript. */
+function receiversIn(
+  root: SyntaxNode,
+  refSites: readonly RefSite[],
+  aliases: ThisAliases,
+  isJsdoc: boolean,
+): ReadonlyMap<number, AttachedReceiver> {
   const callSiteByPos = new Map<string, number>();
   for (const [i, site] of refSites.entries()) {
     if (site.kind === 'call' || site.kind === 'reference') {
       callSiteByPos.set(posKey(site.position.row, site.position.column), i);
     }
   }
-  if (callSiteByPos.size === 0) return refSites;
-
   const resolved = new Map<number, AttachedReceiver>();
+  if (callSiteByPos.size === 0) return resolved;
+
   const scopes: LexicalScope[] = [];
   let imported: ReadonlySet<string> = new Set();
   /** The members form (c) tests the final receiver by: set by its guard check, read once per site. */
@@ -1888,6 +1940,8 @@ export function receiverTypesOf(
     finalTests.length === 0
       ? {}
       : { receiverMemberTested: true as const, receiverTestedBy: finalTests.toSorted() };
+  /** Whether a guard form refused a reference of the site read last. */
+  let isNarrowed = false;
   /** Decision 531: the `K#M` built-in members whose form (b) calls a site's reading passed over. */
   let guardedBy = new Set<string>();
   const guardFields = () =>
@@ -2136,6 +2190,17 @@ export function receiverTypesOf(
     return known;
   };
 
+  const boundSpans = new Map<string, string | undefined>();
+  /** The span of the scope that binds `object` at `call`: many receivers ask of one call. */
+  const boundAt = (object: SyntaxNode, call: SyntaxNode): string | undefined => {
+    const at = spanKey(call);
+    if (!boundSpans.has(at)) {
+      const scope = scopesAt(call).binding(object.text);
+      boundSpans.set(at, scope && spanKey(scope.node));
+    }
+    return boundSpans.get(at);
+  };
+
   /**
    * Decision 531 (a): `object` at `call` is the binding the receiver pass finds from `stack`, and it reads
    * as a built-in K; `K#member` is noted for ts-path to check against its table and the augmentation.
@@ -2146,11 +2211,11 @@ export function receiverTypesOf(
     call: SyntaxNode,
     stack: readonly LexicalScope[],
   ): boolean => {
-    const scope = scopesAt(call).binding(object.text);
+    const bound = boundAt(object, call);
     const found = lookup(object.text, stack);
-    if (scope === undefined || found === undefined) return false;
-    if (spanKey(scope.node) !== spanKey(found.scope.node)) return false;
-    const key = `${spanKey(scope.node)}:${object.text}`;
+    if (bound === undefined || found === undefined) return false;
+    if (bound !== spanKey(found.scope.node)) return false;
+    const key = `${bound}:${object.text}`;
     if (guardActive.has(key)) return false;
     guardActive.add(key);
     const view = stack.slice(0, found.depth + 1);
@@ -2215,6 +2280,13 @@ export function receiverTypesOf(
     if (role === 'mid') return false;
     finalTests = [...names];
     return true;
+  };
+
+  /** `guarded`, with a refusal noted. */
+  const passes = (node: SyntaxNode, role: Role, stack: readonly LexicalScope[]): boolean => {
+    const isKept = guarded(node, role, stack);
+    isNarrowed ||= !isKept;
+    return isKept;
   };
 
   /** R1b: the reading of `this.P` in the region `of`, if P is one typed own property. */
@@ -2345,7 +2417,7 @@ export function receiverTypesOf(
     ) {
       return undefined;
     }
-    if (!guarded(node, role, stack)) return undefined;
+    if (!passes(node, role, stack)) return undefined;
     if (onThis) return thisReading(prop.text, own);
     let base = evalExpr(object, 'mid', stack);
     if (base !== undefined && node.childForFieldName('optional_chain') !== null) {
@@ -2370,13 +2442,19 @@ export function receiverTypesOf(
     // An ALIAS of a class's `this` is read as `this` is, whatever type it declares (BMO-269).
     if (role === 'final' && thisRegionOf(node) !== undefined) return undefined;
     if (node.type === 'identifier') {
-      reading = guarded(node, role, stack) ? identReading(node.text, stack) : undefined;
+      reading = passes(node, role, stack) ? identReading(node.text, stack) : undefined;
     } else if (node.type === 'member_expression') {
       reading = memberReading(node, role, stack);
+    } else if (node.type === JSDOC_CAST) {
+      const ann = declaredTypeFromAnnotation(node.childForFieldName('type')!, node)?.ann;
+      reading =
+        ann === undefined
+          ? undefined
+          : { kind: 'ann', ann: { node: ann.node, nullable: false }, depth: stack.length - 1 };
     } else if (node.type === 'call_expression') {
       const call = callSiteIdOf(node);
       reading = call === undefined ? undefined : { kind: 'named', call, path: [] };
-    } else if (node.type === 'new_expression') {
+    } else if (node.type === 'new_expression' && !isJsdoc) {
       const type = newReceiverType(node);
       reading = type === undefined ? undefined : { kind: 'named', type, path: [] };
     }
@@ -2421,6 +2499,7 @@ export function receiverTypesOf(
   /** The receiver fields of a call whose callee is member access `callee` (R's reading, settled). */
   const receiverOf = (callee: SyntaxNode): AttachedReceiver | undefined => {
     finalTests = [];
+    isNarrowed = false;
     guardedBy = new Set();
     let reading = evalExpr(callee.childForFieldName('object')!, 'final', scopes);
     if (reading !== undefined && callee.childForFieldName('optional_chain') !== null) {
@@ -2529,11 +2608,14 @@ export function receiverTypesOf(
       const site = index === undefined ? undefined : refSites[index];
       if (index !== undefined && site?.nameParts[site.nameParts.length - 1] === prop.text) {
         const object = node.childForFieldName('object')!;
-        const literal = site.computedReceiver === true ? literalBuiltin(object) : undefined;
+        const isLiteral = !isJsdoc && site.computedReceiver === true;
+        const literal = isLiteral ? literalBuiltin(object) : undefined;
+        const inferred = (): AttachedReceiver | undefined => {
+          if (!isJsdoc) return thisReceiverType(node, site);
+          return isNarrowed ? { narrowed: true } : undefined;
+        };
         const fields =
-          literal === undefined
-            ? (receiverOf(node) ?? thisReceiverType(node, site))
-            : { receiverBuiltin: literal };
+          literal === undefined ? (receiverOf(node) ?? inferred()) : { receiverBuiltin: literal };
         if (fields !== undefined) resolved.set(index, fields);
       }
       visitChildren(node.namedChildren);
@@ -2624,11 +2706,7 @@ export function receiverTypesOf(
   };
 
   visit(root);
-  if (resolved.size === 0) return refSites;
-  return refSites.map((site, index) => {
-    const fields = resolved.get(index);
-    return fields === undefined ? site : { ...site, ...fields };
-  });
+  return resolved;
 }
 
 // ── Part 3: ExtractedFile.returnTypes ──

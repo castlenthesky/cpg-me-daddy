@@ -1,6 +1,7 @@
 // The names of a view (class-expressions.ts, opened-scopes.ts): a name reads as one that no code of the file spells,
 // and keeps the text the code has.
 
+import { readRequiredName } from '@cpg/model';
 import type { SyntaxNode } from './contract';
 import { copy, made } from './javascript-await';
 import type { Scope } from './local-functions';
@@ -15,6 +16,20 @@ const TYPE_DECLARATION = /^(?:interface|type_alias|enum|(?:abstract_)?class)_dec
 
 /** `node`'s text as the code has it. */
 export const writtenText = (node: NamedNode): string => node.written ?? node.text;
+
+/**
+ * The text by which a path in the graph spells `node`: the code's own for a name that `requiredName` gave, or a
+ * property of one.
+ */
+export const spelledText = (node: NamedNode): string =>
+  readRequiredName(node.text.split('.')[0] ?? '') === undefined ? node.text : writtenText(node);
+
+/** Whether `text` is one name, or a property of one: of the code, or given by `requiredName`. */
+export function isNamePath(text: string): boolean {
+  const [head = '', ...rest] = text.split('.');
+  const isHead = /^[\w$]+$/.test(head) || readRequiredName(head) !== undefined;
+  return isHead && (rest.length === 0 || (rest.length === 1 && /^[\w$]+$/.test(rest[0] ?? '')));
+}
 
 /** Whether `scope` declares the type `name`: a type parameter, or a type of the block or the function's body. */
 export function declaresType({ kind, node }: Scope, name: string): boolean {
@@ -84,14 +99,26 @@ export function partsOfName(name: SyntaxNode | null): readonly SyntaxNode[] {
   return before.length === 0 || own === undefined ? [] : [...before, own];
 }
 
-/** `node`, each child as `read` gives it. */
-export function copyWith(node: NamedNode, read: (child: SyntaxNode) => NamedNode): NamedNode {
+/** What class-expressions.ts says of a node beside its shape: a view of the node says it too. */
+const SAID = ['symbol', 'isClass', 'isUnnamed', 'inside'] as const;
+
+/** `node`, each child as `read` gives it. What a view says of the node, and a text it gives it, stay. */
+export function copyWith(
+  node: NamedNode & { readonly [K in (typeof SAID)[number]]?: unknown },
+  read: (child: SyntaxNode) => NamedNode,
+): NamedNode {
   const seen = copy(node, node.startIndex, read);
+  for (const key of SAID) {
+    if (node[key] !== undefined) Object.defineProperty(seen, key, { value: node[key] });
+  }
   const [field] = DOTTED.get(node.type) ?? [];
   const head: NamedNode | null = field === undefined ? null : seen.childForFieldName(field);
-  if (head?.written === undefined) return seen;
+  if (head?.written === undefined && node.written === undefined) return seen;
   // Several steps read `N.f` by its text.
   const written = writtenText(node);
-  const text = head.text + written.slice(head.endIndex - node.startIndex);
+  const text =
+    head?.written === undefined
+      ? node.text
+      : head.text + written.slice(head.endIndex - node.startIndex);
   return Object.defineProperties(seen, { text: { value: text }, written: { value: written } });
 }

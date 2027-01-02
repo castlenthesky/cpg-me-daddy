@@ -12,7 +12,8 @@
 // JavaScript does not have them for reasons that are not about nested bodies:
 // - the TypeScript-only ref-site hints: the receiver keys typescript-receivers.ts writes
 //   (receiverType, receiverBuiltin, receiverPath, receiverCall, receiverCallClosed,
-//   receiverMemberTested), which JavaScript does not run. thisMethod and thisMethodOpen are compared
+//   receiverMemberTested). A JavaScript site has what it says of them in `jsdocReceiver` (issue 125), which is
+//   left out of its row. thisMethod and thisMethodOpen are compared
 //   since BMO-174 (decision 496a); no twin's class has an `extends`, where class-this.ts writes a
 //   receiverType in JavaScript, and no twin calls a method on a `new X()` (BMO-268, decision 520);
 // - a SYMBOL's `language`, `typescript` on that side (the JavaScript side must say `javascript`);
@@ -169,8 +170,8 @@ function twinView(file: ExtractedFile, side: 'ts' | 'js', hashMasked: readonly s
     rows.push(`S ${JSON.stringify({ ...symbol, language }, sortKeys)}`);
   }
   for (const site of file.refSites) {
-    const kept = Object.entries(site).filter(
-      ([key]) => side === 'js' || !TS_ONLY_SITE_KEYS.has(key),
+    const kept = Object.entries(site).filter(([key]) =>
+      side === 'js' ? key !== 'jsdocReceiver' : !TS_ONLY_SITE_KEYS.has(key),
     );
     rows.push(`R ${JSON.stringify(Object.fromEntries(kept), sortKeys)}`);
   }
@@ -955,8 +956,8 @@ function plain() {
 });
 
 // JavaScript-only forms in a nested body keep their rules (no twin): an F3 `require('m');` is an
-// IMPORT at any depth; F2 below module level is a CALL `require`; a literal import() is a dynamic
-// IMPORT, deferred inside a function (BMO-221); a require in an arrow's expression body is a CALL.
+// IMPORT at any depth, and so is every other require of a fixed string below module level (issue 126); a
+// literal import() is a dynamic IMPORT; each is deferred inside a function (BMO-221).
 describe('JavaScript-only forms in a nested body (decision 444)', () => {
   const LOAD = `function load(file) {
   function nested() {
@@ -968,7 +969,7 @@ describe('JavaScript-only forms in a nested body (decision 444)', () => {
 }
 `;
 
-  it('a nested require statement is an IMPORT, a nested destructured require a CALL, import() deferred', async () => {
+  it('a nested require statement, a destructured require, one an arrow gives and an import() are deferred IMPORTs', async () => {
     const file = await extract(LOAD, 'm.cjs');
     const imports = file.nodes
       .filter((n) => n.label === 'IMPORT')
@@ -983,13 +984,19 @@ describe('JavaScript-only forms in a nested body (decision 444)', () => {
       .toSorted();
     expect([ids(file, 'METHOD'), imports, importDeclares, callScopes(file)]).toEqual([
       ['METHOD:load', 'METHOD:load.map()', 'METHOD:load.nested'],
-      ['IMPORT:load.nested:0 ./side.cjs', 'IMPORT:load.nested:1 ./lazy.mjs dynamic deferred'],
-      ['METHOD:load.nested -> IMPORT:load.nested:0', 'METHOD:load.nested -> IMPORT:load.nested:1'],
       [
-        'CALL:load.map():0 require -> METHOD:load.map()',
-        'CALL:load.nested:0 require -> METHOD:load.nested',
-        'CALL:load:0 map -> METHOD:load',
+        'IMPORT:load.map():0 ./cb.cjs deferred',
+        'IMPORT:load.nested:0 ./side.cjs deferred',
+        'IMPORT:load.nested:1 node:fs deferred',
+        'IMPORT:load.nested:2 ./lazy.mjs dynamic deferred',
       ],
+      [
+        'METHOD:load.map() -> IMPORT:load.map():0',
+        'METHOD:load.nested -> IMPORT:load.nested:0',
+        'METHOD:load.nested -> IMPORT:load.nested:1',
+        'METHOD:load.nested -> IMPORT:load.nested:2',
+      ],
+      ['CALL:load:0 map -> METHOD:load'],
     ]);
   });
 });

@@ -6,8 +6,8 @@
 //
 // --javascript (loop 13 decision 589) compares the workspace's .js, .mjs, .cjs and .jsx files instead of its
 // TS and TSX ones, by the same rules read as `tsc --allowJs` reads the file (TypeScript-only syntax there is
-// a parse error). What differs is JavaScript's: `require('m');` alone, where `require` is Node's, is an
-// IMPORT and no CALL (decision 338's F3); a `using` in a nested function leaves its outer function's tier
+// a parse error). What differs is JavaScript's: `require('m')` in a function, where `require` is Node's, is
+// an IMPORT and no CALL (decision 338's F3, issue 126); a `using` in a nested function leaves its outer function's tier
 // (the typescript grammar has no `using`, so in TypeScript it damages every function around it).
 // One difference is the grammars' and not the tier's, counted on a line of its own, no diff: a statement with
 // no `;` whose node ends after the comment that follows it takes the compiler's end, when only spaces and
@@ -519,11 +519,11 @@ export function oracleOf(path, text) {
       return c.name.kind === SK.Identifier || c.name.kind === SK.PrivateIdentifier;
     return false;
   }
-  // F3 (decision 338): `require('m');`, the whole statement, is the graph's IMPORT, never a CALL.
-  const isRequireStatement = (s) => {
-    if (s.kind !== SK.ExpressionStatement || s.expression.kind !== SK.CallExpression) return false;
-    const { questionDotToken, arguments: args } = s.expression;
-    const expression = calledBy(s.expression.expression);
+  // `require('m')` is the graph's IMPORT, never a CALL, in every function (issue 126).
+  const isRequireCall = (n) => {
+    if (n.kind !== SK.CallExpression) return false;
+    const { questionDotToken, arguments: args } = n;
+    const expression = calledBy(n.expression);
     return (
       questionDotToken === undefined &&
       expression.kind === SK.Identifier &&
@@ -532,8 +532,13 @@ export function oracleOf(path, text) {
       args[0].kind === SK.StringLiteral
     );
   };
+  // F3 (decision 338): alone in its statement it is the statement's node.
+  const isRequireStatement = (s) =>
+    s.kind === SK.ExpressionStatement && isRequireCall(s.expression);
   const isCall = (n) =>
-    ((n.kind === SK.CallExpression || n.kind === SK.NewExpression) && namedCallee(n.expression)) ||
+    (!isRequireCall(n) &&
+      (n.kind === SK.CallExpression || n.kind === SK.NewExpression) &&
+      namedCallee(n.expression)) ||
     (n.kind === SK.TaggedTemplateExpression && namedCallee(n.tag)) ||
     dynamicImportKind(n) === 'call';
   const STOP = new Set([

@@ -1025,7 +1025,7 @@ exports.default = C;
 --- main.js
 const C = require('./c').default; const c = require('./c'); const { one, two } = require('./objs');
 new C(one).go(); new c.default(two).go();
-### required in a function | ?
+### required in a function | one.m+two.m
 --- c.js
 class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
 module.exports = C;
@@ -1048,7 +1048,7 @@ module.exports = { C };
 --- main.js
 const { C } = require('./c'); const { one, two } = require('./objs');
 new C(one).go(); const make = (K) => new K(two); make(require('./c').C).go();
-### a required member constructed | ?
+### a required member constructed | one.m+two.m
 --- c.js
 class C { constructor(r) { this.r = r; } go() { this.r.m(); } }
 module.exports = { C };
