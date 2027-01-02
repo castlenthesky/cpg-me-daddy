@@ -15,6 +15,7 @@ import {
   requiredName,
   type SymbolDescriptor,
   type SymbolFqnParts,
+  typedefOwner,
 } from './symbols';
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test-only brand forge.
@@ -142,6 +143,18 @@ describe('requiredName', () => {
       }),
       { numRuns: 1000 },
     );
+  });
+
+  it('a @typedef is no SYMBOL, and two of them, or of two files, are two', () => {
+    fc.assert(
+      fc.property(text, text, text, text, (one, a, other, b) => {
+        // A SYMBOL's descriptor ends with `#`, `.` or `().`.
+        expect(typedefOwner(one, a)).toMatch(/:$/);
+        expect(typedefOwner(one, a) === typedefOwner(other, b)).toBe(one === other && a === b);
+      }),
+      { numRuns: 2000, examples: [['a', 'b', 'a', 'b']] },
+    );
+    expect(typedefOwner('src/a.js', 'Box')).toBe('`src/a.js`/Box:');
   });
 
   it('reads no name of the code', () => {

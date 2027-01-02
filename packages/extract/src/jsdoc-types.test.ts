@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { isWorkspacePath } from '@cpg/model';
+import { isWorkspacePath, requiredName } from '@cpg/model';
 import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
 import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -203,6 +203,160 @@ describe('the tags of a comment', () => {
       { local: 'NS', module: './n' },
       { local: 'E', module: './o', imported: 'E' },
       { local: 'F', module: './o', imported: 'F' },
+    ]);
+  });
+});
+
+/** What the comments of `code` say: of each call's receiver, by the call's names; of the members; of the returns. */
+async function saidIn(code: string): Promise<Record<'calls' | 'members' | 'returns', unknown>> {
+  const file = await extract(`const Tool = require('./tool');\n${code}`);
+  return {
+    calls: file.refSites.flatMap(({ kind, nameParts, jsdocReceiver }) =>
+      kind === 'call' ? [[nameParts.join('.'), jsdocReceiver]] : [],
+    ),
+    members: (file.typeMembers ?? [])
+      .filter(({ typeFqn }) => typeFqn.endsWith(':'))
+      .map(({ typeFqn, name, type, typeBuiltin, nullable }) => [
+        `${typeFqn.replace('`src/a.js`/', '')} ${name}`,
+        type ?? typeBuiltin,
+        ...(nullable === true ? ['nullable'] : []),
+      ]),
+    returns: file.returnTypes?.map(({ fqn, returnType, returnBuiltin }) => [
+      fqn.replace('`src/a.js`/', ''),
+      returnType ?? returnBuiltin,
+    ]),
+  };
+}
+/** The type of the elements of each property of the `@typedef` Lists. */
+const elements = async (code: string): Promise<unknown> =>
+  (await extract(code)).typeMembers
+    ?.filter(({ typeFqn }) => typeFqn.endsWith('Lists:'))
+    .map(({ name, elementType }) => [name, elementType]);
+/** What `x` is called that `import('./o').x` gives. */
+const fromO = (imported: string): string => requiredName({ module: './o', imported });
+
+// RefSite.jsdocReceiver, TypeMember under `C#:` and a `typedefOwner`, and ExtractedFile.returnTypes, as contract.ts has them.
+describe('what the extractor hands on of a comment', () => {
+  it.each<readonly [string, string, unknown]>([
+    ['a class', '/** @param {Tool} t */ function f(t) { t.run(); }', { receiverType: 'Tool' }],
+    [
+      'a class of another file',
+      "/** @param {import('./o').Other} t */ function f(t) { t.run(); }",
+      { receiverType: fromO('Other') },
+    ],
+    [
+      'a built-in',
+      '/** @param {string} t */ function f(t) { t.run(); }',
+      { receiverBuiltin: 'String' },
+    ],
+    ['an object type', '/** @param {{ a: 1 }} t */ function f(t) { t.run(); }', undefined],
+    [
+      'a class or null, as `Tool | null` in TypeScript',
+      '/** @param {?Tool} t */ function f(t) { t.run(); }',
+      { receiverType: 'Tool' },
+    ],
+    [
+      'a class or null, asked',
+      '/** @param {?Tool} t */ function f(t) { t?.run(); }',
+      { receiverType: 'Tool' },
+    ],
+    ['no comment', 'function f(t) { t.run(); }', undefined],
+    ['a plain comment', '/* @param {Tool} t */ function f(t) { t.run(); }', undefined],
+    ['the name of another', '/** @param {Tool} u */ function f(t) { t.run(); }', undefined],
+  ])('a parameter: %s', async (_what, code, want) => {
+    const { calls } = await saidIn(code);
+    expect(calls).toEqual([['t.run', want]]);
+  });
+
+  it('a parameter whose properties have tags of their own', async () => {
+    const { calls } = await saidIn(`/**
+ * @param {object} o
+ * @param {Tool} o.tool
+ * @param {Tool} [o.maybe]
+ * @param {object} o.deep
+ * @param {Tool} o.deep.tool
+ * @param {object[]} o.list
+ * @param {Tool} o.list[].tool
+ */
+function f(o) { o.tool.run(); o.maybe.run(); o.maybe?.run(); o.deep.tool.run(); o.list.tool.run(); }`);
+    const tool = { receiverType: 'Tool' };
+    expect(calls).toEqual([
+      ['o.tool.run', tool],
+      ['o.maybe.run', undefined],
+      ['o.maybe.run', tool],
+      ['o.deep.tool.run', tool],
+      ['o.list.tool.run', undefined],
+    ]);
+  });
+
+  it('a method whose `this` has a tag is not called on its class', async () => {
+    const { calls } = await saidIn(`class K {
+  /** @param {Tool} t */ constructor(t) { /** @type {Tool} */ this.tool = t; }
+  /** @this {Tool} */ m() { this.tool.run(); }
+  n() { this.tool.run(); }
+}`);
+    expect(calls).toEqual([
+      // So no reader takes the type the class K gives the field.
+      ['this.tool.run', { narrowed: true }],
+      ['this.tool.run', { receiverType: 'Tool' }],
+    ]);
+  });
+
+  it('a field of a class, declared or only written', async () => {
+    const { members } = await saidIn(`class K {
+  /** @type {Tool} */ one;
+  constructor(a) { /** @type {Tool} */ this.two = a; /** @type {string} */ this.three = a; this.four = a; }
+}`);
+    expect(members).toEqual([
+      ['K#: one', 'Tool'],
+      ['K#: two', 'Tool'],
+      ['K#: three', 'String'],
+    ]);
+  });
+
+  it('a @typedef: an object, by its type or its properties, and another name of a type', async () => {
+    const { members } = await saidIn(`/** @typedef {Tool} Same */
+/** @typedef {{ tool: Tool, deep: { tool: Tool }, any: any }} Box */
+/**
+ * @typedef {object} Opts
+ * @property {Tool} tool
+ * @property {import('./o').Other} [other]
+ * @property {any} no
+ */`);
+    expect(members).toEqual([
+      ['Same: =', 'Tool'],
+      ['Box: tool', 'Tool'],
+      ['Box: deep', requiredName({ module: '', imported: 'Box/deep' })],
+      ['Box/deep: tool', 'Tool'],
+      ['Opts: tool', 'Tool'],
+      ['Opts: other', fromO('Other'), 'nullable'],
+    ]);
+  });
+
+  it('the elements of a list, unless the file has an Array of its own', async () => {
+    const list = '/** @typedef {{ all: Array<Tool>, more: Tool[] }} Lists */';
+    expect(await elements(list)).toEqual([
+      ['all', 'Tool'],
+      ['more', 'Tool'],
+    ]);
+    expect(await elements(`class Array {}\n${list}`)).toEqual([
+      ['all', undefined],
+      ['more', 'Tool'],
+    ]);
+  });
+
+  it('what a function returns, when that is the type of a value', async () => {
+    const { returns } = await saidIn(`/** @returns {Tool} */ function one() {}
+/** @return {string} */ const two = () => any;
+/** @returns {x is Tool} */ function three(x) {}
+/** @returns {asserts x is Tool} */ function four(x) {}
+/** @returns {any} */ function five() {}
+class K { /** @returns {import('./o').Other} */ six() {} }
+function seven() {}`);
+    expect(returns).toEqual([
+      ['one().', 'Tool'],
+      ['two().', 'String'],
+      ['K#six().', fromO('Other')],
     ]);
   });
 });
