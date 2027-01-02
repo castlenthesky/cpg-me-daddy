@@ -955,8 +955,8 @@ function plain() {
 });
 
 // JavaScript-only forms in a nested body keep their rules (no twin): an F3 `require('m');` is an
-// IMPORT at any depth; F2 below module level is a CALL `require`; a literal import() is a dynamic
-// IMPORT, deferred inside a function (BMO-221); a require in an arrow's expression body is a CALL.
+// IMPORT at any depth, and so is every other require of a fixed string below module level (issue 126); a
+// literal import() is a dynamic IMPORT; each is deferred inside a function (BMO-221).
 describe('JavaScript-only forms in a nested body (decision 444)', () => {
   const LOAD = `function load(file) {
   function nested() {
@@ -968,7 +968,7 @@ describe('JavaScript-only forms in a nested body (decision 444)', () => {
 }
 `;
 
-  it('a nested require statement is an IMPORT, a nested destructured require a CALL, import() deferred', async () => {
+  it('a nested require statement, a destructured require, one an arrow gives and an import() are deferred IMPORTs', async () => {
     const file = await extract(LOAD, 'm.cjs');
     const imports = file.nodes
       .filter((n) => n.label === 'IMPORT')
@@ -983,13 +983,19 @@ describe('JavaScript-only forms in a nested body (decision 444)', () => {
       .toSorted();
     expect([ids(file, 'METHOD'), imports, importDeclares, callScopes(file)]).toEqual([
       ['METHOD:load', 'METHOD:load.map()', 'METHOD:load.nested'],
-      ['IMPORT:load.nested:0 ./side.cjs', 'IMPORT:load.nested:1 ./lazy.mjs dynamic deferred'],
-      ['METHOD:load.nested -> IMPORT:load.nested:0', 'METHOD:load.nested -> IMPORT:load.nested:1'],
       [
-        'CALL:load.map():0 require -> METHOD:load.map()',
-        'CALL:load.nested:0 require -> METHOD:load.nested',
-        'CALL:load:0 map -> METHOD:load',
+        'IMPORT:load.map():0 ./cb.cjs deferred',
+        'IMPORT:load.nested:0 ./side.cjs deferred',
+        'IMPORT:load.nested:1 node:fs deferred',
+        'IMPORT:load.nested:2 ./lazy.mjs dynamic deferred',
       ],
+      [
+        'METHOD:load.map() -> IMPORT:load.map():0',
+        'METHOD:load.nested -> IMPORT:load.nested:0',
+        'METHOD:load.nested -> IMPORT:load.nested:1',
+        'METHOD:load.nested -> IMPORT:load.nested:2',
+      ],
+      ['CALL:load:0 map -> METHOD:load'],
     ]);
   });
 });

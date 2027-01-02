@@ -28,8 +28,8 @@
 # `require`), so its module-level `const path = require(..)` (F1: a whole-module binding, no alias),
 # `const { format, inspect: show } = require(..)` (F2: one binding per property) and
 # `require('./polyfill.cjs');` (F3: no binding) are IMPORTs, with no MEMBER and no CALL; load()'s
-# function-level `const { readFileSync } = require('node:fs')` binds below module level, so it is a
-# CALL (load:0) and no IMPORT. routes.mjs is an ES module: its `require` is the module-level
+# function-level `const { readFileSync } = require('node:fs')` is an IMPORT of load's, at the require()
+# itself and loaded late, and no CALL (issue 126). routes.mjs is an ES module: its `require` is the module-level
 # `const require = createRequire(import.meta.url)` (a MEMBER and a CALL), with createRequire imported
 # from node:module, so `const defaults = require('../defaults.json')` is an F1 IMPORT.
 # item_service.cjs's `module.exports = {..}` declares nothing, so ItemService and load do not say
@@ -82,6 +82,8 @@ MODULE file:src/services/item_service.cjs:MODULE:$root name=src/services/item_se
 IMPORT file:src/services/item_service.cjs:IMPORT:$root:0 source_text=node:path imported_names=[] bound_names=[path] bound_imports=[] alias=null is_type_only=false range=2:0-2:34
 IMPORT file:src/services/item_service.cjs:IMPORT:$root:1 source_text=node:util imported_names=[format,inspect] bound_names=[format,show] bound_imports=[format,inspect] alias=null is_type_only=false range=3:0-3:55
 IMPORT file:src/services/item_service.cjs:IMPORT:$root:2 source_text=./polyfill.cjs imported_names=[] bound_names=[] bound_imports=[] alias=null is_type_only=false range=4:0-4:26
+IMPORT file:src/services/item_service.cjs:IMPORT:load:0 source_text=node:fs imported_names=[readFileSync] bound_names=[readFileSync] bound_imports=[readFileSync] alias=null is_type_only=false is_deferred=true range=22:27-22:45
+DECLARES file:src/services/item_service.cjs:METHOD:load -> file:src/services/item_service.cjs:IMPORT:load:0
 DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:0
 DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:1
 DECLARES file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs:IMPORT:$root:2
@@ -112,9 +114,8 @@ CALL file:src/services/item_service.cjs:CALL:ItemService.create:1 callee_name=fo
 CALL file:src/services/item_service.cjs:CALL:ItemService.list:0 callee_name=all receiver_text=this.db args_count=0 kind=call range=16:17-16:30 status=ready
 CALL file:src/services/item_service.cjs:CALL:ItemService.list:1 callee_name=map receiver_text=rows args_count=1 kind=call range=17:11-17:39 status=ready
 CALL file:src/services/item_service.cjs:CALL:ItemService.list.map():0 callee_name=show receiver_text=null args_count=1 kind=call range=17:29-17:38 status=ready
-CALL file:src/services/item_service.cjs:CALL:load:0 callee_name=require receiver_text=null args_count=1 kind=call range=22:27-22:45 status=ready
-CALL file:src/services/item_service.cjs:CALL:load:1 callee_name=readFileSync receiver_text=null args_count=2 kind=call range=23:9-23:57 status=ready
-CALL file:src/services/item_service.cjs:CALL:load:2 callee_name=join receiver_text=path args_count=2 kind=call range=23:22-23:48 status=ready
+CALL file:src/services/item_service.cjs:CALL:load:0 callee_name=readFileSync receiver_text=null args_count=2 kind=call range=23:9-23:57 status=ready
+CALL file:src/services/item_service.cjs:CALL:load:1 callee_name=join receiver_text=path args_count=2 kind=call range=23:22-23:48 status=ready
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:0 -> file:src/services/item_service.cjs:METHOD:ItemService.create
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.create:1 -> file:src/services/item_service.cjs:METHOD:ItemService.create
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:0 -> file:src/services/item_service.cjs:METHOD:ItemService.list
@@ -122,10 +123,9 @@ IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list:1 -> file:src/
 IN_SCOPE file:src/services/item_service.cjs:CALL:ItemService.list.map():0 -> file:src/services/item_service.cjs:METHOD:ItemService.list.map()
 IN_SCOPE file:src/services/item_service.cjs:CALL:load:0 -> file:src/services/item_service.cjs:METHOD:load
 IN_SCOPE file:src/services/item_service.cjs:CALL:load:1 -> file:src/services/item_service.cjs:METHOD:load
-IN_SCOPE file:src/services/item_service.cjs:CALL:load:2 -> file:src/services/item_service.cjs:METHOD:load
 REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.tags -> file:src/services/item_service.cjs:CALL:ItemService.create:0 variable=tags
 REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.create.name -> file:src/services/item_service.cjs:CALL:ItemService.create:1 variable=name
-REACHING_DEF file:src/services/item_service.cjs:PARAM:load.file -> file:src/services/item_service.cjs:CALL:load:2 variable=file
+REACHING_DEF file:src/services/item_service.cjs:PARAM:load.file -> file:src/services/item_service.cjs:CALL:load:1 variable=file
 REACHING_DEF file:src/services/item_service.cjs:PARAM:ItemService.list.map().row -> file:src/services/item_service.cjs:CALL:ItemService.list.map():0 variable=row
 SOURCE_FILE file:src/services/item_service.cjs:MODULE:$root -> file:src/services/item_service.cjs
 
@@ -400,9 +400,8 @@ CONTAINS file:src/services/item_service.cjs:METHOD:load -> file:src/services/ite
 CFG file:src/services/item_service.cjs:METHOD:load -> file:src/services/item_service.cjs:STATEMENT:load:0 kind=next
 CFG file:src/services/item_service.cjs:STATEMENT:load:0 -> file:src/services/item_service.cjs:RETURN:load:0 kind=next
 CFG file:src/services/item_service.cjs:RETURN:load:0 -> file:src/services/item_service.cjs:METHOD_RETURN:load kind=next
-HAS_CALL file:src/services/item_service.cjs:STATEMENT:load:0 -> file:src/services/item_service.cjs:CALL:load:0
+HAS_CALL file:src/services/item_service.cjs:RETURN:load:0 -> file:src/services/item_service.cjs:CALL:load:0
 HAS_CALL file:src/services/item_service.cjs:RETURN:load:0 -> file:src/services/item_service.cjs:CALL:load:1
-HAS_CALL file:src/services/item_service.cjs:RETURN:load:0 -> file:src/services/item_service.cjs:CALL:load:2
 METHOD_RETURN file:src/api/routes.mjs:METHOD_RETURN:Router.add range=10:2-12:3
 STATEMENT file:src/api/routes.mjs:STATEMENT:Router.add:0 statement_type=expression range=11:4-11:40
 CONTAINS file:src/api/routes.mjs:METHOD:Router.add -> file:src/api/routes.mjs:METHOD_RETURN:Router.add

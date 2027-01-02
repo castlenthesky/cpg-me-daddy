@@ -551,19 +551,17 @@ function hasOwnEval(node: SyntaxNode): boolean {
   return visit(node, true);
 }
 
-/**
- * The names assigned, updated or looped over under `node`. With `scopes`, the module's own alone: less
- * the writes where a nearer scope binds the name.
- */
-export function writesIn(node: SyntaxNode, scopes?: ScopePath): Set<string> {
-  const writes = new Set<string>();
+/** Gives `found` each name assigned, updated or looped over under `node`; `scopes`, if any, is there at that time. */
+export function eachWrite(
+  node: SyntaxNode,
+  scopes: ScopePath | undefined,
+  found: (name: SyntaxNode) => void,
+): void {
   const collect = (target: SyntaxNode | null): void => {
     if (target === null) return;
     const names: SyntaxNode[] = [];
     patternNames(target, names);
-    for (const { text } of names) {
-      if (scopes?.binding(text) === undefined) writes.add(text);
-    }
+    for (const name of names) found(name);
   };
   const visit = (n: SyntaxNode): void => {
     const before = scopes?.enter(n);
@@ -587,6 +585,17 @@ export function writesIn(node: SyntaxNode, scopes?: ScopePath): Set<string> {
     if (scopes !== undefined && before !== undefined) scopes.path.length = before;
   };
   visit(node);
+}
+
+/**
+ * The names assigned, updated or looped over under `node`. With `scopes`, the module's own alone: less
+ * the writes where a nearer scope binds the name.
+ */
+export function writesIn(node: SyntaxNode, scopes?: ScopePath): Set<string> {
+  const writes = new Set<string>();
+  eachWrite(node, scopes, ({ text }) => {
+    if (scopes?.binding(text) === undefined) writes.add(text);
+  });
   return writes;
 }
 

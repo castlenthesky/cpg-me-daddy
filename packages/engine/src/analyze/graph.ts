@@ -349,8 +349,8 @@ export interface ModuleEdgeOptions {
    */
   readonly loads?: boolean;
   /**
-   * BMO-221 (decision 368): an IMPORT whose `data.is_deferred` is `true` is read whatever its
-   * container (the `'module-level'` test does not apply to it), counts `dynamic-import` once and
+   * BMO-221 (decision 368): an IMPORT whose `data.is_deferred` is `true` (an `import()`, or since issue
+   * 126 a JavaScript `require`, in a function) is read whatever its container (the `'module-level'` test does not apply to it), counts `dynamic-import` once and
    * nothing else, and each edge it gives is marked `deferred: true`. import-cycle sets it.
    */
   readonly deferred?: boolean;

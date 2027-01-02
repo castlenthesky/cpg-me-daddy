@@ -1,6 +1,6 @@
 // What a file's import bindings and export table say of a name: which bindings bind it, and whether a
 // module exports it, its `export *` followed.
-import type { WorkspacePath } from '@cpg/model';
+import { readRequiredName, type WorkspacePath } from '@cpg/model';
 import type { DefinitionLookup, ImportBindingRef, ModuleExport } from '../contract';
 import type { TsProjectConfig } from '../ts-project';
 import { findModule } from './find-module';
@@ -30,12 +30,20 @@ export function isPlainBinding(binding: ImportBindingRef): boolean {
   return binding.reexport !== true && binding.imported !== '*';
 }
 
-/** The PLAIN bindings of the file whose `local` is `name`. */
+/** The binding a name the extractor gave a JavaScript `require` or JSDoc import stands for (`requiredName`). */
+function requiredBinding(name: string): ImportBindingRef | undefined {
+  const required = readRequiredName(name);
+  return required && { ...required, relativeDepth: 0, local: name };
+}
+
+/** The PLAIN bindings of the file whose `local` is `name`; the one `requiredBinding` of such a name. */
 export function plainLocals(
   filePath: WorkspacePath,
   name: string,
   definitions: DefinitionLookup,
 ): readonly ImportBindingRef[] {
+  const required = requiredBinding(name);
+  if (required !== undefined) return [required];
   return definitions
     .importBindings(filePath)
     .filter((binding) => isPlainBinding(binding) && binding.local === name);
@@ -50,6 +58,7 @@ export function importBindsName(
   filePath: WorkspacePath,
   name: string,
 ): boolean {
+  if (requiredBinding(name) !== undefined) return true;
   return definitions
     .importBindings(filePath)
     .some((binding) => binding.reexport !== true && binding.local === name);

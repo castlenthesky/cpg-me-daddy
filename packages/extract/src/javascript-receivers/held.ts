@@ -4,6 +4,7 @@ import type { SyntaxNode } from '../contract';
 import { isFunctionValue, isNotCallable, isNullish, propertyOf, unwrap } from '../class-this';
 import { boundTo } from '../object-shapes';
 import { literalBuiltin } from '../typescript-receivers';
+import { isNamePath } from '../view-names';
 import {
   ANY,
   at,
@@ -31,7 +32,8 @@ function classOf(ctx: Reading, node: SyntaxNode | null): Held {
   const named = by === undefined ? {} : { by };
   if (scope === undefined || scope.node === ctx.root) {
     // `/` and `~` are in the name of a class expression (class-expressions.ts).
-    return /^[\w$/~]+(?:\.[\w$]+)?$/.test(name) ? [{ type: name, ...named, path: [] }] : UNKNOWN;
+    const isName = isNamePath(name) || /^[\w$/~]+(?:\.[\w$]+)?$/.test(name);
+    return isName ? [{ type: name, ...named, path: [] }] : UNKNOWN;
   }
   const [binding, extra] = scope.bindings?.get(head) ?? [];
   const entry =

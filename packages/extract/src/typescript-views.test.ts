@@ -749,11 +749,20 @@ describe('several `require` declarators in a CommonJS file (decision 338 F1, F2 
     expect(told(file)).toEqual(told(await extract(head + single, 'main.mjs')));
   });
 
-  it('a `require` in a function, or in a module, is a CALL as before', async () => {
+  it('in a function each is an IMPORT of its own (issue 126), and in an ES module a CALL', async () => {
     const list = "const a = require('./a'), b = require('./b');";
-    for (const source of [`function g() { ${list} }`, `import './c';\n${list}`]) {
-      expect(callees(await extract(source, 'main.js'))).toEqual(['require/1', 'require/1']);
-    }
+    const late = await extract(`function g() { ${list} }`, 'main.js');
+    expect(callees(late)).toEqual([]);
+    expect(
+      late.nodes
+        .filter((n) => n.label === 'IMPORT')
+        .map((n) => [n.properties['source_text'], n.properties['bound_names']]),
+    ).toEqual([
+      ['./a', ['a']],
+      ['./b', ['b']],
+    ]);
+    const esm = await extract(`import './c';\n${list}`, 'main.js');
+    expect(callees(esm)).toEqual(['require/1', 'require/1']);
   });
 });
 

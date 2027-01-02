@@ -89,8 +89,10 @@ export const CPG_SCHEMA = {
    * Version 28 (loop 14 decision 665): MANIFEST.entries, IMPORT.is_reexport, and METHOD.name_unread on
    * exported functions, so a graph written at 27 is rebuilt rather than read as having no package with an
    * entry, no re-export and no exported function that its own file leaves alone.
+   * Version 29 (issue 126): a JavaScript `require` with a fixed string in a function or a block is an IMPORT,
+   * and is_deferred in a function, so a graph written at 28 is rebuilt rather than read as having no such import.
    */
-  version: 28,
+  version: 29,
   idRule: ID_RULE,
   nodes: NODE_LABELS,
   edges: EDGE_TYPES,

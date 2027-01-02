@@ -358,6 +358,11 @@ export interface ImportBindingInfo {
   readonly exported: boolean;
   /** A whole-module import written with `as`: Pass B copies it to the site's `aliased` (decision 278). */
   readonly aliased?: true;
+  /**
+   * Issue 125: the name the file gives it (`''` for none), what `IMPORT.bound_names` has, where `binding.local` is
+   * not that: a JavaScript `require` in a function or block, whose name is no name of the module.
+   */
+  readonly written?: string;
 }
 
 /** One import statement as syntax (BMO-134): one IMPORT node, one ref site per binding. */
@@ -385,6 +390,11 @@ export interface ImportInfo {
    * true` when its region is deferred (decision 368). Absent for an import statement.
    */
   readonly dynamic?: true;
+  /**
+   * Issue 126: a JavaScript `require` that a function or an instance's field holds, so the module loads when that code
+   * runs. Pass B writes `IMPORT.is_deferred: true` for it.
+   */
+  readonly late?: true;
   /**
    * BMO-221 (additive): the nodes Pass B visits after this IMPORT, in its region, as CallInfo's
    * `walkInto`: a dynamic import's arguments after its specifier (`{ with: ... }`), so a call there

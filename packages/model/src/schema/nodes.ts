@@ -634,7 +634,7 @@ export const NODE_LABELS = [
         type: 'bool',
         cardinality: 'zeroOrOne',
         golden: 'include',
-        doc: 'Present, true, only on an is_dynamic IMPORT inside a function body, a method, an arrow function or a function expression, at any depth (decision 368). import-cycle reads it as deferred: tallied dynamic-import, and a cycle only it closes is an info finding.',
+        doc: 'Present, true, only on an IMPORT that loads its module late, when a function runs: an is_dynamic one inside a function body, a method, an arrow function or a function expression, at any depth (decision 368), and, without is_dynamic, a JavaScript `require` with a fixed string in such a place or in the initializer of an instance field (schema version 29, issue 126). import-cycle reads it as deferred: tallied dynamic-import, and a cycle only it closes is an info finding.',
       },
       IMPORT_FALLBACK,
       { name: 'file', type: 'string', cardinality: 'one', golden: 'include', doc: '' },

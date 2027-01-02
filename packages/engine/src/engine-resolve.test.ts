@@ -3288,7 +3288,7 @@ const JS_BUILTIN_CALL_IDS = [
   'file:src/api/routes.mjs:CALL:$root:0',
   'file:src/services/item_service.cjs:CALL:ItemService.create:1',
   'file:src/services/item_service.cjs:CALL:ItemService.list.map():0',
-  'file:src/services/item_service.cjs:CALL:load:2',
+  'file:src/services/item_service.cjs:CALL:load:1',
 ];
 const JS_BUILTIN_CALL_CARRIERS = JS_BUILTIN_CALL_IDS.map((id) => `${id} "external" "builtin"`);
 
@@ -3299,6 +3299,7 @@ const JS_IMPORT_CARRIERS = [
   'file:src/main.mjs:IMPORT:$root:2 ["unresolved"] ["no-definition"] ["src/services/item_service.cjs"]',
   'file:src/services/item_service.cjs:IMPORT:$root:0 ["external"] ["builtin"] [""]',
   'file:src/services/item_service.cjs:IMPORT:$root:1 ["external","external"] ["builtin","builtin"] ["",""]',
+  'file:src/services/item_service.cjs:IMPORT:load:0 ["external"] ["builtin"] [""]',
 ];
 
 const LOOSE_JS = {

@@ -1,6 +1,7 @@
 // The names of a view (class-expressions.ts, opened-scopes.ts): a name reads as one that no code of the file spells,
 // and keeps the text the code has.
 
+import { readRequiredName } from '@cpg/model';
 import type { SyntaxNode } from './contract';
 import { copy, made } from './javascript-await';
 import type { Scope } from './local-functions';
@@ -15,6 +16,13 @@ const TYPE_DECLARATION = /^(?:interface|type_alias|enum|(?:abstract_)?class)_dec
 
 /** `node`'s text as the code has it. */
 export const writtenText = (node: NamedNode): string => node.written ?? node.text;
+
+/** Whether `text` is one name, or a property of one: of the code, or given by `requiredName`. */
+export function isNamePath(text: string): boolean {
+  const [head = '', ...rest] = text.split('.');
+  const isHead = /^[\w$]+$/.test(head) || readRequiredName(head) !== undefined;
+  return isHead && (rest.length === 0 || (rest.length === 1 && /^[\w$]+$/.test(rest[0] ?? '')));
+}
 
 /** Whether `scope` declares the type `name`: a type parameter, or a type of the block or the function's body. */
 export function declaresType({ kind, node }: Scope, name: string): boolean {

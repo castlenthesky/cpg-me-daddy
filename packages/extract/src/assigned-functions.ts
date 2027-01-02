@@ -137,6 +137,7 @@
 
 import {
   makeSymbolFqn,
+  readRequiredName,
   type SymbolDescriptorKind,
   typeNameIn,
   type WorkspacePath,
@@ -158,7 +159,7 @@ import {
 import { isUnnamed } from './class-expressions';
 import type { BuiltElements } from './builder';
 import { commonJsExportsOf } from './commonjs-exports';
-import { requireModule } from './javascript';
+import { requireModule } from './javascript-requires';
 import { constructorUsesOf, type Use } from './constructor-uses';
 import type {
   EdgeElement,
@@ -192,6 +193,7 @@ import {
 import { handedOn } from './handed-functions';
 import { declaresThisParam } from './typescript-receivers';
 import { isCast } from './typescript-views';
+import { isNamePath } from './view-names';
 
 /** What an expression stands for: the SYMBOL its members hang on, and how the code spells it. */
 interface Place {
@@ -322,7 +324,8 @@ function namesOf(
     if (importBinding === undefined) continue;
     const { local, module, imported } = importBinding;
     imports.set(local, module);
-    if (imported === undefined && children.has(nodeId)) wholeModules.set(local, module);
+    const isOfModule = children.has(nodeId) || readRequiredName(local) !== undefined;
+    if (imported === undefined && isOfModule) wholeModules.set(local, module);
   }
   const values = new Map<string, SyntaxNode>();
   const written = writesIn(root, new ScopePath());
@@ -968,7 +971,7 @@ function findWrites(
     const isAssign = callee === 'Object.assign';
     const isRead = isAssign || shared.length > 0 || place !== undefined;
     const by = isAssign ? undefined : callee;
-    const isNamed = /^[\w$]+(?:\.[\w$]+)?$/.test(callee) && !isLocal(callee.split('.')[0] ?? '');
+    const isNamed = isNamePath(callee) && !isLocal(callee.split('.')[0] ?? '');
     // A callee that no other file can read may copy too.
     if (!isAssign && (!isNamed || callee.startsWith('this.')) && place !== undefined) {
       loose.add(place.fqn);

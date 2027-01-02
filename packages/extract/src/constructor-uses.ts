@@ -46,6 +46,7 @@
 // - RE-EXPORTS, `by` the specifier too: `N=` with `type` M for what the file exports as M of the module's
 //   name N, and `*=` for every name of it (`export * from 'm'`, `module.exports = require('m')`).
 
+import { readRequiredName } from '@cpg/model';
 import type { BuiltElements } from './builder';
 import { nameInside } from './class-expressions';
 import {
@@ -142,8 +143,9 @@ interface UseWalk extends UseNames {
   readonly own: ReadonlyMap<string, string>;
   /** What such a class is called inside it, when that is another name, by its SYMBOL. */
   readonly inside: ReadonlyMap<string, string>;
-  /** Where the statements with an IMPORT start. */
+  /** The places of the IMPORTs, and of the `require` calls in a function or block that name what they give. */
   readonly importsAt: ReadonlySet<string>;
+  readonly requiredAt: ReadonlySet<string>;
   readonly found: Map<string, Use>;
   /** The expressions that are only READ, the calls the export table lists, the classes a decorator is given. */
   readonly read: Set<string>;
@@ -176,6 +178,9 @@ const mayUseThis = (value: SyntaxNode): boolean =>
   !isNotCallable(value) &&
   !/^(?:arrow_function|new_expression)$/.test(value.type) &&
   (!isFunctionValue(value) || /\bthis\b/.test(value.text));
+/** The place of `node`, as a node of the graph has it. */
+const placeOf = ({ startPosition: from, endPosition: to }: SyntaxNode): string =>
+  [from.row, from.column, to.row, to.column].join(':');
 const importsOf = (refSites: readonly RefSite[]): Imports =>
   new Map(
     refSites.flatMap(({ importBinding: b }) =>
@@ -420,7 +425,17 @@ function readReference(ctx: UseWalk, node: SyntaxNode): void {
   if (at !== undefined) ctx.used.add(at);
 }
 
+/** Whether `node` is a declarator of a function or block that names what a `require` gives (issue 125). */
+function readRequired(ctx: UseWalk, node: SyntaxNode): boolean {
+  const value = node.type === 'variable_declarator' ? node.childForFieldName('value') : null;
+  const call = value?.type === 'member_expression' ? value.childForFieldName('object') : value;
+  if (call === null || call === undefined || !ctx.requiredAt.has(placeOf(call))) return false;
+  readBound(ctx, node);
+  return true;
+}
+
 function readWrite(ctx: UseWalk, node: SyntaxNode): void {
+  if (readRequired(ctx, node)) return;
   const name = node.childForFieldName('name') ?? node.childForFieldName('left');
   const value = node.childForFieldName('value') ?? node.childForFieldName('right');
   const object = name === null ? undefined : propertyOf(unwrap(name))?.object;
@@ -474,16 +489,19 @@ function enterClassBody(ctx: UseWalk): void {
 
 /** Whether `node` is a statement with an IMPORT, whose names are no uses. */
 function readImport(ctx: UseWalk, node: SyntaxNode): boolean {
-  if (!ctx.importsAt.has(startOf(node))) return false;
+  if (!ctx.importsAt.has(placeOf(node))) return false;
+  readBound(ctx, partsOf(node)[0]);
+  return true;
+}
+
+/** Reads the `declarator` of an IMPORT, if it has one: its names are no uses. */
+function readBound(ctx: UseWalk, declarator: SyntaxNode | undefined): void {
   ctx.here = { isOff: true };
   // A default may name any class, and the rest of a module holds all its others.
-  if (/=|\.\.\./.test(partsOf(node)[0]?.childForFieldName('name')?.text ?? '')) {
-    escapeAll(ctx, node.text);
-    for (const [, by = ''] of node.text.matchAll(/require\(\s*['"]([^'"]+)/g)) {
-      escapeModule(ctx, by);
-    }
-  }
-  return true;
+  if (!/=|\.\.\./.test(declarator?.childForFieldName('name')?.text ?? '')) return;
+  const text = declarator?.text ?? '';
+  escapeAll(ctx, text);
+  for (const [, by = ''] of text.matchAll(/require\(\s*['"]([^'"]+)/g)) escapeModule(ctx, by);
 }
 
 function readDeclaration(ctx: UseWalk, node: SyntaxNode): void {
@@ -574,15 +592,25 @@ export function constructorUsesOf(
   { nodes, refSites }: BuiltElements,
   names: UseNames,
 ): ConstructorUses {
+  const placeById = new Map(
+    nodes.flatMap(({ id, label, range: r }) =>
+      label === 'IMPORT'
+        ? [[id, [r.startRow, r.startColumn, r.endRow, r.endColumn].join(':')]]
+        : [],
+    ),
+  );
   const ctx: UseWalk = {
     ...names,
     root,
     itself: `./${path.replace(/^.*\//, '')}`,
     imports: importsOf(refSites),
     ...declaredIn(root, names.classAt),
-    importsAt: new Set(
-      nodes.flatMap(({ label, range: r }) =>
-        label === 'IMPORT' ? [`${String(r.startRow)}:${String(r.startColumn)}`] : [],
+    importsAt: new Set(placeById.values()),
+    requiredAt: new Set(
+      refSites.flatMap(({ importBinding: b, nodeId }) =>
+        b !== undefined && readRequiredName(b.local) !== undefined
+          ? [placeById.get(nodeId) ?? '']
+          : [],
       ),
     ),
     found: new Map(),
