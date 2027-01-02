@@ -29,7 +29,7 @@ export type {
   BuiltinReceiver,
   TypeArgument,
 } from './contract/ref-vocabulary';
-export type { RefSite } from './contract/ref-site';
+export type { JsdocReceiver, RefSite } from './contract/ref-site';
 export type {
   ExtractedFile,
   FileAugmentation,

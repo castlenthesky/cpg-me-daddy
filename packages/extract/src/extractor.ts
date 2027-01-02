@@ -26,6 +26,7 @@ import { assignedFunctionsOf } from './assigned-functions';
 import { classThisOf } from './class-this';
 import { reexportsOf } from './constructor-uses';
 import { javascriptReceiversOf, readFrom } from './javascript-receivers';
+import { jsdocFactsOf } from './jsdoc-facts';
 import { pythonClassesOf } from './python-classes';
 import { pythonFloorOf } from './python-floor';
 import { pythonLocalFunctionsOf } from './python-local-functions';
@@ -252,9 +253,19 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
         ? ofClasses
         : ofClasses.map((site, i) => readFrom(site, made.thisAt.get(i)));
     // A one-name call to a nested function: BMO-245 (decisions 464, 465), BMO-257 for Python (491).
+    const jsdoc =
+      isJs && tree.type !== 'ERROR'
+        ? jsdocFactsOf(rawPath, tree, built.nodes, built.edges, built.refSites, aliases)
+        : undefined;
     const refSites =
       (isTs || isJs) && tree.type !== 'ERROR'
-        ? localFunctionsOf(rawPath, tree, built.nodes, built.edges, thisSites)
+        ? localFunctionsOf(
+            rawPath,
+            tree,
+            built.nodes,
+            built.edges,
+            jsdoc === undefined ? thisSites : thisSites.map(jsdoc.withReceiver),
+          )
         : request.grammarId === 'python'
           ? pythonLocalFunctionsOf(
               tree,
@@ -270,12 +281,15 @@ export function extractFile(request: ExtractRequest, adapter: LanguageAdapter): 
     const addedMembers = [
       ...(assigned?.membersOf(made?.heldAt ?? new Map(), made?.told ?? new Map()) ?? []),
       ...(made?.values ?? []),
+      ...(jsdoc?.members ?? []),
       ...(assigned === undefined ? [] : reexportsOf(exports, built.refSites)),
     ];
     const typeMembers =
       addedMembers.length === 0 ? declaredMembers : [...(declaredMembers ?? []), ...addedMembers];
+    const jsdocReturns =
+      jsdoc === undefined || jsdoc.returns.length === 0 ? undefined : jsdoc.returns;
     const returnTypes =
-      isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : undefined;
+      isTs && tree.type !== 'ERROR' ? returnTypesOf(tree, built.nodes, built.edges) : jsdocReturns;
     const typeBases =
       (isTs || isJs) && tree.type !== 'ERROR'
         ? typeBasesOf(tree, built.nodes, built.edges)

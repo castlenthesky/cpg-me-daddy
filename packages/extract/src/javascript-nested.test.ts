@@ -12,7 +12,8 @@
 // JavaScript does not have them for reasons that are not about nested bodies:
 // - the TypeScript-only ref-site hints: the receiver keys typescript-receivers.ts writes
 //   (receiverType, receiverBuiltin, receiverPath, receiverCall, receiverCallClosed,
-//   receiverMemberTested), which JavaScript does not run. thisMethod and thisMethodOpen are compared
+//   receiverMemberTested). A JavaScript site has what it says of them in `jsdocReceiver` (issue 125), which is
+//   left out of its row. thisMethod and thisMethodOpen are compared
 //   since BMO-174 (decision 496a); no twin's class has an `extends`, where class-this.ts writes a
 //   receiverType in JavaScript, and no twin calls a method on a `new X()` (BMO-268, decision 520);
 // - a SYMBOL's `language`, `typescript` on that side (the JavaScript side must say `javascript`);
@@ -169,8 +170,8 @@ function twinView(file: ExtractedFile, side: 'ts' | 'js', hashMasked: readonly s
     rows.push(`S ${JSON.stringify({ ...symbol, language }, sortKeys)}`);
   }
   for (const site of file.refSites) {
-    const kept = Object.entries(site).filter(
-      ([key]) => side === 'js' || !TS_ONLY_SITE_KEYS.has(key),
+    const kept = Object.entries(site).filter(([key]) =>
+      side === 'js' ? key !== 'jsdocReceiver' : !TS_ONLY_SITE_KEYS.has(key),
     );
     rows.push(`R ${JSON.stringify(Object.fromEntries(kept), sortKeys)}`);
   }

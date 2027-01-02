@@ -79,6 +79,14 @@ export interface ExtractedFile {
    * gives a value other than null on an object that may be one of a class, but for a class's `this`.
    * javascript-receivers.ts states every rule.
    *
+   * JavaScript types in comments (issue 125), after the field values, as entries of kind `property` with the type
+   * fields of a TypeScript declaration and no `fqn`: under the `typeFqn` `C#:`, each instance field that a JSDoc
+   * comment types, for a class declaration with SYMBOL `C#`; under `typedefOwner(path, T)` (@cpg/model), for each
+   * `@typedef` T of the file's top level, the properties of an object type, and for any other type that names one, the
+   * property `=` with that type. An object type in an object type is the `@typedef` `T/key`. A type is spelled as
+   * in `JsdocReceiver`; `requiredName` with the module `''` is a `@typedef` of the file itself. jsdoc-view.ts states the
+   * rules.
+   *
    * Overwritten names (BMO-174, decisions 498 and 502; BMO-263, decision 516): after its declarations,
    * a class lists each name it OVERWRITES (`RefSite.thisMethod` defines it) in each placement where its
    * body declares no field or parameter property of that name, as entries of kind `property` with
@@ -112,8 +120,9 @@ export interface ExtractedFile {
    * interface method signature, and an arrow function or function expression held by a declarator
    * each give an entry when its node DEFINES a SYMBOL, as does a function stored on a property
    * (BMO-263) unless it DEFINES the SYMBOL of a field its class declares, whose type the field gives; overloads give one entry each under the same
-   * fqn. Absent when the file lists no entry, and for every other grammar. A non-graph channel: it
-   * never reaches toWriteOp, elementDigest or a store.
+   * fqn. For a JavaScript file, one entry per such METHOD whose `@returns` names a type (issue 125,
+   * jsdoc-facts.ts). Absent when the file lists no entry, and for every other grammar. A non-graph
+   * channel: it never reaches toWriteOp, elementDigest or a store.
    */
   readonly returnTypes?: readonly DeclaredReturn[];
   /**

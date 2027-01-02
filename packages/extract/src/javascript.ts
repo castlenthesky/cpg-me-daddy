@@ -248,7 +248,7 @@ const JS_CONSTRUCT_GAPS: readonly ConstructGap[] = Object.freeze([
   gap(
     'JSDoc type declaration',
     ['comment'],
-    "@typedef, @callback, @enum, @implements and @extends declare nothing; a JSDoc import('./x') type is no IMPORT",
+    "@typedef, @callback, @enum, @implements and @extends declare nothing, and a JSDoc import('./x') type is no IMPORT: a receiver's type reads the @typedef and the import (issue 125), and no node says so",
     'BMO-170',
   ),
   gap(

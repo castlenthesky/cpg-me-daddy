@@ -1,5 +1,5 @@
 // Rule 5b: a receiver whose type the source declares.
-import type { WorkspacePath } from '@cpg/model';
+import { readRequiredName, typedefOwner, type WorkspacePath } from '@cpg/model';
 import type { LookupTypeMember, RefSite, Resolution } from '../contract';
 import { ES_PROTOTYPE_MEMBERS } from '../es-prototypes';
 import { unresolved } from '../resolution';
@@ -14,7 +14,8 @@ import {
   propertyAnswer,
 } from './class-members';
 import { type Declared, type Resolving, RESOLVER_ID } from './context';
-import { heldByField } from './fields';
+import { findModule } from './find-module';
+import { heldByField, jsdocField } from './fields';
 import { declaredOf, withTwins } from './members';
 import { findDeclared } from './names';
 import { fieldAnswer, givenAnswer, instanceAnswer, objectAnswer } from './objects';
@@ -147,6 +148,37 @@ export function typedAnswer(
 }
 
 /**
+ * REAL (issue 125): what the `@typedef` that `name` names in `file` gives its property `key` (`=`: the type it is another
+ * name of), from the JavaScript file that has it; `[]` when `name` is no name a comment imports.
+ */
+function typedefMembers(
+  { definitions, project }: Resolving,
+  { file, name }: Written,
+  key: string,
+): readonly LookupTypeMember[] {
+  const { module, imported } = readRequiredName(name) ?? {};
+  if (module === undefined || imported === undefined) return [];
+  const found =
+    module === ''
+      ? ({ kind: 'found', file } as const)
+      : findModule(file, module, definitions, project);
+  return found.kind === 'found' && isJavaScriptFile(found.file)
+    ? (definitions.typeMembers?.(typedefOwner(found.file, imported), key) ?? [])
+    : [];
+}
+
+/** `written`, or the type it is another name of, when a `@typedef` says so. */
+function named(ctx: Resolving, written: Written): Written {
+  let at = written;
+  for (let i = 0; i < MAX_CALL_RESULT_HOPS; i++) {
+    const next = typeRead(typedefMembers(ctx, at, '='), false, false);
+    if (next === undefined || 'builtin' in next) return at;
+    at = next;
+  }
+  return at;
+}
+
+/**
  * The type that `path`, read from an object of the type `from`, ends at; the site's answer when a step
  * decides it: a field whose values the code tells, a built-in, or a step with no one type.
  */
@@ -159,22 +191,36 @@ function followPath(
 ): Written | Resolution {
   const { ref } = walk;
   const refused = unresolved(ref, RESOLVER_ID, 'receiver-unknown');
-  let at = from;
+  let at = named(ctx, from);
   for (let i = 0; i < path.length; i++) {
     const step = path[i];
     if (step === undefined || step === '[]') return refused;
     const isNullSafe = step.endsWith('?');
     const field = isNullSafe ? step.slice(0, -1) : step;
     const found = findDeclared(ctx, at.file, ref, at.name);
-    if (found === undefined) return refused;
-    const members =
-      inheritedMembers(ctx, ref, found.fqn, field, { depth: 0, visited: new Set() }) ?? [];
-    const self = { fqn: found.fqn, file: found.filePath ?? at.file };
+    let members =
+      found === undefined
+        ? typedefMembers(ctx, at, field)
+        : (inheritedMembers(ctx, ref, found.fqn, field, { depth: 0, visited: new Set() }) ?? []);
     const isThis = i === 0 && walk.isThis === true;
-    const held = heldByField(ctx, ref, self, field, members, isThis);
-    if (held !== undefined) {
+    const held =
+      found === undefined
+        ? undefined
+        : heldByField(
+            ctx,
+            ref,
+            { fqn: found.fqn, file: found.filePath ?? at.file },
+            field,
+            members,
+            isThis,
+          );
+    if (found !== undefined && held !== undefined) {
       const rest = [...path.slice(i + 1), memberName];
-      return fieldAnswer(ctx, { ...walk, isReached: true }, field, held, rest);
+      const answer = fieldAnswer(ctx, { ...walk, isReached: true }, field, held, rest);
+      const isTold = answer.reason !== 'receiver-unknown' || ref.jsdocReceiver?.narrowed === true;
+      // What the values do not tell, the type a comment gives the field may.
+      members = isTold ? [] : jsdocField(ctx, ref, found.fqn, field);
+      if (members.length === 0) return answer;
     }
     const isElement = path[i + 1] === '[]';
     const next = typeRead(members, isNullSafe, isElement);
@@ -183,7 +229,7 @@ function followPath(
     if ('builtin' in next) {
       return i === path.length - 1 ? prototypeAnswer(ctx, ref, next.builtin) : refused;
     }
-    at = next;
+    at = named(ctx, next);
   }
   return at;
 }

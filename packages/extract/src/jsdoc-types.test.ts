@@ -1,0 +1,272 @@
+// Issue 125: the text of a JSDoc comment, read on its own (jsdoc-tags.ts and jsdoc-types.ts), and what a comment may
+// change of a file. Which class a type links to, and whose a comment is, engine-jsdoc-types.test.ts asks end to end.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { isWorkspacePath } from '@cpg/model';
+import { BUILTIN_LANGUAGES, createLanguageRegistry, createParseService } from '@cpg/parse';
+import * as fc from 'fast-check';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { ExtractedFile, SyntaxNode } from './contract';
+import { createExtractor } from './extractor';
+import { JsdocComment } from './jsdoc-tags';
+import { readType } from './jsdoc-types';
+
+const WASM = join(dirname(require.resolve('@vscode/tree-sitter-wasm/package.json')), 'wasm');
+const reg = createLanguageRegistry();
+for (const lang of BUILTIN_LANGUAGES) reg.register(lang);
+reg.freeze();
+const load = async (r: { readonly wasmFile: string }) => ({
+  ok: true as const,
+  bytes: new Uint8Array(await readFile(join(WASM, r.wasmFile))),
+  origin: r.wasmFile,
+});
+const service = createParseService({ registry: reg, source: { describe: () => WASM, load } });
+afterAll(() => service.dispose());
+
+async function extract(source: string): Promise<ExtractedFile> {
+  const path = 'src/a.js';
+  if (!isWorkspacePath(path)) throw new Error(`${path} is not a workspace path`);
+  const parsed = await service.parse({ key: path, text: source });
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  try {
+    const out = createExtractor().extract({
+      path,
+      grammarId: parsed.handle.language,
+      root: parsed.handle.root,
+      revision_id: createHash('sha256').update('same').digest('hex'),
+      lineCount: source.split('\n').length,
+    });
+    if (out.kind !== 'ok') throw new Error(`expected ok, got ${JSON.stringify(out)}`);
+    return out.file;
+  } finally {
+    parsed.handle.release();
+  }
+}
+
+/** `text` read as a type: a name as it is, any other node by its kind and its children. */
+function read(text: string): string {
+  const show = (node: SyntaxNode): string => {
+    if (/identifier$|^predefined_type$/.test(node.type)) return node.text;
+    const parts = node.namedChildren.map(show).join(', ');
+    return parts === '' ? node.type : `${node.type}(${parts})`;
+  };
+  return show(readType({ text, start: 0 }, { from: 0, to: text.length }, (name) => name));
+}
+const NONE = 'opaque_type';
+
+describe('the text of a type', () => {
+  it.each([
+    ['Tool', 'Tool'],
+    ['(Tool)', 'Tool'],
+    ['!Tool', 'Tool'],
+    ['?Tool', 'union_type(Tool, null)'],
+    ['Tool?', 'union_type(Tool, null)'],
+    ['Tool=', 'union_type(Tool, undefined)'],
+    ['Tool | null', 'union_type(Tool, null)'],
+    ['| Tool | Other', 'union_type(Tool, Other)'],
+    ['Tool[]', 'array_type(Tool)'],
+    ['string', 'string'],
+  ])('%s is %s', (text, shape) => {
+    expect(read(text)).toBe(shape);
+  });
+
+  it.each([
+    '',
+    ' ',
+    '*',
+    '?',
+    'Tool Other',
+    'Tool |',
+    'Tool[',
+    'Tool<',
+    'Tool<Other',
+    '(Tool',
+    'Tool)',
+    '{ a: Tool',
+    '() =>',
+    'Tool & Other',
+    'keyof Tool',
+    'typeof Tool',
+    'Tool extends Other ? A : B',
+    "import('./tool'",
+    '"Tool"',
+    "'Tool",
+    '`Tool`',
+    '12',
+    '@Tool',
+  ])('%j is no type a reader knows', (text) => {
+    expect(read(text)).toBe(NONE);
+  });
+
+  it('a part that is unknown is not passed over', () => {
+    expect(read('Tool | (A & B)')).toBe(`union_type(Tool, ${NONE})`);
+    expect(read('Tool | *')).toBe(`union_type(Tool, ${NONE})`);
+  });
+
+  it('nothing a person could write, however deep, stops the reader', () => {
+    const many = 20_000;
+    for (const [open, close] of [
+      ['(', ')'],
+      ['{ a: ', ' }'],
+      ['Array<', '>'],
+      ['?', ''],
+      ['!', ''],
+      ['() => ', ''],
+      ['keyof ', ''],
+    ] as const) {
+      expect(read(`${open.repeat(many)}Tool${close.repeat(many)}`)).toBe(NONE);
+    }
+    expect(read(`${'['.repeat(many)}Tool${']'.repeat(many)}`)).toBe('tuple_type');
+    expect(read(`Tool${'[]'.repeat(3)}`)).toBe('array_type(array_type(array_type(Tool)))');
+  });
+});
+
+const textOf = (doc: JsdocComment, span?: { from: number; to: number }): string | undefined =>
+  span === undefined ? undefined : doc.text.slice(span.from, span.to);
+const docOf = (...lines: readonly string[]): JsdocComment =>
+  new JsdocComment(`/**\n${lines.map((line) => ` * ${line}\n`).join('')} */`, 0, false);
+
+describe('the tags of a comment', () => {
+  it('@param: a path, an optional name, and the type after the name', () => {
+    const doc = docOf(
+      '@param {Tool} a the tool',
+      '@param {{ b: "}" }} b',
+      '@param {Tool} [c=make()] with a default',
+      '@param {Tool} o.d',
+      '@param {Tool} list[].e',
+      '@param f {Tool}',
+      '@param g no type',
+      '@param {Tool} $h-i',
+      '@param {Tool',
+    );
+    expect(
+      doc.params.map(({ path, type, isOptional }) => [
+        path.join('.'),
+        textOf(doc, type),
+        isOptional,
+      ]),
+    ).toEqual([
+      ['a', 'Tool', false],
+      ['b', '{ b: "}" }', false],
+      ['c', 'Tool', true],
+      ['o.d', 'Tool', false],
+      ['list.e', 'Tool', false],
+      ['f', 'Tool', false],
+      ['g', undefined, false],
+      ['$h', 'Tool', false],
+    ]);
+  });
+
+  it('a type may go on over lines, and an address or code is no tag', () => {
+    const doc = docOf('a@param {No} x, `@type {No}` and', '@type {Tool |', 'Other} the rest');
+    expect(textOf(doc, doc.type)?.replaceAll(/\s+/g, ' ')).toBe('Tool | Other');
+    expect(doc.params).toEqual([]);
+  });
+
+  it('@typedef has the properties up to the next one', () => {
+    const doc = docOf(
+      '@typedef {object} A',
+      '@property {Tool} a',
+      '@prop {Tool} [b]',
+      '@typedef {Tool} B',
+      '@callback C',
+      '@param {Tool} c',
+    );
+    expect(
+      doc.typedefs.map((one) => [
+        one.name,
+        textOf(doc, one.type),
+        one.properties.map(({ path, isOptional }) => `${path.join('.')}${isOptional ? '?' : ''}`),
+        one.isCallback,
+      ]),
+    ).toEqual([
+      ['A', 'object', ['a', 'b?'], false],
+      ['B', 'Tool', [], false],
+      ['C', undefined, [], true],
+    ]);
+  });
+
+  it('@import binds as an import statement does', () => {
+    const doc = docOf(
+      "@import Main, { A, B as C, 'd-e' as D } from './m'",
+      '@import * as NS from "./n"',
+      '@import { E,',
+      "  F } from './o'",
+      "@import { G } './p'",
+    );
+    expect(doc.imports).toEqual([
+      { local: 'Main', module: './m', imported: 'default' },
+      { local: 'A', module: './m', imported: 'A' },
+      { local: 'C', module: './m', imported: 'B' },
+      { local: 'D', module: './m', imported: 'd-e' },
+      { local: 'NS', module: './n' },
+      { local: 'E', module: './o', imported: 'E' },
+      { local: 'F', module: './o', imported: 'F' },
+    ]);
+  });
+});
+
+/** Code with a place for a comment before each thing a comment can type. */
+const fileWith = (comments: readonly string[], mark: string): string => {
+  let i = 0;
+  const source = `const Tool = require('./tool');
+#
+class Box {
+  # field = 1;
+  # constructor(# a, b) { # this.a = a; # this.b; this.c = # (b); }
+  # go({ c }) { # const x = this.a, # y = # (c); x.run(); y.run(); this.a.run(); }
+}
+# function f(a, ...rest) { # return (# b) => { a.run(); b.run(); rest[0].run(); }; }
+# const o = { # m(a) { a.run(); }, # n: (a) => a.run() };
+# module.exports = { Box, f, o };
+#`;
+  return source.replaceAll('#', () => {
+    const text = (comments[i++ % comments.length] ?? '').replaceAll('*/', '* ');
+    return `/*${mark}${text} */`;
+  });
+};
+/** The file less what a comment may change. */
+const plain = ({
+  refSites,
+  typeMembers = [],
+  returnTypes: _returned,
+  ...rest
+}: ExtractedFile): unknown => ({
+  ...rest,
+  refSites: refSites.map(({ jsdocReceiver: _, ...site }) => site),
+  typeMembers: typeMembers.filter(({ typeFqn }) => !typeFqn.endsWith(':')),
+});
+
+describe('what a comment changes of a file', () => {
+  const words =
+    `@param @type @typedef @property @import @template @returns @callback { } { } ( ) < > [ ] | & ? !
+= => : , . * " ' \` Tool Box a b object string import("./tool") this`.split(/\s+/);
+  const word = fc.constantFrom(...words, 'from "./tool"', '\n', '\n * ', ' ');
+  const comment = fc.array(word, { maxLength: 24 }).map((said) => said.join(' '));
+
+  it('only the receivers of calls and the types of members, whatever it says', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(comment, { minLength: 1, maxLength: 20 }), async (comments) => {
+        // `/*+` has the length of `/**` and is no JSDoc comment.
+        const said = await extract(fileWith(comments, '*'));
+        const unsaid = await extract(fileWith(comments, '+'));
+        expect(plain(said)).toEqual(plain(unsaid));
+        expect(unsaid.refSites.some((site) => site.jsdocReceiver !== undefined)).toBe(false);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('the generator above does reach types that are read', async () => {
+    const said = await extract(
+      fileWith(['@type {Tool} @param {Tool} a @typedef {{ a: Tool }} T'], '*'),
+    );
+    expect(said.refSites.filter((site) => site.jsdocReceiver !== undefined).length).toBeGreaterThan(
+      3,
+    );
+    expect((said.typeMembers ?? []).map(({ typeFqn }) => typeFqn)).toEqual(
+      expect.arrayContaining(['`src/a.js`/Box#:', '`src/a.js`/T:']),
+    );
+  });
+});
