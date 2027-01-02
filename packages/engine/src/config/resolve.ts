@@ -2,6 +2,7 @@
 // its layer and source. Front-door agnostic: it reads no env, argv, cwd or file (U2c.1).
 
 import { isWorkspacePath, WORKSPACE_ROOT } from '@cpg/model';
+import { DEFAULT_MAX_ROWS_PER_STATEMENT } from '@cpg/store';
 import { z } from 'zod';
 import { ANALYZE_DEFAULTS } from '../analyze/types';
 import type {
@@ -40,6 +41,7 @@ export const CONFIG_DEFAULTS = {
   'store.port': 6382,
   'store.graph': 'cpg',
   'store.mode': 'remote',
+  'store.maxRowsPerFile': DEFAULT_MAX_ROWS_PER_STATEMENT,
   queryTimeoutMs: 30000,
   'resolve.perFileMs': 900, // owner decision 3B (2026-11-29): was 500
   'resolve.perSiteMs': 250,
@@ -187,6 +189,7 @@ const KEY_SCHEMAS = {
   'store.port': PORT_SCHEMA,
   'store.graph': NON_EMPTY_STRING,
   'store.mode': STORE_MODE,
+  'store.maxRowsPerFile': POSITIVE_INT,
   queryTimeoutMs: POSITIVE_INT,
   'resolve.perFileMs': POSITIVE_INT,
   'resolve.perSiteMs': POSITIVE_INT,
@@ -333,6 +336,7 @@ export function resolveConfig(layers: readonly ConfigLayerInput[]): ResolvedConf
       port: pick('store.port', KEY_SCHEMAS['store.port']),
       graph: pick('store.graph', KEY_SCHEMAS['store.graph']),
       mode: pick('store.mode', KEY_SCHEMAS['store.mode']),
+      maxRowsPerFile: pick('store.maxRowsPerFile', KEY_SCHEMAS['store.maxRowsPerFile']),
     },
     queryTimeoutMs: pick('queryTimeoutMs', KEY_SCHEMAS.queryTimeoutMs),
     resolve: {
@@ -577,6 +581,7 @@ export function toCpgConfigInput(resolved: ResolvedConfig): CpgConfigInput {
       port: resolved.store.port.value,
       graph: resolved.store.graph.value,
       mode: resolved.store.mode.value,
+      maxRowsPerFile: resolved.store.maxRowsPerFile.value,
     },
     queryTimeoutMs: resolved.queryTimeoutMs.value,
     resolve: {

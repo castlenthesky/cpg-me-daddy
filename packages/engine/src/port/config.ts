@@ -62,6 +62,13 @@ export interface ResolvedConfig {
     readonly port: Provenanced<number>;
     readonly graph: Provenanced<string>;
     readonly mode: Provenanced<'remote' | 'docker'>;
+    /**
+     * cpg.config.yaml's `store.falkor.max_rows_per_file` (issue 113): the rows, nodes and edges
+     * together, one file may have in FalkorDB, default 400000. A file is written in one statement, so
+     * one of more is not written: it is an error FILE, and every other file is indexed. Higher, the
+     * write takes longer (the statement stops at queryTimeoutMs) and the server more memory.
+     */
+    readonly maxRowsPerFile: Provenanced<number>;
   };
   readonly queryTimeoutMs: Provenanced<number>;
   readonly resolve: {

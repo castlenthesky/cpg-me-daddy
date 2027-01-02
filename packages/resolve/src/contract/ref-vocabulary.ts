@@ -48,4 +48,5 @@ export type ResolutionReason =
   | 'backend-unavailable'
   | 'unsupported-language'
   | 'unsupported-kind'
-  | 'external-root';
+  | 'external-root'
+  | 'too-many-rows';

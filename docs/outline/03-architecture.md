@@ -145,13 +145,15 @@ exclude: ["**/generated/**", "services/legacy/**"]   # added to the built-in exc
 languages: { python: true, typescript: true }
 watch: { debounce_ms: 100, ceiling_ms: 500, bulk_threshold_files: 50 }
 consumers: { inspect: false, store: memory | falkor, vscode: auto }
-store: { falkor: { mode: remote | docker, host: 127.0.0.1, port: 6382, graph: cpg } }
+store: { falkor: { mode: remote | docker, host: 127.0.0.1, port: 6382, graph: cpg, max_rows_per_file: 400000 } }
 resolve: { per_file_ms: 900, per_site_ms: 250 }   # per_file_ms: 900 since owner decision 3B (2026-11-29; was 500)
 ```
 
 The loader ships with `cpg index` at U2c and produces one `CpgConfigInput` object; the engine never reads the environment itself.
 
 `include` and `exclude` (BMO-91, decision 383) are globs in the walker's dialect (`glob.ts`: `**` is any number of path segments, `*` never crosses `/`, a leading `/` anchors to the root, an unanchored pattern matches at any depth, a trailing `/` is directory-only, a leading `(?i)` ignores case). They match paths relative to the workspace root, even when the file sits in an ancestor directory: an ancestor's `apps/**` with root `apps/web` admits nothing. A file's `include` replaces the default `**/*`. Its `exclude` is added to the built-in excludes (`DEFAULT_EXCLUDES`: dependency and version-control trees, virtualenvs and caches, build output, `.cpg/`, minified and declaration files, and tests, `*-tests/` directories, C# test projects such as `Acme.Tests/` and `*.spike.*` files among them), each pattern once; v1 has no way to remove a built-in exclude. Every `.gitignore` at and below the root is read too.
+
+`store.falkor.max_rows_per_file` (issue 113; default `400000`) is the most rows, nodes and edges together, one file may have in FalkorDB. A file is written in one statement, so that no reader sees half of it, and the larger the file the longer the statement runs (it stops at 30 s) and the more memory the server needs (M-STORE-row-cap). A file above the limit is left out and named, with its rows, the limit and this key, in the index report and `graph_status`; every other file is indexed. A file that only its links to other files put above it keeps its own code without them and is stale, with the same reason. The memory store has no limit.
 
 `resolve.python.source_roots` (sprint 47, controller decision 131; default `auto`) lists the root-relative directories python-path searches for absolute imports after the root; `auto` is every directory named `src` above an indexed `.py`/`.pyi` file (a module or a package, PEP 420 namespace packages included). With `auto`, the packages that the workspace's Python projects ship are searched too, last (BMO-258, decisions 488 and 489): each directory with a `pyproject.toml`, `setup.cfg` or `setup.py` is a project, its packaging configuration says which import names it ships and from which directory, and an import that nothing else answers is looked up there for that name. A name two projects ship is not answered. An explicit list is exact: it turns the projects off.
 

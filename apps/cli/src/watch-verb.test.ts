@@ -598,7 +598,9 @@ describe('cpg watch: flags and config (decision 64)', () => {
   // U5 gate wiring (U5.2.1): `cpg watch . --store falkor` builds the engine with the falkor switch and
   // the store settings, and watches through the one write session the engine opens FalkorDB on.
   it('--store falkor: the engine gets the falkor switch and the store settings; one write session', async () => {
-    const root = await workspace('version: 1\nstore: { falkor: { mode: docker } }\n');
+    const root = await workspace(
+      'version: 1\nstore: { falkor: { mode: docker, max_rows_per_file: 900 } }\n',
+    );
     const configs: EngineConfig[] = [];
     const s = scripted();
     const l = live(['watch', root, '--store', 'falkor'], { engine: s.engine, configs });
@@ -608,7 +610,7 @@ describe('cpg watch: flags and config (decision 64)', () => {
         version: '9.8.7',
         tiers: { cfg: true },
         consumers: { inspect: false, store: 'falkor', vscode: false },
-        store: { mode: 'docker', queryTimeoutMs: 30000 },
+        store: { mode: 'docker', queryTimeoutMs: 30000, maxRowsPerFile: 900 },
       },
     ]);
     expect(s.requests[0]?.session).toBe(s.sessions[0]);

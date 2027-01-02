@@ -6,6 +6,7 @@
 import { isServerError } from '@cpg/falkordb-service';
 import { errorMessage } from '@cpg/model';
 import {
+  DEFAULT_MAX_ROWS_PER_STATEMENT,
   storeErrorCode,
   type CpgStoreConfig,
   type FalkorStore,
@@ -22,16 +23,19 @@ export type OpenFalkor = (
   options: OpenCpgStoreOptions,
 ) => Promise<OpenedCpgStore>;
 
-/** The store settings a front door resolved beside the target (CpgConfigInput's store.mode, queryTimeoutMs). */
+/** The store settings a front door resolved beside the target (CpgConfigInput's store.mode, store.maxRowsPerFile, queryTimeoutMs). */
 export interface EngineStoreSettings {
   readonly mode: 'remote' | 'docker';
   readonly queryTimeoutMs: number;
+  /** The rows one file may have; a file of more is an error FILE (`./row-limit`). */
+  readonly maxRowsPerFile: number;
 }
 
-/** Remote mode on a 30 s budget: what a front door that names no settings gets (03-architecture §12). */
+/** Remote mode on a 30 s budget and the store's own row limit: what a front door that names no settings gets (03-architecture §12). */
 export const DEFAULT_STORE_SETTINGS: EngineStoreSettings = {
   mode: 'remote',
   queryTimeoutMs: 30000,
+  maxRowsPerFile: DEFAULT_MAX_ROWS_PER_STATEMENT,
 };
 
 export function falkorConfigOf(target: StoreTarget, settings: EngineStoreSettings): CpgStoreConfig {
@@ -41,6 +45,7 @@ export function falkorConfigOf(target: StoreTarget, settings: EngineStoreSetting
     port: target.port,
     graph: target.graph,
     queryTimeoutMs: settings.queryTimeoutMs,
+    maxRowsPerFile: settings.maxRowsPerFile,
   };
 }
 

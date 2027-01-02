@@ -136,6 +136,7 @@ async function checkGraph(
     port: config.store.port,
     graph,
     queryTimeoutMs: config.queryTimeoutMs,
+    maxRowsPerFile: config.store.maxRowsPerFile,
   };
   let opened: OpenedCpgStore;
   try {

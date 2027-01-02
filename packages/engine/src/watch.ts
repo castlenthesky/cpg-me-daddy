@@ -33,6 +33,7 @@ import { createWatchProbe } from './watch-probe';
 import {
   extractFiles,
   judgePython,
+  refuseOversized,
   resolveBatch,
   writeCascade,
   writeDeletes,
@@ -61,6 +62,7 @@ import {
   codeFilesAt,
   dropResolution,
   heldAnswers,
+  heldFailure,
   HeldCode,
   HeldPaths,
   holdResolution,
@@ -187,7 +189,11 @@ const noop = (): void => {};
  *    ones (`IndexRun.pyprojectTexts` at the start), by step 4b's rule for the changes but with
  *    `isPythonProjectFile`. A path whose text is another than the held one, or is there on one side
  *    alone, is a CHANGED PROJECT FILE. Both maps go to the pass as `projects`: `{ now: the batch's,
- *    before: the held }`, and a drain step's pass has `{ now: the held }`.
+ *    before: the held }`, and a drain step's pass has `{ now: the held }`. With a changed project file the
+ *    pass asks each refused file (issue 113) again: one that requires fewer packages has fewer rows.
+ * 4d. The row limit (issue 113, `./row-limit`), with the batch's package scope: an extracted file of more rows
+ *    than one FalkorDB write takes, its links apart, is a failure of step 4 too: its error replace-file is
+ *    written now and it is CODELESS.
  * 5. When the batch wrote at least one delete-file, extracted at least one file, has a changed project
  *    file (BMO-258), changed configuration, or finds ATTEMPTED rewrites (below): `files` = the held
  *    file map (`HeldFile`s) without the paths of this batch's delete-files, then each extracted
@@ -246,7 +252,9 @@ const noop = (): void => {};
  *    its `stale_reason` and with its new ORIGINS as above; none when it left nothing unresolved.
  *    When it resolved, the same one write also marks each file of `outcome.failedFiles` the pass asked
  *    (loop 13 decision 562), before the deferred, `stale_reason` `resolve failed:
- *    <message>`, with its new ORIGINS as above (it may have none).
+ *    <message>`, with its new ORIGINS as above (it may have none). One of them that the pass REFUSED (issue
+ *    113: its links put it over the row limit) has had its replace-file by then, in step 6 or 7: its own
+ *    code, no link, every site `unresolved`, `too-many-rows`.
  * Once a stop has begun, the job writes nothing more and emits nothing. The batch is acknowledged
  * only after every write resolved (C-SINK INV-19); a rejected write rejects the batch, which the
  * session retries whole, re-planned from the same held state (`heldCode`, held files, held
@@ -275,7 +283,8 @@ const noop = (): void => {};
  * `outcome.reads` when it resolved, and are INCOMPLETE from then on exactly when the pass failed
  * or its `reads` is undefined. The held FAILURES (loop 13 decision 562), given to every pass as
  * `ResolvePassOptions.failed`, become the files of `outcome.failedFiles`: one the batch's pass asked
- * may be retried once by the drain, one it did not ask is as it was; a failed pass empties them, and
+ * may be retried once by the drain, a refused one never, since the same links do not fit either, one it did
+ * not ask is as it was; a failed pass empties them, and
  * they start as `IndexRun.failedFiles`, stale with no origins. The reads of a file that failed alone
  * are added to those held for it. Such a pass is recorded even when the batch wrote no code. An
  * empty batch writes nothing. Then, with `at = now()`:
@@ -291,7 +300,8 @@ const noop = (): void => {};
  *   deltas: the cascade deltas, graphSeq }`;
  * - then the batch's code-tier failures, as `failureWarnings(failures, reported)` in plan order, each
  *   a `warning` (`reported` starts as a copy of `IndexRun.reportedFailures`, so one group is said
- *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then any
+ *   once per watch), then its no-MODULE warnings, then its config warnings (step 4b), then one
+ *   per manifest over the row limit, then any
  *   resolve-pass failure warning, or one per message of the files that failed alone.
  * A throw from `onEvent` is contained: it never rejects the batch (that would rewrite it).
  *
@@ -662,9 +672,9 @@ export async function runWatch(
         // An index's failed pass (loop 13 decision 560): it has no origins.
         for (const path of indexRun.unresolved) staleOrigins.set(path, new Set());
         // And each file that failed alone in it (loop 13 decision 562).
-        for (const { path, message } of indexRun.failedFiles) {
-          staleOrigins.set(path, new Set());
-          failures.set(path, { message, isRetried: false });
+        for (const file of indexRun.failedFiles) {
+          staleOrigins.set(file.path, new Set());
+          failures.set(file.path, heldFailure(file, false));
         }
 
         const write = notedWrite(deps, state.feed);
@@ -771,8 +781,10 @@ export async function runWatch(
           }
           const dependents = new Set(outcome.dependents);
           const failed = outcome.failedFiles.filter(({ isAsked }) => isAsked);
-          /** Those whose FILE does not already give this very failure as its reason. */
-          const unmarked = failed.filter((f) => failures.get(f.path)?.message !== f.message);
+          /** Those whose FILE does not already give this very failure as its reason; a rewrite (refused) makes it ready. */
+          const unmarked = failed.filter(
+            (f) => failures.get(f.path)?.message !== f.message || dependents.has(f.path),
+          );
           const rewritten: WorkspacePath[] = [];
           const mismatched: WorkspacePath[] = [];
           const warnings: string[] = [];
@@ -901,6 +913,7 @@ export async function runWatch(
             if ((await readPythonProjects(run, ctx)) === 'stopped') return;
             if ((await readConfiguration(run, ctx)) === 'stopped') return;
             await readAmbientChannels(run, ctx);
+            if ((await refuseOversized(run, ctx)) === 'stopped') return;
             if ((await resolveBatch(run, ctx)) === 'stopped') return;
             if ((await writeExtracted(run, ctx)) === 'stopped') return;
             if ((await writeNpmManifests(run, ctx)) === 'stopped') return;

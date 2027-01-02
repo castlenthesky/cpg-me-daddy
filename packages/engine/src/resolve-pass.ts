@@ -5,7 +5,7 @@
 // is parsed, per-file batches; DQ-03: the resolve stage owns answers -> edges). C-RESOLVE
 // default_chains v1_python_cli: chain(python-path > null), and the checkers after them (index-run/resolve.ts).
 
-import type { FileAugmentation } from '@cpg/extract';
+import type { ExtractedFile, FileAugmentation } from '@cpg/extract';
 import { compareCodeUnits, errorMessage, isWorkspacePath, type WorkspacePath } from '@cpg/model';
 import {
   applyFile,
@@ -13,6 +13,7 @@ import {
   modulesBesideScripts,
   reportOf,
   sumTallies,
+  unresolved,
   type ApplyTally,
   type BackendState,
   type ModulesBeside,
@@ -177,14 +178,27 @@ export interface ResolveSummary {
   readonly timedOutSites: number;
 }
 
-/** A file whose own resolution threw: it failed alone (loop 13 decision 562). */
+/**
+ * A file that failed alone: its own resolution threw (loop 13 decision 562), or `options.refuses` refused
+ * what the pass answered of it (issue 113): `isRefused`.
+ */
 export interface FailedFile {
   readonly path: WorkspacePath;
-  /** The error's message. */
+  /** The error's message, or the refusal. */
   readonly message: string;
   /** Whether this pass asked its links; else `options.failed` named it, and it is left as it was. */
   readonly isAsked: boolean;
+  /**
+   * What the store is to hold of it: its code without a link, each site `unresolved`, `too-many-rows`. Else
+   * it is left as it was. Absent is false; one not asked is as `options.failed` says.
+   */
+  readonly isRefused?: boolean;
 }
+
+/** What a file's replace-file takes from the pass: a HeldFile's parts, or the whole ResolvedFile. */
+export type AppliedAnswers =
+  | { readonly kind: 'extracted'; readonly resolved: ResolvedFile }
+  | { readonly kind: 'held'; readonly held: HeldFile; readonly parts: CompactResolution };
 
 export type ResolvePassOutcome =
   | {
@@ -234,9 +248,12 @@ export type ResolvePassOutcome =
       readonly deferred: readonly WorkspacePath[];
       /**
        * Loop 13 decision 562: the files of the set, in set order, that failed alone: their own
-       * resolution threw. Such a file has no batch, no edge and no carrier here, and is in neither
-       * `dependents` nor `cascade`; its `reads` entry, when this pass asked, is what it read before it
-       * threw. Index and watch mark each one asked stale. Every other file is as if it had not failed.
+       * resolution threw, or `options.refuses` refused them (issue 113). Such a file has no batch and no
+       * edge here; its `reads` entry, when this pass asked, is what it read (before it threw). One that threw
+       * has no carrier, and is in neither `dependents` nor `cascade`. A refused one has the carrier of a file
+       * whose every site is `unresolved`, `too-many-rows`; held, and not refused before, it is in both, for
+       * its old links are still to go. Index and watch mark each one asked stale. Every other file is as if it
+       * had not failed.
        */
       readonly failedFiles: readonly FailedFile[];
     }
@@ -320,15 +337,17 @@ export interface ResolvePassOptions {
   };
   /**
    * U7.1.1 part 2 (controller decision 264): held files step 4 resolves whole as cascade files
-   * whatever CASCADE says: the watch's drain names its stale files here.
+   * whatever CASCADE says: the watch's drain names its stale files here, and a batch that changed a Python
+   * project file the files refused for their rows (issue 113), since packages are rows and no read.
    */
   readonly stale?: ReadonlySet<WorkspacePath>;
   /**
    * Loop 13 decision 562: the held files that failed alone when they were last asked, each to its
    * message; `held` has no batch for one. Step 4 asks one again only when `resolve`, CASCADE or `stale`
-   * names it, or a path `cascade.before` names is one of a file it read; else it stays failed.
+   * names it, or a path `cascade.before` names is one of a file it read; else it stays failed. With
+   * `isRefused`, the store already holds it without its links (issue 113).
    */
-  readonly failed?: ReadonlyMap<WorkspacePath, { readonly message: string }>;
+  readonly failed?: ReadonlyMap<WorkspacePath, Pick<FailedFile, 'message' | 'isRefused'>>;
   /**
    * U7.1.1 part 2 (controller decision 264): step 4's budget. A held file with a held batch that
    * step 4 would resolve whole as a cascade file is DEFERRED once `cascade` holds at least
@@ -341,6 +360,11 @@ export interface ResolvePassOptions {
     readonly now: () => number;
     readonly atLeast: number;
   };
+  /**
+   * Issue 113: why a file this pass asked about cannot be written with these answers, undefined when it can
+   * (`./row-limit`). A refused file fails alone with that message (step 5). Absent: none is refused.
+   */
+  readonly refuses?: (answers: AppliedAnswers) => Promise<string | undefined>;
 }
 
 /** What a pass gives a link of the workspace's Python layout: step 2's first two answers. */
@@ -467,7 +491,7 @@ type AskedRule =
   | { readonly kind: 'cascade'; readonly held: ResolveBatch };
 /** Those under which it keeps the held batch or the held failure. */
 type KeptRule =
-  | { readonly kind: 'failed'; readonly message: string }
+  | { readonly kind: 'failed'; readonly failed: Pick<FailedFile, 'message' | 'isRefused'> }
   | { readonly kind: 'deferred'; readonly held: ResolveBatch }
   | { readonly kind: 'held'; readonly held: ResolveBatch };
 
@@ -486,7 +510,7 @@ function ruleOf(
   if (held === undefined) {
     const failed = options.failed?.get(path);
     if (failed === undefined || reached) return { kind: 'unheld' };
-    return { kind: 'failed', message: failed.message };
+    return { kind: 'failed', failed };
   }
   if (!reached) return { kind: 'held', held };
   const { budget } = options;
@@ -621,7 +645,13 @@ async function answerFiles(
     if (!('whole' in one)) {
       const { rule } = one;
       if (rule.kind === 'failed') {
-        answered.failedFiles.push({ path, message: rule.message, isAsked: false });
+        const { message, isRefused = false } = rule.failed;
+        answered.failedFiles.push({
+          path,
+          message,
+          isAsked: false,
+          ...(isRefused ? { isRefused } : {}),
+        });
         continue;
       }
       answered.batches.set(path, rule.held);
@@ -649,30 +679,100 @@ async function answerFiles(
 
 type ResolvedOutcome = Extract<ResolvePassOutcome, { readonly kind: 'resolved' }>;
 
-/** Step 5: applies the answers of each file that does not keep its tally, in set order. */
-function applyAnswers(
-  workspace: PassWorkspace,
+/** The batch of a refused file: whatever a site's answer was, its link is not written. */
+function refusedBatch({ path, refSites }: ExtractedFile): ResolveBatch {
+  const resolverId = 'row-limit';
+  return {
+    resolutions: refSites.map((site) => unresolved(site, resolverId, 'too-many-rows')),
+    diagnostics: {
+      resolverId,
+      filePath: path,
+      siteCount: refSites.length,
+      backend: 'ready',
+      degraded: false,
+      elapsedMs: 0,
+      timedOutSites: 0,
+    },
+  };
+}
+
+/**
+ * `answered` with each file of `refused` failed alone, in set order (path order). A held one is rewritten, to
+ * take its old links away, unless `failed` says that the store holds it without them already.
+ */
+function withRefused(
   answered: AnsweredFiles,
-): Pick<ResolvedOutcome, 'files' | 'compact' | 'tallies'> {
+  refused: ReadonlyMap<WorkspacePath, string>,
+  failed: ResolvePassOptions['failed'],
+): AnsweredFiles {
+  if (refused.size === 0) return answered;
+  const dependents = new Set(answered.dependents);
+  const isRewritten = (path: WorkspacePath): boolean => failed?.get(path)?.isRefused !== true;
+  const now = [...refused].map(([path, message]) => ({
+    path,
+    message,
+    isAsked: true,
+    isRefused: true,
+  }));
+  return {
+    ...answered,
+    batches: new Map([...answered.batches].filter(([path]) => !refused.has(path))),
+    dependents: answered.cascade.filter((path) =>
+      refused.has(path) ? isRewritten(path) : dependents.has(path),
+    ),
+    cascade: answered.cascade.filter((path) => !refused.has(path) || isRewritten(path)),
+    failedFiles: [...answered.failedFiles, ...now].toSorted((a, b) =>
+      compareCodeUnits(a.path, b.path),
+    ),
+  };
+}
+
+/**
+ * Step 5: applies the answers of each file that does not keep its tally, in set order; resolves with them and
+ * with `given` less the files `refuses` refused.
+ */
+async function applyAnswers(
+  workspace: PassWorkspace,
+  given: AnsweredFiles,
+  { refuses, failed }: ResolvePassOptions,
+): Promise<
+  Pick<ResolvedOutcome, 'files' | 'compact' | 'tallies'> & { readonly answered: AnsweredFiles }
+> {
   const { definitions } = workspace;
   const files = new Map<WorkspacePath, ResolvedFile>();
   const compact = new Map<WorkspacePath, CompactResolution>();
   const tallies = new Map<WorkspacePath, ApplyTally>();
-  for (const [path, given] of workspace.files) {
-    const isHeld = isHeldFile(given);
-    const kept = isHeld ? answered.tallies.get(path) : undefined;
+  const refused = new Map<WorkspacePath, string>();
+  const answersOf = (one: PassFile, batch: ResolveBatch | undefined) => {
+    const file = workspace.extraction(one);
+    const applied = batch === undefined ? undefined : applyFile(file, [batch], definitions);
+    const answers: AppliedAnswers = isHeldFile(one)
+      ? { kind: 'held', held: one, parts: compactResolution({ file, applied }, definitions) }
+      : { kind: 'extracted', resolved: resolvedFile({ file, applied }, definitions) };
+    return { applied, answers };
+  };
+  for (const [path, one] of workspace.files) {
+    const kept = isHeldFile(one) ? given.tallies.get(path) : undefined;
     if (kept !== undefined) {
       tallies.set(path, kept);
       continue;
     }
-    const batch = answered.batches.get(path);
-    const file = workspace.extraction(given);
-    const applied = batch === undefined ? undefined : applyFile(file, [batch], definitions);
-    if (applied !== undefined) tallies.set(path, applied.tally);
-    if (isHeld) compact.set(path, compactResolution({ file, applied }, definitions));
-    else files.set(path, resolvedFile({ file, applied }, definitions));
+    const batch = given.batches.get(path);
+    const { applied, answers } = answersOf(one, batch);
+    const message =
+      refuses !== undefined && batch !== undefined && given.reads.has(path)
+        ? // oxlint-disable-next-line no-await-in-loop -- one file's rows at a time
+          await refuses(answers)
+        : undefined;
+    let written = answers;
+    if (message !== undefined) {
+      refused.set(path, message);
+      written = answersOf(one, refusedBatch(workspace.extraction(one))).answers;
+    } else if (applied !== undefined) tallies.set(path, applied.tally);
+    if (written.kind === 'held') compact.set(path, written.parts);
+    else files.set(path, written.resolved);
   }
-  return { files, compact, tallies };
+  return { files, compact, tallies, answered: withRefused(given, refused, failed) };
 }
 
 /** The pass's summary; `status` is the chain's, read after the last batch. */
@@ -789,7 +889,11 @@ function summaryOf(
  *    batches)` gives. `tallies` those files' tallies and the kept ones; `summary` from their sum and from
  *    one `chain.status()` read after the last batch, as ResolveSummary says; `files` as ResolvedFile
  *    says; `batches` the batch applied for each file (the held one when reused); `compact`,
- *    `dependents`, `cascade`, `reads` and `deferred` as their own docs say.
+ *    `dependents`, `cascade`, `reads` and `deferred` as their own docs say. With `options.refuses`, each
+ *    file this pass asked about that has a batch is given to it once applied; one it refuses fails alone
+ *    (issue 113): no batch, no tally, in `failedFiles` with the refusal, its `reads` kept, and every site of
+ *    it applied as `unresolved`, `too-many-rows`, in `files` or `compact`. One of `cascade` is a dependent,
+ *    for its links in the store are to go; when `options.failed` says they are gone, it is in neither.
  * 6. `await chain.close()`, whether the steps before it succeeded or not.
  * A throw or rejection anywhere else from step 1 to step 6 (a link's open, status or close, or a
  * ChainResolver constructor refusal) is `{ kind: 'failed', message, unresolved }` with the error's
@@ -832,8 +936,8 @@ export async function runResolvePass(
     await chain.open({ rootPath: options.rootPath, definitions: recorder.lookup });
 
     const opened = { chain, recorder };
-    const { answered, status } = await answerFiles(options, workspace, cascadeSet, opened);
-    const applied = applyAnswers(workspace, answered);
+    const { answered: given, status } = await answerFiles(options, workspace, cascadeSet, opened);
+    const { answered, ...applied } = await applyAnswers(workspace, given, options);
 
     outcome = {
       kind: 'resolved',

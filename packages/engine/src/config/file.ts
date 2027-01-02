@@ -115,6 +115,8 @@ const CONFIG_FILE_SCHEMA = z.strictObject({
           host: NON_EMPTY_STRING.exactOptional(),
           port: PORT_SCHEMA.exactOptional(),
           graph: NON_EMPTY_STRING.exactOptional(),
+          // Issue 113: a file of more rows is an error FILE.
+          max_rows_per_file: POSITIVE_INT.exactOptional(),
         })
         .exactOptional(),
     })
@@ -255,6 +257,7 @@ export function configFileLayer(
     'store.port': falkor?.port,
     'store.graph': falkor?.graph,
     'store.mode': falkor?.mode,
+    'store.maxRowsPerFile': falkor?.max_rows_per_file,
     'resolve.perFileMs': resolve?.per_file_ms,
     'resolve.perSiteMs': resolve?.per_site_ms,
     'resolve.checker.perFileMs': resolve?.checker?.per_file_ms,

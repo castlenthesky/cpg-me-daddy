@@ -161,7 +161,7 @@ async function writeCovered(
   fileCounts.set(path, { nodes: result.file.nodes.length, edges: op.edges.length });
 }
 
-/** Schema version 15 (ND-17): each walked manifest is one replace-file. */
+/** Schema version 15 (ND-17): each walked manifest is one replace-file, an error one over the row limit. */
 async function writeManifests(
   deps: IndexDeps,
   ctx: IndexContext,
@@ -170,7 +170,7 @@ async function writeManifests(
 ): Promise<void> {
   for (const file of manifestFiles) {
     const seq = deps.memory.nextWriteSeq();
-    const op = isNpmManifest(file.path)
+    const made = isNpmManifest(file.path)
       ? npmManifestOp(
           file.path,
           file.revision_id,
@@ -186,7 +186,11 @@ async function writeManifests(
           seq,
           writes.build,
         );
-    await writeReplace(writes, op, file.path, () => [op.nodes[0]?.key ?? '']);
+    const { op, warning } = deps.rowLimit.fitManifest(made);
+    if (warning !== undefined) ctx.warnings.push(warning);
+    await writeReplace(writes, op, file.path, () =>
+      warning === undefined ? [op.nodes[0]?.key ?? ''] : [],
+    );
   }
 }
 

@@ -153,6 +153,7 @@ describe('cpg doctor', () => {
       port: 7300,
       graph: 'fg',
       mode: 'remote',
+      maxRowsPerFile: 400000,
     });
     expect(f.calls[0]?.config.queryTimeoutMs).toBe(30000);
     expect(f.calls[0]?.env).toEqual({ nodeVersion: '24.9.0' });

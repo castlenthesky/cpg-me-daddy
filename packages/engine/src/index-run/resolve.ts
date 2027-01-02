@@ -164,6 +164,7 @@ export async function resolveFiles(
     tsProject: configuration.tsProject,
     createLinks,
     ambient: configuration.ambient,
+    refuses: deps.rowLimit.refuses(() => configuration.packageScope),
   }).finally(() => inputs?.close());
   ctx.warnings.push(...passWarnings(pass));
   return pass;

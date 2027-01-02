@@ -24,7 +24,7 @@ vi.mock('./bootstrap', () => ({
 }));
 vi.mock('./cypher', () => ({
   createCypherPlanner: vi.fn<() => unknown>(() => ({ allowedLabels: [], allowedEdgeTypes: [] })),
-  DEFAULT_MAX_ROWS_PER_STATEMENT: 40_000, // round two (L2d): the real constant
+  DEFAULT_MAX_ROWS_PER_STATEMENT: 400_000, // the real constant
   // F1 (post-implementation): the real constant, which open() now reads for the default planner.
   DEFAULT_FILESYSTEM_CHUNK_ROWS: 5000,
   FILE_CODE_SEQ: 'code_seq',
@@ -47,6 +47,7 @@ const config: CpgStoreConfig = {
   port: 6382,
   graph: 'cpg',
   queryTimeoutMs: 1500,
+  maxRowsPerFile: 70,
 };
 
 interface FakeService {
@@ -166,6 +167,12 @@ describe('openCpgStore', () => {
       );
     }
     expect(vi.mocked(startFalkorService)).not.toHaveBeenCalled();
+  });
+
+  it("gives the store the config's maxRowsPerFile as the rows one statement may carry (issue 113)", async () => {
+    vi.mocked(startFalkorService).mockResolvedValue(fakeService().service);
+    const { store } = await openCpgStore(config);
+    expect(store.capabilities.maxRowsPerStatement).toBe(70);
   });
 
   it('starts the service with the cpg config and the injected deps', async () => {

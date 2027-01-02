@@ -196,7 +196,7 @@ async function workspace(config?: string): Promise<string> {
 }
 
 const FALKOR =
-  'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    mode: docker\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n';
+  'version: 1\nconsumers:\n  store: falkor\nstore:\n  falkor:\n    mode: docker\n    host: 127.0.0.2\n    port: 7001\n    graph: g1\n    max_rows_per_file: 900\n';
 const MEMORY_TUNED =
   'version: 1\nconsumers:\n  inspect: true\n  vscode: true\nwatch:\n  debounce_ms: 120\n  ceiling_ms: 700\n  rescan_interval_ms: 0\n  cascade_budget_ms: 250\nstore:\n  falkor:\n    host: 127.0.0.9\n    port: 7009\n    graph: g9\n';
 
@@ -503,7 +503,7 @@ describe('attachGraph: falkor', () => {
       {
         version: '1.2.3',
         consumers: { inspect: false, vscode: false, store: 'falkor' },
-        store: { mode: 'docker', queryTimeoutMs: 30000 },
+        store: { mode: 'docker', queryTimeoutMs: 30000, maxRowsPerFile: 900 },
         tiers: { cfg: true },
       },
     ]);

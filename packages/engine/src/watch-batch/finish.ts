@@ -131,6 +131,7 @@ export function emitBatchWarnings(run: BatchRun, ctx: BatchContext, at: number):
     ...failureWarnings(ctx.failures, run.state.reported),
     ...ctx.noModuleWarnings,
     ...ctx.configWarnings,
+    ...ctx.manifestWarnings,
     ...ctx.validityWarnings,
     ...ctx.pyprojectWarnings,
     ...ctx.resolveWarnings,

@@ -42,7 +42,15 @@ import { notImplemented } from './not-implemented';
 import type { CypherPlannerOptions } from './types';
 
 const DEFAULT_PLANNER_TIMEOUT_MS = 30_000;
-export const DEFAULT_MAX_ROWS_PER_STATEMENT = 40_000;
+/**
+ * The rows (nodes + edges) one replace-file may carry (INV-4), cpg.config.yaml's
+ * `store.falkor.max_rows_per_file`. Measured (issue 113; FalkorDB v4.20.4, one file through FalkorStore,
+ * wall time and server peak memory): time and memory grow with the rows, and at about 400,000 the
+ * slowest write, the compare and replacement of a file at its stored revision, took 7.0 s of the 30 s
+ * TIMEOUT and the server 1.5 to 1.7 GB; 605,070 rows took 8.3 s and 2.0 GB. The table is
+ * 06-measurements M-STORE-row-cap.
+ */
+export const DEFAULT_MAX_ROWS_PER_STATEMENT = 400_000;
 /** The planner's default filesystemChunkRows. */
 export const DEFAULT_FILESYSTEM_CHUNK_ROWS = 5000;
 export const WHOLE_GRAPH_CONFIRM = 'I_AM_DROPPING_THE_ENTIRE_GRAPH';
@@ -660,7 +668,7 @@ function rejectOverlay(spec: NodeLabelSpec | EdgeTypeSpec, what: string): void {
 
 /**
  * The C-STORE WritePlanner over FalkorDB Cypher. Defaults: timeoutMs 30000, maxRowsPerStatement
- * 40000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
+ * 400000, filesystemChunkRows 5000; a non-positive or non-integer option is a RangeError.
  *
  * - replace-file: EXACTLY one statement (INV-3, decision 200): the outcome head (`replaceOutcome`,
  *   reading the FILE, comparing the resolve output via `resolveOutputSame` when code_seq < $seq

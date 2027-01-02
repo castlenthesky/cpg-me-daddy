@@ -69,6 +69,7 @@ import {
 import { atReadRevisions, readConfiguration } from './index-run/configuration';
 import { startIndex, type IndexContext, type IndexDeps, type TsPass } from './index-run/context';
 import { judgeFiles } from './index-run/judge';
+import { refuseOversized } from './index-run/rows';
 import { finishedRun, interruptedRun } from './index-run/report';
 import { resolveFiles } from './index-run/resolve';
 import { finishWalk, walkFiles } from './index-run/walk';
@@ -91,9 +92,11 @@ import type {
   WatchEvent,
   WatchRequest,
 } from './port';
+import { packageScopeOf } from './package-imports';
 import { outsideOfTy } from './ty-inputs';
 import { runResolvePass, type ResolvePassOutcome, type ResolverOptions } from './resolve-pass';
 import { PassWorkspace } from './resolve-stages/workspace';
+import { createRowLimit } from './row-limit';
 import { verifyStore, type CheckerRecord, type ResolveRecord, type VerifySource } from './verify';
 import { runWatch, type IndexRun } from './watch';
 import { trackedIgnored, type AskGit } from './walker/tracked';
@@ -104,8 +107,8 @@ export interface EngineConfig {
   /** The resolved switches: the engine builds only the sinks they enable (owner decision 5). */
   readonly consumers: ConsumerSwitches;
   /**
-   * The store settings beside the target (CpgConfigInput's store.mode and queryTimeoutMs), read only
-   * when consumers.store is 'falkor'. Absent: remote mode, 30000 ms (DEFAULT_STORE_SETTINGS).
+   * The store settings beside the target (CpgConfigInput's store.mode, store.maxRowsPerFile and
+   * queryTimeoutMs), read only when consumers.store is 'falkor'. Absent: DEFAULT_STORE_SETTINGS.
    */
   readonly store?: EngineStoreSettings;
   /**
@@ -495,11 +498,18 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     return first;
   }
 
+  /** Issue 113: only FalkorDB has a limit; a dry run for it reports what the index would leave out. */
+  const rowLimit = createRowLimit(
+    config.consumers.store === 'falkor' ? storeSettings.maxRowsPerFile : undefined,
+    (path) => memory.readFile(path),
+  );
+
   /** What the stages of an index run (`./index-run`) take from this engine. */
   const indexDeps: IndexDeps = {
     memory,
     languageOf,
     codeTier,
+    rowLimit,
     askGit,
     locatePython: deps.locatePython,
     createValidator,
@@ -623,6 +633,13 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
    * included) and counted in nodesWritten and edgesWritten from its receipt. Its report entry has 0
    * nodes and 0 edges; applied, it holds no code (heldCode drops it); it is never a held file.
    *
+   * A file of more rows than one FalkorDB write takes (issue 113, `./row-limit`; no limit unless the store is
+   * FalkorDB, and a dry run for it counts). Over the limit without the pass's edges, it is a file the code tier
+   * did not extract, its code `too-many-rows`: judged after the configuration is read, so neither CPython nor
+   * the pass sees it, and warned of then. Over the limit only with them, it is a file that failed alone. A
+   * manifest over the limit is an error FILE that holds no manifest, with a warning of its own. Each message
+   * says the rows, the limit and the key that raises it.
+   *
    * BMO-188 (controller decisions 348b, 348c): unreadable is never deleted. U is the walk's
    * `unreadable`. A path is COVERED by U when it is an entry's path, or lies under an entry whose
    * `entry` is `'directory'` (`<dir>/...`; every path when that directory is the root `'.'`).
@@ -661,6 +678,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
     const walked = finishWalk(indexDeps, ctx, await walkFiles(indexDeps, ctx));
     if (signal.aborted) return interruptedRun(indexDeps, ctx, walked);
     const configuration = await readConfiguration(indexDeps, ctx, walked.result);
+    refuseOversized(indexDeps, ctx, configuration, walked);
     const judged = await judgeFiles(indexDeps, ctx, walked.pythonTargets);
     const pass = await resolveFiles(indexDeps, ctx, configuration, judged.extractedFiles, ts);
     // A stop while files are read, or while ty is downloaded, writes nothing either (C-CLI I-27).
@@ -795,6 +813,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
           write: writeAll,
           languageOf,
           codeTier,
+          rowLimit,
           extractBuild,
           nextWriteSeq: () => memory.nextWriteSeq(),
           resolvePass: async (files, held, resolve, tsProject, cascade, extra) => {
@@ -806,6 +825,7 @@ export function createEngine(config: EngineConfig, deps: EngineDeps = {}): CpgEn
               held,
               resolve,
               workspace,
+              refuses: rowLimit.refuses(() => packageScopeOf(tsProject, extra?.projects?.now)),
               ...(cascade !== undefined ? { cascade } : {}),
               ...(extra?.tallies !== undefined ? { tallies: extra.tallies } : {}),
               ...(extra?.stale !== undefined ? { stale: extra.stale } : {}),

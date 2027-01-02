@@ -107,6 +107,8 @@ describe('resolveConfig: built-in defaults', () => {
         port: builtIn(6382),
         graph: builtIn('cpg'),
         mode: builtIn('remote'),
+        // Issue 113: measured, 06-measurements M-STORE-row-cap.
+        maxRowsPerFile: builtIn(400000),
       },
       queryTimeoutMs: builtIn(30000),
       // Controller decision 131: python-path's source roots default to auto.
@@ -276,6 +278,7 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       'store.port': 1,
       'store.graph': 'g',
       'store.mode': 'docker',
+      'store.maxRowsPerFile': 27,
       queryTimeoutMs: 11,
       'resolve.perFileMs': 12,
       'resolve.perSiteMs': 13,
@@ -348,7 +351,13 @@ describe('resolveConfig: precedence flag > env > file > manifest > default', () 
       maxFileSizeBytes: f(10),
       tiers: { cfg: f(false) },
       consumers: { inspect: f(true), store: f('falkor'), vscode: f(true) },
-      store: { host: f('h'), port: f(1), graph: f('g'), mode: f('docker') },
+      store: {
+        host: f('h'),
+        port: f(1),
+        graph: f('g'),
+        mode: f('docker'),
+        maxRowsPerFile: f(27),
+      },
       queryTimeoutMs: f(11),
       resolve: {
         perFileMs: f(12),
@@ -563,6 +572,9 @@ describe('resolveConfig: validation (a failure is never swallowed)', () => {
     ['store.port', 1.5],
     ['store.graph', ''],
     ['store.mode', 'remote | docker'],
+    ['store.maxRowsPerFile', 0],
+    ['store.maxRowsPerFile', 1.5],
+    ['store.maxRowsPerFile', '400000'],
     ['queryTimeoutMs', -1],
     ['queryTimeoutMs', 0],
     ['resolve.perFileMs', 0],
@@ -912,7 +924,13 @@ describe('toCpgConfigInput', () => {
       maxFileSizeBytes: 2 * 1024 * 1024,
       tiers: { cfg: false },
       consumers: { inspect: true, store: 'falkor', vscode: false },
-      store: { host: '127.0.0.1', port: 7000, graph: 'cpg', mode: 'remote' },
+      store: {
+        host: '127.0.0.1',
+        port: 7000,
+        graph: 'cpg',
+        mode: 'remote',
+        maxRowsPerFile: 400000,
+      },
       queryTimeoutMs: 30000,
       resolve: {
         perFileMs: 900,

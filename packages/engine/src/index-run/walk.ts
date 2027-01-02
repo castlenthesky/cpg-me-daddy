@@ -23,8 +23,8 @@ export interface WalkedWorkspace {
   readonly walk: IndexWalk;
   /** The walk's unreadable paths, by path in code-unit order. */
   readonly unreadable: readonly UnreadablePath[];
-  /** The failure groups the warnings have said. */
-  readonly reportedFailures: ReadonlySet<string>;
+  /** The failure groups the warnings have said; the row limit stage adds its own. */
+  readonly reportedFailures: Set<string>;
   /** REAL (PV1a): one value for the report, the judging and the watch. */
   readonly pythonTargets: PythonTargets;
 }
@@ -141,7 +141,7 @@ function walkWarnings(
   return warnings;
 }
 
-function failuresOf(codeResults: readonly CodeTierEntry[]): CodeTierFailure[] {
+export function failuresOf(codeResults: readonly CodeTierEntry[]): CodeTierFailure[] {
   const failures: CodeTierFailure[] = [];
   for (const entry of codeResults) {
     if (entry.result.kind === 'failed') {

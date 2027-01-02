@@ -15,9 +15,10 @@ verifyWritePlannerContract('createCypherPlanner', () => createCypherPlanner());
 
 // Round two (L2d, controller decision 256; Opus review D1): FalkorStore builds its planner with this
 // constant, not with the planner's own fallback, and its tests mock it, so the default is pinned here.
+// Issue 113: 400,000, where the slowest write took 7.0 s of the 30 s TIMEOUT (06-measurements).
 describe('INV-4: the store default cap', () => {
-  it('DEFAULT_MAX_ROWS_PER_STATEMENT is 40,000 rows (C-STORE INV-4)', () => {
-    expect(DEFAULT_MAX_ROWS_PER_STATEMENT).toBe(40_000);
+  it('DEFAULT_MAX_ROWS_PER_STATEMENT is 400,000 rows (C-STORE INV-4)', () => {
+    expect(DEFAULT_MAX_ROWS_PER_STATEMENT).toBe(400_000);
   });
 });
 

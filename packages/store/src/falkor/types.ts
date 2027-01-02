@@ -43,7 +43,7 @@ export interface CypherPlannerOptions {
   readonly timeoutMs?: number;
   /**
    * Rows one statement may carry. Above it a replace-file/delete-file throws StoreError CAPACITY,
-   * never chunks (INV-4). Default 40000.
+   * never chunks (INV-4). Default 400000.
    */
   readonly maxRowsPerStatement?: number;
   /** merge-filesystem only: rows per chunk (the one op that may chunk). Default 5000. */
@@ -109,6 +109,8 @@ export interface CpgStoreConfig {
   readonly port: number;
   readonly graph: string;
   readonly queryTimeoutMs: number;
+  /** The store's maxRowsPerStatement: a file's replacement is one statement (INV-3, INV-4). */
+  readonly maxRowsPerFile: number;
   readonly password?: string;
 }
 
@@ -192,7 +194,7 @@ export interface FalkorStoreOptions {
    */
   readonly planner?: WritePlanner;
   /**
-   * Reported as capabilities.maxRowsPerStatement and passed to the default planner. Default 40000.
+   * Reported as capabilities.maxRowsPerStatement and passed to the default planner. Default 400000.
    * With an injected planner, pass the value that planner was built with.
    */
   readonly maxRowsPerStatement?: number;

@@ -255,14 +255,17 @@ export async function writeNpmManifests(run: BatchRun, ctx: BatchContext): Promi
     if (run.stopped()) return 'stopped';
     const writeSeq = deps.nextWriteSeq();
     const dir = parentOf(path);
-    const manOp = npmManifestOp(
-      path,
-      revision,
-      ctx.nextConfigTexts.get(path),
-      ctx.batchTsProject.packageJsons.get(dir === WORKSPACE_ROOT ? '' : dir),
-      writeSeq,
-      build,
+    const { op: manOp, warning } = deps.rowLimit.fitManifest(
+      npmManifestOp(
+        path,
+        revision,
+        ctx.nextConfigTexts.get(path),
+        ctx.batchTsProject.packageJsons.get(dir === WORKSPACE_ROOT ? '' : dir),
+        writeSeq,
+        build,
+      ),
     );
+    if (warning !== undefined) ctx.manifestWarnings.push(warning);
     run.state.attempted.code.add(path);
     const manReceipt = await run.write(manOp, ctx.attempt);
     recordCodeWrite(ctx, manOp, manReceipt, writeSeq);
@@ -283,13 +286,16 @@ export async function writePypiManifests(run: BatchRun, ctx: BatchContext): Prom
     const build = await deps.extractBuild();
     if (run.stopped()) return 'stopped';
     const writeSeq = deps.nextWriteSeq();
-    const pyOp = pypiManifestOp(
-      change.path,
-      manifestRevision(ctx, change.path),
-      ctx.nextPyprojectTexts.get(change.path),
-      writeSeq,
-      build,
+    const { op: pyOp, warning } = deps.rowLimit.fitManifest(
+      pypiManifestOp(
+        change.path,
+        manifestRevision(ctx, change.path),
+        ctx.nextPyprojectTexts.get(change.path),
+        writeSeq,
+        build,
+      ),
     );
+    if (warning !== undefined) ctx.manifestWarnings.push(warning);
     run.state.attempted.code.add(change.path);
     const pyReceipt = await run.write(pyOp, ctx.attempt);
     recordCodeWrite(ctx, pyOp, pyReceipt, writeSeq);
